@@ -1,0 +1,193 @@
+/// `blood-ui-mcp`: an MCP server on standard input and output. It finds the windows by their sockets,
+/// `$PATH_SOCKETS/local/ui_NAME/rpc_bin.sock`, and starts and stops programs with `command_line`: under hero_proc, or in screen.
+namespace ui_mcp
+
+priv const ABOUT: str = "Look at windows of the Blood ui toolkit and use them, as with a browser. Start one with ui_start (or see ui_list), look with ui_screenshot and ui_elements, act with ui_click, ui_type and ui_key, look again. ui_check finds layout faults. Stop what you started with ui_stop."
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let config = mcp.Session.Config { instructions: .Some(ABOUT), ..mcp.Session.Config.new("blood_ui", "0.1.0") }
+            let session = mcp.Session.new(move config, mcp.Catalog.new(mcp.Catalog.Spec { tools: tools()? })?)?
+            let runner = mcp.stdio.Runner.new()
+            // The window that was used last. Each agent has a server of its own, so this is its own window.
+            let last = ""
+            while runner.next(mut session)? is .Some(event) {
+                if move event is .CallTool(call) {
+                    let out = try { mcp.Tool.Result { content: run(call.name, call.decode<Args>()?, mut last)? } } catch {
+                        command_line.Trouble { text } => mcp.Tool.Result.error(text)
+                        rpcbin.Fault { text, .. } => mcp.Tool.Result.error(text)
+                        bad => mcp.Tool.Result.error(bad.format())
+                    }
+                    let _ = session.reply_tool(call.id, move out)
+                }
+            }
+            0
+        } catch {
+            mcp.Error { message, .. } => { std.sys.Stdio.eprintln("blood-ui-mcp: $message"); 1 }
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("blood-ui-mcp: $message"); 1 }
+        }
+    }
+}
+
+priv fn sockets() -> str needs { std.sys.Env } { "${std.sys.Env.var("PATH_SOCKETS") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var/sockets"}/local" }
+
+priv fn say(text: str) -> Vec<mcp.Content> { [.Text { text: text.clone() }] }
+
+/// The names of the windows that answer.
+priv fn running() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Net } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(sockets()) ?? [] {
+        if !e.name.starts_with(ui_debug_api.debug.PREFIX) { continue }
+        // A program that crashed leaves its socket.
+        if (try rpcbin.info("${sockets()}/${e.name}/rpc_bin.sock")) is .Ok(_) { out.push(e.name[ui_debug_api.debug.PREFIX.len()..e.name.len()].clone()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn chosen(a: Args, mut last: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Net } fails { command_line.Trouble } {
+    if a.window is .Some(name) { last = checked(name)?; return last.clone() }
+    let all = running()
+    if all.contains(last) { return last.clone() }
+    match all.len() {
+        1 => all[0].clone()
+        0 => fail command_line.Trouble { text: "no window runs. Start one with ui_start" }
+        _ => fail command_line.Trouble { text: "more than one window runs, give `window`: ${std.text.join(all, ", ")}" }
+    }
+}
+
+/// A name goes in a path and in a command.
+priv fn checked(name: str) -> str fails { command_line.Trouble } {
+    let good = name != "" && name.len() <= 40
+    for b in std.bytes.of_str(name) { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { good = false } }
+    if !good { fail command_line.Trouble { text: "a window is named with small letters, digits and _, not `$name`" } }
+    name.clone()
+}
+
+/// The window, in a session that hero_router gives a program on this machine.
+priv fn peer(name: str) -> rpcbin.Peer needs { std.sys.Env, std.sys.Net } fails { command_line.Trouble, rpcbin.Fault } {
+    let service = "${ui_debug_api.debug.PREFIX}$name"
+    let path = rpcbin.socket_of(service)
+    if (try rpcbin.info(path)) is .Err(_) { fail command_line.Trouble { text: "no window `$name` runs. ui_list shows those that do, ui_log why this one ended" } }
+    let session = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service: "blood_ui_mcp" })?.rpc_session.bytes }
+    rpcbin.Peer { service, path, session }
+}
+
+priv fn run(tool: str, a: Args, mut last: str) -> Vec<mcp.Content> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { command_line.Trouble, rpcbin.Fault } {
+    match tool {
+        "ui_list" => {
+            let lines: Vec<str> = []
+            for name in running() { lines.push(provide { ui_debug_api.debug.DebugApi.Remote(peer(name)?) } { about(name, ui_debug_api.debug.DebugApi.debug_info()?) }) }
+            return say(if lines.len() == 0 { "no window runs. Start one with ui_start" } else { std.text.join(lines, "\n") })
+        }
+        "ui_start" => { let out = start(a)?; last = a.window.clone() ?? ""; return out }
+        "ui_stop" => { let name = chosen(a, mut last)?; command_line.remove(service(name))?; return say("`$name` is stopped") }
+        "ui_log" => { let name = chosen(a, mut last)?; let log = command_line.log_of(service(name), a.lines); return say(if log == "" { "it wrote nothing" } else { log }) }
+        _ => {}
+    }
+    let name = chosen(a, mut last)?
+    let to = peer(name)?
+    provide { ui_debug_api.debug.DebugApi.Remote(to) } { on_window(tool, name, a)? }
+}
+
+/// The same name as its socket.
+priv fn service(name: str) -> str { "${ui_debug_api.debug.PREFIX}$name" }
+
+priv fn about(name: str, i: ui_debug_api.debug.DebugInfo) -> str { "$name: ${i.width.to_i64()} by ${i.height.to_i64()} points, ${if i.visible { "on the screen" } else { "in memory" }}" }
+
+/// What the tools do that need a window.
+priv fn on_window(tool: str, name: str, a: Args) -> Vec<mcp.Content> needs { ui_debug_api.debug.DebugApi, std.sys.Fs, std.sys.Clock } fails { command_line.Trouble, rpcbin.Fault } {
+    let step = ui_debug_api.debug.DebugStep { kind: .Click, on: a.on.clone(), x: a.x, y: a.y, to_x: a.to_x, to_y: a.to_y, dy: a.dy, clicks: a.clicks, button: a.button, text: a.text.clone(), mods: a.mods.clone() }
+    let steps: Vec<ui_debug_api.debug.DebugStep> = match tool {
+        "ui_screenshot" => return picture(ui_debug_api.debug.DebugPictureAsk { on: a.on.clone(), x: a.x, y: a.y, width: a.width, height: a.height, scale: a.scale }, a.save)?
+        "ui_elements" => return elements(a.find ?? "")?
+        "ui_check" => return findings()?
+        "ui_wait" => return wait(a)?
+        "ui_resize" => {
+            let info = ui_debug_api.debug.DebugApi.debug_resize(ui_debug_api.debug.DebugSize { width: a.width ?? 0.0, height: a.height ?? 0.0 })?
+            return and_picture(about(name, info), a.picture)?
+        }
+        "ui_click" => [step]
+        "ui_hover" => [ui_debug_api.debug.DebugStep { kind: .Move, ..step }]
+        "ui_drag" => [ui_debug_api.debug.DebugStep { kind: .Drag, ..step }]
+        "ui_scroll" => [ui_debug_api.debug.DebugStep { kind: .Wheel, ..step }]
+        "ui_type" => [ui_debug_api.debug.DebugStep { kind: .Type, ..step }]
+        "ui_key" => [ui_debug_api.debug.DebugStep { kind: .Key, key: .Some(k.clone()) } for k in a.keys]
+        _ => fail command_line.Trouble { text: "there is no tool `$tool`" }
+    }
+    let done = ui_debug_api.debug.DebugApi.debug_input(steps)?
+    and_picture("${std.text.join(done.did, "; ")}${if done.settled { "" } else { ". The window still moves" }}", a.picture)?
+}
+
+priv fn and_picture(text: str, wanted: bool) -> Vec<mcp.Content> needs { ui_debug_api.debug.DebugApi, std.sys.Fs } fails { command_line.Trouble, rpcbin.Fault } {
+    let out = say(text)
+    if wanted { for c in picture(ui_debug_api.debug.DebugPictureAsk {}, .None)? { out.push(c.clone()) } }
+    out
+}
+
+priv fn picture(ask: ui_debug_api.debug.DebugPictureAsk, save: Option<str>) -> Vec<mcp.Content> needs { ui_debug_api.debug.DebugApi, std.sys.Fs } fails { command_line.Trouble, rpcbin.Fault } {
+    let p = ui_debug_api.debug.DebugApi.debug_picture(ask)?
+    let whole = p.x == 0.0 && p.y == 0.0 && p.scale == 1.0
+    let text = "${p.width} by ${p.height} pixels${if whole { ", one to a point" } else { "; ${p.scale} to a point, the top left is ${p.x},${p.y} in the window" }}"
+    if save is .Some(path) {
+        if !path.starts_with("/") || !path.lower().ends_with(".png") { fail command_line.Trouble { text: "`save` is the full path of a .png" } }
+        try { std.sys.Fs.write_atomic(path, p.png.bytes)? } catch { std.sys.IoError { kind, .. } => fail command_line.Trouble { text: "could not write $path: $kind" } }
+        text = "$text. Written to $path"
+    }
+    [.Text { text }, .Image { data_base64: std.enc.base64_str(p.png.bytes, .Standard), mime_type: "image/png" }]
+}
+
+/// More would only fill the context of who reads it.
+priv const MOST: u64 = 300
+
+priv fn elements(find: str) -> Vec<mcp.Content> needs { ui_debug_api.debug.DebugApi } fails { rpcbin.Fault } {
+    let want = find.lower()
+    let lines: Vec<str> = []
+    let more: u64 = 0
+    for e in ui_debug_api.debug.DebugApi.debug_elements()? {
+        if want != "" && !"${e.id} ${e.role} ${e.label} ${e.value}".lower().contains(want) { continue }
+        if lines.len() == MOST { more += 1; continue }
+        let value = if e.value == "" { "" } else { " = ${std.json.encode(e.value)}" }
+        let states = if e.states.len() == 0 { "" } else { " [${std.text.join(e.states, ", ")}]" }
+        lines.push("${e.id}  ${e.role} ${std.json.encode(e.label)}$value$states  at ${e.x.to_i64()},${e.y.to_i64()} size ${e.width.to_i64()}x${e.height.to_i64()}")
+    }
+    if more > 0 { lines.push("and $more more: use `find`") }
+    say(if lines.len() == 0 { if find == "" { "nothing on screen has a name. Use ui_screenshot" } else { "nothing with `$find` is on screen" } } else { std.text.join(lines, "\n") })
+}
+
+priv fn findings() -> Vec<mcp.Content> needs { ui_debug_api.debug.DebugApi } fails { rpcbin.Fault } {
+    let all = ui_debug_api.debug.DebugApi.debug_findings()?
+    say(if all.len() == 0 { "no faults found in the layout" } else { std.text.join(["${f.rule} at ${f.x.to_i64()},${f.y.to_i64()} size ${f.width.to_i64()}x${f.height.to_i64()}: ${f.detail}" for f in all], "\n") })
+}
+
+priv fn wait(a: Args) -> Vec<mcp.Content> needs { ui_debug_api.debug.DebugApi, std.sys.Clock } fails { command_line.Trouble, rpcbin.Fault } {
+    let want = (a.find ?? "").lower()
+    let end = std.perf.now_ns() + (std.num.clamp(a.seconds, 0.0, 60.0) * 1_000_000_000.0).to_u64()
+    loop {
+        let there = false
+        for e in ui_debug_api.debug.DebugApi.debug_elements()? { if "${e.label} ${e.value}".lower().contains(want) { there = true } }
+        if there != a.gone { return say(if a.gone { "it is gone" } else { "it is there" }) }
+        if std.perf.now_ns() >= end { fail command_line.Trouble { text: "after ${a.seconds} seconds `$want` is ${if a.gone { "still" } else { "not" }} on screen" } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn start(a: Args) -> Vec<mcp.Content> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { command_line.Trouble, rpcbin.Fault } {
+    let name = checked(a.window ?? "")?
+    if running().contains(name) { fail command_line.Trouble { text: "`$name` runs already. Use it, stop it first, or take another name" } }
+    if a.command.len() == 0 || !a.command[0].starts_with("/") { fail command_line.Trouble { text: "`command` begins with the full path of the program" } }
+    if !(std.sys.Fs.exists(a.command[0]) ?? false) { fail command_line.Trouble { text: "there is no ${a.command[0]}. Is it built?" } }
+    let words = command_line.graphics()
+    for w in a.command { words.push(w.clone()) }
+    words.push("--debug")
+    words.push(name.clone())
+    if a.visible { words.push("--visible") }
+    let work = command_line.Work { name: service(name), line: "A Blood window for tests, started by blood-ui-mcp", words, env: a.env.clone(), again: false }
+    command_line.start_and_wait(work, command_line.keeper()) catch {
+        command_line.Trouble { text } => fail command_line.Trouble { text: if text.contains("did not answer") { "$text\nDoes the program know --debug?" } else { text } }
+    }
+    let to = peer(name)?
+    // The first answer comes when the first frame is drawn.
+    say("started. ${provide { ui_debug_api.debug.DebugApi.Remote(to) } { about(name, ui_debug_api.debug.DebugApi.debug_info()?) }}")
+}

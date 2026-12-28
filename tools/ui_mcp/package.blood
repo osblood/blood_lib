@@ -1,0 +1,12 @@
+/// `blood-ui-mcp`: the windows of Blood programs as tools for Claude and other MCP clients.
+Package {
+    name: "ui_mcp"
+    entry: "ui_mcp.main"
+    deps: [
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "rpcbin", source: .Path { path: "../../lib/rpcbin" } }
+        Dep { name: "command_line", source: .Path { path: "../../lib/command_line" } }
+        Dep { name: "ui_debug_api", source: .Path { path: "../../lib/ui_debug_api" } }
+    ]
+}

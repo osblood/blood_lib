@@ -1,0 +1,320 @@
+/// The side of the window: what is on it, a picture of it, and input for it.
+///
+/// Input goes in the inbox of the window, where that of the system comes in too. So the loop of the
+/// program handles it, and what is tested is what a person gets.
+namespace ui_debug
+
+/// Something a program painted by itself, for `own` of [[Probe.turn]].
+pub fn element(id: str, role: str, label: str, at: ui.Rect) -> ui_debug_api.debug.DebugElement {
+    ui_debug_api.debug.DebugElement { id: id.clone(), role: role.clone(), label: label.clone(), x: at.x.to_f64(), y: at.y.to_f64(), width: at.w.to_f64(), height: at.h.to_f64() }
+}
+
+/// Where the window goes: in memory, twice as sharp as it is large, or on the screen. What was asked
+/// comes from `command_line.debug_of`; when that is nothing no socket is made, and nothing can reach the window.
+pub fn surface(a: command_line.Debug) -> ui.SurfaceMode { if a.visible { .Standard {} } else { .Headless {} } }
+
+/// Input that goes in bit by bit, so that each step meets what the one before it drew.
+struct Work { number: u64, steps: Vec<ui_debug_api.debug.DebugStep>, next: u64 = 0, events: Vec<Event> = [], did: Vec<str> = [], since: u64 = 0, info: bool = false }
+
+/// A picture that waits until the program drew the copy.
+struct Copying { number: u64, part: ui_debug_api.debug.DebugElement, whole: bool }
+
+pub struct Probe {
+    priv app: str
+    priv visible: bool
+    priv theme: ui.tokens.Theme
+    priv work: Option<Work> = .None
+    priv copying: Option<Copying> = .None
+    /// The window to draw the program on once more, when there is one.
+    pub copy: Option<ui.Window> = .None
+}
+
+pub fn Probe.new(a: command_line.Debug, theme: ui.tokens.Theme) -> Probe { Probe { app: a.name.clone(), visible: a.visible, theme } }
+
+/// An inbox holds more, but one round of a loop reads 32.
+priv const AT_ONCE: u64 = 16
+/// Something that still moves after this long moves for ever.
+priv const SETTLE_NS: u64 = 1_000_000_000
+
+/// Call this in the loop, after drawing. `own` gives what the program painted by itself.
+/// When there is a `copy` after it, draw the program on that too: a picture of a window on a screen is
+/// made that way. Between two turns should be no more than a moment.
+pub fn Probe.turn<Msg>(mut p: Probe, asks: std.sync.Channel<ui_debug_api.debug.Ask>, answers: std.sync.Channel<ui_debug_api.debug.Answer>, mut sh: ui.Window, mut w: ui.Scene<Msg>, own: || -> Vec<ui_debug_api.debug.DebugElement> from { own }) needs { ui.WindowHost } {
+    if p.copying.take() is .Some(c) {
+        let .Some(window) = p.copy.take() else { return }
+        let out = try pixels_of(window)
+        window.close()
+        answer(answers, c.number, match move out { .Ok(o) => shot_of(move o, w.vp(), c.part, c.whole), .Err(fault) => .Refused { fault } })
+        return
+    }
+    if p.work.take() is .Some(work) {
+        let number = work.number
+        try { if p.go_on(mut work, mut sh, mut w, own)? is .Some(said) { answer(answers, number, said) } else { p.work = .Some(work) } }
+        catch { rpcbin.Fault { status, code, text, data } => answer(answers, number, .Refused { fault: rpcbin.Fault { status, code, text, data } }) }
+        return
+    }
+    let .Ok(ask) = asks.try_recv() else { return }
+    let number = ask.number
+    let said: ui_debug_api.debug.Said = try {
+        match ask.want {
+            .Info => .Info { info: p.info(sh, w) }
+            .Elements => .Elements { all: everything(w, own()) }
+            .Findings => .Findings { all: p.findings(w, own()) }
+            .Picture { ask } => {
+                let part = part_of(w, own, ask)?
+                let whole = ask.on is .None && ask.width is .None
+                if p.visible {
+                    // What is on a screen cannot be read back. So it is drawn once more, in memory.
+                    let window = ui.Window.open(w.vp().w, w.vp().h, "", p.theme, .Headless {})
+                    if !window.is_open() { fail ui_debug_api.debug.failed(.NoPicture, "no window in memory could be made", .None) }
+                    p.copying = .Some(Copying { number, part, whole })
+                    p.copy = .Some(window)
+                    return
+                }
+                shot_of(pixels_of(sh)?, w.vp(), part, whole)
+            }
+            .Input { steps } => { p.work = .Some(Work { number, steps }); return }
+            .Resize { size } => {
+                if !(size.width >= 100.0 && size.height >= 100.0 && size.width <= 8000.0 && size.height <= 8000.0) { fail ui_debug_api.debug.failed(.Wrong, "a window is from 100 to 8000 points wide and high", .None) }
+                sh.set_logical_size(size.width.to_u32(), size.height.to_u32())
+                p.work = .Some(Work { number, steps: [], events: [at(ui.engine.EV_RESIZE, 0, size.width, size.height)], info: true })
+                return
+            }
+        }
+    } catch { rpcbin.Fault { status, code, text, data } => .Refused { fault: rpcbin.Fault { status, code, text, data } } }
+    answer(answers, number, said)
+}
+
+priv fn answer(answers: std.sync.Channel<ui_debug_api.debug.Answer>, number: u64, said: ui_debug_api.debug.Said) {
+    let _ = answers.send(ui_debug_api.debug.Answer { number, said: said.clone() })
+}
+
+/// Draws a program on the window that a picture is taken of. Enough for one whose pictures and
+/// fonts are not bound to its own window.
+pub fn draw_on<A: ui.App<Msg>, Msg>(app: A, mut sh: ui.Window) needs { ui.WindowHost } {
+    let size = sh.pixel_size()
+    let w = ui.Scene.open<Msg>(64, size.w.to_f32() / 2.0, size.h.to_f32() / 2.0)
+    let kind = w.step_host(app, mut sh)
+    let _ = sh.present(mut w, kind, false)
+}
+
+/// The answer, or nothing when it takes another round.
+priv fn Probe.go_on<Msg>(mut p: Probe, mut work: Work, mut sh: ui.Window, mut w: ui.Scene<Msg>, own: || -> Vec<ui_debug_api.debug.DebugElement> from { own }) -> Option<ui_debug_api.debug.Said> needs { ui.WindowHost } fails { rpcbin.Fault } {
+    if work.events.len() == 0 && work.next < work.steps.len() {
+        let i = work.next
+        let step = work.steps[i].clone()
+        let (events, did) = events_of(step, i, everything(w, own()), w.vp())?
+        work.events = events
+        work.did.push(did)
+        work.next += 1
+    }
+    if work.events.len() > 0 {
+        // After a press the window draws first. No hand is faster, and a program may only then follow the pointer.
+        let n: u64 = 0
+        while n < work.events.len() && n < AT_ONCE { n += 1; if work.events[n - 1].kind == ui.engine.EV_DOWN { break } }
+        for e in work.events.slice(0, n) {
+            if !sh.post_event(e.kind, e.mods, e.a, e.b) { fail ui_debug_api.debug.failed(.Wrong, "the window takes no input: it is closing, or its inbox is full", .None) }
+        }
+        work.events = work.events.slice(n, work.events.len())
+        work.since = std.perf.now_ns()
+        return .None
+    }
+    let moving = w.wants_frame()
+    if moving && std.perf.now_ns() - work.since < SETTLE_NS {
+        // Without a screen nothing says that time goes by.
+        if !p.visible { let _ = sh.post_event(ui.engine.EV_TICK, 0, 0, 0) }
+        return .None
+    }
+    .Some(if work.info { .Info { info: p.info(sh, w) } } else { .Done { done: ui_debug_api.debug.DebugDone { did: work.did.clone(), settled: !moving } } })
+}
+
+priv fn Probe.info<Msg>(p: Probe, sh: ui.Window, w: ui.Scene<Msg>) -> ui_debug_api.debug.DebugInfo needs { ui.WindowHost } {
+    let vp = w.vp()
+    let focus = w.focused()
+    ui_debug_api.debug.DebugInfo {
+        app: p.app.clone(), width: vp.w.to_f64(), height: vp.h.to_f64(), scale: if p.visible { sh.ui_scale().to_f64() } else { 2.0 },
+        visible: p.visible, moving: w.wants_frame(), focus: if focus.is_none() { "" } else { name_of(focus.bits) },
+    }
+}
+
+priv fn name_of(bits: u64) -> str { "w${std.text.fmt_hex_u64(bits, 1)}" }
+
+/// The state of an element whose middle is scrolled out of sight.
+priv const HIDDEN: str = "out_of_view"
+
+/// The widgets as a screen reader gets them, and what the program says it painted.
+fn everything<Msg>(w: ui.Scene<Msg>, own: Vec<ui_debug_api.debug.DebugElement>) -> Vec<ui_debug_api.debug.DebugElement> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let out: Vec<ui_debug_api.debug.DebugElement> = []
+    // A place is given from that of the parent, which comes first.
+    let places: Map<u64, (f32, f32)> = Map.new()
+    // What shows of each: a scroll area hides what is outside it.
+    let shows: Map<u64, ui.Rect> = Map.new()
+    let whole = ui.Rect.new(0.0, 0.0, w.vp().w, w.vp().h)
+    let (focus, hover) = (w.focused().bits, w.hovered().bits)
+    for n in nodes {
+        let (px, py) = places.lookup(n.parent) ?? (0.0f32, 0.0f32)
+        places.insert(n.id, (px + n.x, py + n.y))
+        let states: Vec<str> = []
+        let above = shows.lookup(n.parent) ?? whole
+        let (left, top) = (std.num.max(above.x, px + n.x), std.num.max(above.y, py + n.y))
+        let (right, bottom) = (std.num.min(above.x + above.w, px + n.x + n.w), std.num.min(above.y + above.h, py + n.y + n.h))
+        let (mid_x, mid_y) = (px + n.x + n.w / 2.0, py + n.y + n.h / 2.0)
+        if mid_x < left || mid_x >= right || mid_y < top || mid_y >= bottom { states.push(HIDDEN.clone()) }
+        if n.id == focus { states.push("focused") }
+        if n.id == hover { states.push("hovered") }
+        for (bit, name) in [(ui.CHECKED, "checked"), (ui.EXPANDED, "expanded"), (ui.SELECTED, "selected"), (ui.DISABLED, "disabled"), (ui.READ_ONLY, "read_only")] {
+            if (n.flags & bit) != 0 { states.push(name.clone()) }
+        }
+        let scrolls = w.a11y.node(ui.Id { bits: n.id }) is .Some(s) && (s.role is .ScrollView || s.role is .List)
+        shows.insert(n.id, if scrolls { ui.Rect.new(left, top, std.num.max(0.0, right - left), std.num.max(0.0, bottom - top)) } else { above })
+        // Of what can be on, it is worth to know that it is off.
+        let turns = w.a11y.node(ui.Id { bits: n.id }) is .Some(s) && (s.role is .Switch || s.role is .RadioButton)
+        if turns && (n.flags & ui.CHECKED) == 0 { states.push("off") }
+        let role = if w.a11y.node(ui.Id { bits: n.id }) is .Some(s) { s.role.name() } else { "group" }
+        out.push(ui_debug_api.debug.DebugElement {
+            id: name_of(n.id), role: role.clone(), label: text_at(bytes, n.label_at, n.label_len), value: text_at(bytes, n.value_at, n.value_len), states,
+            x: (px + n.x).to_f64(), y: (py + n.y).to_f64(), width: n.w.to_f64(), height: n.h.to_f64(),
+        })
+    }
+    for e in own { out.push(e.clone()) }
+    out
+}
+
+priv fn text_at(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    std.text.from_utf8(bytes.slice(at.to_u64(), at.to_u64() + len.to_u64())) ?? ""
+}
+
+/// Which element is meant: its id, else its whole label, else the only one with this in its label.
+fn find(all: Vec<ui_debug_api.debug.DebugElement>, on: str) -> u64 fails { rpcbin.Fault } {
+    for i in 0..all.len() { if all[i].id == on { return i } }
+    let want = on.lower().trim().clone()
+    for whole in [true, false] {
+        let hits = [i for i in 0..all.len() if if whole { all[i].label.lower().trim() == want } else { want != "" && all[i].label.lower().contains(want) }]
+        if hits.len() == 1 { return hits[0] }
+        if hits.len() > 1 {
+            let names = [("${all[i].id} (${all[i].role} at ${all[i].x.to_i64()},${all[i].y.to_i64()})").clone() for i in hits.slice(0, std.num.min(6, hits.len()))]
+            fail ui_debug_api.debug.failed(.Ambiguous, "${hits.len()} elements are called `$on`: ${std.text.join(names, ", ")}. Give the id", .None)
+        }
+    }
+    fail ui_debug_api.debug.failed(.NotFound, "nothing on screen has the id or label `$on`", .None)
+}
+
+priv fn wrong(i: u64, text: str) -> rpcbin.Fault { ui_debug_api.debug.failed(.Wrong, text, .Some(i)) }
+
+/// The events of one step, and what it does in words.
+fn events_of(s: ui_debug_api.debug.DebugStep, i: u64, all: Vec<ui_debug_api.debug.DebugElement>, vp: ui.Size) -> (Vec<Event>, str) fails { rpcbin.Fault } {
+    match s.kind {
+        .Type => {
+            let .Some(text) = s.text else { fail wrong(i, "type needs `text`") }
+            return (typed(text), "typed ${std.text.grapheme_count(text)} characters")
+        }
+        .Key => {
+            let .Some(key) = s.key else { fail wrong(i, "key needs `key`") }
+            let .Some(e) = key_of(key) else { fail wrong(i, "no key is called `$key`") }
+            return ([e], "pressed $key")
+        }
+        _ => {}
+    }
+    let .Some(held) = mods_of(s.mods ?? "") else { fail wrong(i, "mods are ctrl, shift, alt and super, with + between them, not `${s.mods ?? ""}`") }
+    let (x, y) = (s.x ?? vp.w.to_f64() / 2.0, s.y ?? vp.h.to_f64() / 2.0)
+    let what = ""
+    if s.on is .Some(on) {
+        let e = all[find(all, on) catch { rpcbin.Fault { text, data, .. } => {
+            let kind: ui_debug_api.debug.DebugFailedKind = if (data ?? "").contains("ambiguous") { .Ambiguous } else { .NotFound }
+            fail ui_debug_api.debug.failed(kind, text, .Some(i))
+        } }].clone()
+        if e.states.contains(HIDDEN) { fail wrong(i, "${e.role} `${e.label}` is out of view: scroll first. A click there would hit something else") }
+        x = e.x + e.width / 2.0
+        y = e.y + e.height / 2.0
+        what = " on ${e.role} `${e.label}`"
+    } else if s.x is .None || s.y is .None {
+        if !(s.kind is .Wheel) { fail wrong(i, "give the place: `on`, or x and y") }
+    }
+    if x < 0.0 || y < 0.0 || x >= vp.w.to_f64() || y >= vp.h.to_f64() { fail wrong(i, "${x.to_i64()},${y.to_i64()} is outside the window of ${vp.w.to_i64()} by ${vp.h.to_i64()}") }
+    let place = "${x.to_i64()},${y.to_i64()}$what"
+    let out: Vec<Event> = [at(ui.engine.EV_MOVE, held, x, y)]
+    let button = match s.button ?? .Left { .Left => 0u32, .Right => 1u32, .Middle => 2u32 } << 16
+    match s.kind {
+        .Click => {
+            let n = std.num.clamp(s.clicks ?? 1, 1u64, 5u64)
+            for _ in 0..n { out.push(at(ui.engine.EV_DOWN, held | button, x, y)); out.push(at(ui.engine.EV_UP, held | button, x, y)) }
+            return (out, if n == 1 { "clicked at $place" } else { "clicked $n times at $place" })
+        }
+        .Drag => {
+            let (.Some(tx), .Some(ty)) = (s.to_x, s.to_y) else { fail wrong(i, "drag needs to_x and to_y") }
+            out.push(at(ui.engine.EV_DOWN, held | button, x, y))
+            for k in 1..9 { out.push(at(ui.engine.EV_MOVE, held, x + (tx - x) * k.to_f64() / 8.0, y + (ty - y) * k.to_f64() / 8.0)) }
+            out.push(at(ui.engine.EV_UP, held | button, tx, ty))
+            return (out, "dragged from $place to ${tx.to_i64()},${ty.to_i64()}")
+        }
+        .Wheel => {
+            let .Some(dy) = s.dy else { fail wrong(i, "wheel needs `dy`") }
+            // On the wire it says how the content goes, which is the other way.
+            out.push(at(ui.engine.EV_SCROLL, held, 0.0, 0.0 - dy))
+            return (out, "scrolled ${dy.to_i64()} at $place")
+        }
+        _ => return (out, "moved to $place")
+    }
+}
+
+/// The rectangle that a picture is asked of.
+priv fn part_of<Msg>(w: ui.Scene<Msg>, own: || -> Vec<ui_debug_api.debug.DebugElement> from { own }, ask: ui_debug_api.debug.DebugPictureAsk) -> ui_debug_api.debug.DebugElement fails { rpcbin.Fault } {
+    let vp = w.vp()
+    if ask.on is .Some(on) {
+        let all = everything(w, own())
+        let e = all[find(all, on)?].clone()
+        return ui_debug_api.debug.DebugElement { x: e.x - 12.0, y: e.y - 12.0, width: e.width + 24.0, height: e.height + 24.0, ..e }
+    }
+    let (x, y) = (ask.x ?? 0.0, ask.y ?? 0.0)
+    ui_debug_api.debug.DebugElement { id: "", x, y, width: ask.width ?? vp.w.to_f64() - x, height: ask.height ?? vp.h.to_f64() - y }
+}
+
+priv fn shot_of(move got: (Vec<u8>, u64, u64), vp: ui.Size, part: ui_debug_api.debug.DebugElement, whole: bool) -> ui_debug_api.debug.Said {
+    let (pixels, wide, high) = move got
+    .Shot { shot: ui_debug_api.debug.Shot { pixels, wide, high, scale: wide.to_f64() / vp.w.to_f64(), part: part.clone(), whole } }
+}
+
+/// The pixels, how many in a row, and how many rows.
+priv fn pixels_of(sh: ui.Window) -> (Vec<u8>, u64, u64) needs { ui.WindowHost } fails { rpcbin.Fault } {
+    let size = sh.pixel_size()
+    let (wide, high) = (size.w.to_u64(), size.h.to_u64())
+    let out: Vec<u8> = Vec.filled(wide * high * 4, 0)
+    if wide == 0 || sh.read_pixels(mut out) != wide * high * 4 { fail ui_debug_api.debug.failed(.NoPicture, "the window has no picture yet, or its graphics card was lost", .None) }
+    (out, wide, high)
+}
+
+/// What the check of `ui` finds in the layout, and what is wrong with what the program painted.
+priv fn Probe.findings<Msg>(p: Probe, w: ui.Scene<Msg>, own: Vec<ui_debug_api.debug.DebugElement>) -> Vec<ui_debug_api.debug.DebugFinding> {
+    let out = faults(own, w.vp())
+    for f in ui.lint_layout(w, ui.LayoutLintConfig { theme: p.theme, check_viewport_read: false, ..ui.LayoutLintConfig.strict() }) {
+        // What sticks out above or below is what one scrolls to.
+        if f.rule.slug() == "clip_violation" && f.rect.x >= 0.0 && f.rect.x + f.rect.w <= w.vp().w { continue }
+        out.push(ui_debug_api.debug.DebugFinding { rule: f.rule.slug(), detail: f.detail.clone(), x: f.rect.x.to_f64(), y: f.rect.y.to_f64(), width: f.rect.w.to_f64(), height: f.rect.h.to_f64() })
+    }
+    out
+}
+
+priv fn is_control(e: ui_debug_api.debug.DebugElement) -> bool { match e.role { "button" | "text field" | "switch" | "radio button" => true, _ => false } }
+
+priv fn fault(e: ui_debug_api.debug.DebugElement, rule: str, detail: str) -> ui_debug_api.debug.DebugFinding {
+    ui_debug_api.debug.DebugFinding { rule: rule.clone(), detail: detail.clone(), x: e.x, y: e.y, width: e.width, height: e.height }
+}
+
+/// Controls that stick out of the window, that lie over each other, or that are hard to hit.
+fn faults(own: Vec<ui_debug_api.debug.DebugElement>, vp: ui.Size) -> Vec<ui_debug_api.debug.DebugFinding> {
+    let out: Vec<ui_debug_api.debug.DebugFinding> = []
+    let controls = [e.clone() for e in own if is_control(e)]
+    for i in 0..controls.len() {
+        let e = controls[i].clone()
+        if e.x < 0.0 || e.y < 0.0 || e.x + e.width > vp.w.to_f64() || e.y + e.height > vp.h.to_f64() { out.push(fault(e, "outside_window", "${e.role} `${e.label}` is not wholly in the window")) }
+        if e.width < 16.0 || e.height < 16.0 { out.push(fault(e, "tiny_hit_target", "${e.role} `${e.label}` is ${e.width.to_i64()} by ${e.height.to_i64()} points")) }
+        for o in controls.slice(i + 1, controls.len()) {
+            if e.x + e.width > o.x + 1.0 && o.x + o.width > e.x + 1.0 && e.y + e.height > o.y + 1.0 && o.y + o.height > e.y + 1.0 { out.push(fault(e, "sibling_overlap", "`${e.label}` and `${o.label}` lie over each other")) }
+        }
+    }
+    out
+}

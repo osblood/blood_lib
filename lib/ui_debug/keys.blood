@@ -1,0 +1,70 @@
+/// Input as a window gets it from the system: small events with a kind, bits and two numbers.
+namespace ui_debug
+
+@derive(Eq, Show, Copy)
+struct Event { kind: u32, mods: u32 = 0, a: i32 = 0, b: i32 = 0 }
+
+/// The bits of the keys that are held. Ctrl of Linux and Windows is the main one of `ui`, which on a Mac is Cmd.
+fn mods_of(text: str) -> Option<u32> {
+    let bits: u32 = 0
+    for part in text.lower().split("+") {
+        match part.trim() {
+            "" => {}
+            "ctrl" | "control" | "cmd" | "mod" => bits |= 1
+            "shift" => bits |= 2
+            "alt" | "option" => bits |= 4
+            "super" | "win" | "meta" => bits |= 8
+            _ => return .None
+        }
+    }
+    .Some(bits)
+}
+
+/// The number a system gives a key that types nothing.
+priv fn code_of(name: str) -> Option<i32> {
+    let code = match name.lower() {
+        "tab" => ui.engine.HOST_KEY_TAB, "enter" | "return" => ui.engine.HOST_KEY_ENTER, "escape" | "esc" => ui.engine.HOST_KEY_ESCAPE,
+        "space" => ui.engine.HOST_KEY_SPACE, "backspace" => ui.engine.HOST_KEY_BACKSPACE,
+        "up" => ui.engine.HOST_KEY_UP, "down" => ui.engine.HOST_KEY_DOWN, "left" => ui.engine.HOST_KEY_LEFT, "right" => ui.engine.HOST_KEY_RIGHT,
+        "insert" => 63271, "delete" => 63272, "home" => 63273, "end" => 63275, "pageup" => 63276, "pagedown" => 63277,
+        other => {
+            let n = if other.starts_with("f") { std.num.parse_u64(other[1..other.len()]) ?? 0 } else { 0 }
+            if n < 1 || n > 12 { return .None }
+            63235 + n.to_i32()
+        }
+    }
+    .Some(code)
+}
+
+/// `ctrl+shift+Left`, `Enter`, `a`, `ctrl++`.
+fn key_of(text: str) -> Option<Event> {
+    let cut: Option<u64> = if text.ends_with("++") { .Some(text.len() - 2) } else if text == "+" { .None } else { try text.rfind("+") }
+    let (held, name) = if cut is .Some(i) { (text[0..i].clone(), text[i + 1..text.len()].clone()) } else { ("", text.clone()) }
+    let mods = mods_of(held)?
+    if code_of(name) is .Some(code) { return .Some(Event { kind: ui.engine.EV_KEY, mods, a: code }) }
+    if std.text.grapheme_count(name) != 1 { return .None }
+    // With Ctrl it is a command, named by the small letter; without, it is text.
+    if (mods & 9) != 0 { return .Some(Event { kind: ui.engine.EV_KEY, mods, a: first_of(name.lower()) }) }
+    .Some(Event { kind: ui.engine.EV_TEXT, mods, b: first_of(name) })
+}
+
+priv fn first_of(text: str) -> i32 { for c in text.chars() { return c.to_i32() } ; 0 }
+
+/// Typing, letter by letter.
+fn typed(text: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for c in text.chars() {
+        out.push(match c {
+            '\n' => Event { kind: ui.engine.EV_KEY, a: ui.engine.HOST_KEY_ENTER }
+            '\t' => Event { kind: ui.engine.EV_KEY, a: ui.engine.HOST_KEY_TAB }
+            ' ' => Event { kind: ui.engine.EV_KEY, a: ui.engine.HOST_KEY_SPACE }
+            _ => Event { kind: ui.engine.EV_TEXT, b: c.to_i32() }
+        })
+    }
+    out
+}
+
+/// Points as events have them: sixteenths.
+priv fn wire(v: f64) -> i32 { std.f64.round(v * 16.0).to_i32() }
+
+fn at(kind: u32, mods: u32, x: f64, y: f64) -> Event { Event { kind, mods, a: wire(x), b: wire(y) } }

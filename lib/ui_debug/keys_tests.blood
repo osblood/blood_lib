@@ -1,0 +1,40 @@
+namespace ui_debug
+
+test "keys by name" {
+    assert key_of("Enter") == .Some(Event { kind: ui.engine.EV_KEY, a: 13 })
+    assert key_of("ctrl+shift+Left") == .Some(Event { kind: ui.engine.EV_KEY, mods: 3, a: 63234 })
+    assert key_of("ctrl+S") == .Some(Event { kind: ui.engine.EV_KEY, mods: 1, a: 115 })
+    assert key_of("é") == .Some(Event { kind: ui.engine.EV_TEXT, b: 233 })
+    assert key_of("+") == .Some(Event { kind: ui.engine.EV_TEXT, b: 43 })
+    assert key_of("ctrl++") == .Some(Event { kind: ui.engine.EV_KEY, mods: 1, a: 43 })
+    assert key_of("F12") == .Some(Event { kind: ui.engine.EV_KEY, a: 63247 })
+    assert key_of("f") == .Some(Event { kind: ui.engine.EV_TEXT, b: 102 })
+    assert key_of("hyper+a") is .None
+    assert key_of("Entr") is .None
+}
+
+test "typing" {
+    let t = typed("a b\n")
+    assert t.len() == 4 && t[1].a == 32 && t[3].a == 13 && t[2].b == 98
+}
+
+test "an element by id, by label, and by a part of it" {
+    let all: Vec<ui_debug_api.debug.DebugElement> = [one("w1", "Save"), one("w2", "Save as"), one("w3", "Open"), one("w4", "Open")]
+    assert find(all, "w2")? == 1
+    assert find(all, "save")? == 0
+    assert find(all, "as")? == 1
+    assert (try find(all, "Open")) is .Err(_)
+    assert (try find(all, "Close")) is .Err(_)
+}
+
+test "controls that lie wrong" {
+    assert faults([button(0.0, 20.0), button(20.0, 20.0)], ui.Size { w: 100.0, h: 50.0 }).len() == 0
+    let bad = faults([button(0.0, 30.0), button(20.0, 20.0), button(90.0, 20.0), button(60.0, 8.0)], ui.Size { w: 100.0, h: 50.0 })
+    assert std.text.join([f.rule.clone() for f in bad], " ") == "sibling_overlap outside_window tiny_hit_target"
+}
+
+priv fn button(x: f64, w: f64) -> ui_debug_api.debug.DebugElement { ui_debug_api.debug.DebugElement { x, width: w, height: 20.0, ..one("b", "B") } }
+
+priv fn one(id: str, label: str) -> ui_debug_api.debug.DebugElement { ui_debug_api.debug.DebugElement { id: id.clone(), role: "button", label: label.clone(), width: 10.0, height: 10.0 } }
+
+test "both libraries name a window for tests alike" { assert ui_debug_api.debug.PREFIX == command_line.WINDOW }

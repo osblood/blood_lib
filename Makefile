@@ -1,0 +1,90 @@
+# blood_lib: the libraries every Blood program uses. `make` shows what it can do.
+.DEFAULT_GOAL := help
+export PATH := $(HOME)/.local/blood:$(PATH)
+
+BIN      := $(or $(PATH_BIN),$(HOME)/hero/bin)
+OSCHEMA  ?= ../blood_oschema
+GEN_DEBUG := lib/ui_debug_api/oschemas ui_debug lib/ui_debug_api ui_debug_api
+GEN_HTTP  := lib/webrpc/oschemas webrpc lib/webrpc webrpc http
+FILTER   ?=
+M        ?=
+
+.PHONY: help build build-mcp build-window build-demo mcp gen gen-check lint check test test-command-line test-window test-use test-new-window test-integration test-all manual push
+
+help: ## Show this list
+	@echo "blood_lib: $$(sed -n 's/^description *= *"\(.*\)"/\1/p' hero_repo.toml | head -1)"
+	@awk 'BEGIN {FS = ":.*## "} \
+	  /^##@ / {printf "\n%s\n", substr($$0, 5)} \
+	  /^[a-z][a-z0-9-]*:.*## / {printf "  make %-19s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@echo ""
+	@echo "Options: FILTER=<test>  M='<message>'"
+
+##@ Build
+build: ## The tools for windows, and the example. Libraries are built by who uses them
+	@$(MAKE) --no-print-directory build-mcp
+	@$(MAKE) --no-print-directory build-window
+
+build-mcp: ## blood-ui-mcp, which lets Claude see and use windows
+	@mkdir -p target
+	@blood build ui_mcp.main -o target/blood-ui-mcp
+
+build-window: ## The example of a window that can be tested
+	@scripts/build_window.py ui_debug_example.main target/ui-debug-example
+
+build-demo:
+	@mkdir -p target/bin
+	@blood build --dev command_line_demo.main -o target/bin/command_line_demo
+
+mcp: build-mcp ## Install blood-ui-mcp and give it to Claude Code: all its new sessions have the tools
+	@install -D target/blood-ui-mcp $(BIN)/blood-ui-mcp
+	@claude mcp get blood_ui 2>/dev/null | grep -qF "$(BIN)/blood-ui-mcp" || { claude mcp remove --scope user blood_ui > /dev/null 2>&1; claude mcp add --scope user blood_ui -- $(BIN)/blood-ui-mcp; }
+	@claude mcp get blood_ui | head -5
+
+gen: ## Write the gen/ folders from their schemas, with the generator of ../blood_oschema
+	@$(MAKE) --no-print-directory -C $(OSCHEMA) generator > /dev/null
+	@$(OSCHEMA)/target/bin/oschema gen $(GEN_DEBUG)
+	@$(OSCHEMA)/target/bin/oschema gen $(GEN_HTTP)
+
+gen-check: ## Fail when gen/ is not what the schemas say (after `make gen`)
+	@$(OSCHEMA)/target/bin/oschema check $(GEN_DEBUG)
+	@$(OSCHEMA)/target/bin/oschema check $(GEN_HTTP)
+
+##@ Check and test
+lint: ## What the linter says of our own code
+	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "/gen/" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
+
+check: ## Types, and the unit tests. What must be good before a push
+	@blood --all-errors check
+	@$(MAKE) --no-print-directory test
+
+test: ## Unit tests: they need no running service
+	@blood test $(if $(FILTER),-k "$(FILTER)")
+
+test-command-line: build-demo ## The standard commands with a real program, under hero_proc and in screen
+	@integration_test/command_line/run.sh
+
+test-window: build ## The example, seen and used over blood-ui-mcp
+	@python3 integration_test/window.py
+
+test-use: ## How a repo gets its libraries: branch, commit, changes
+	@integration_test/use.sh
+
+test-new-window: build-mcp ## A new repo with a window: made, built and used
+	@integration_test/new_window.sh
+
+test-integration: ## All tests with real programs
+	@# Two builds at once in one checkout stop each other, so: first build, then test side by side.
+	@$(MAKE) --no-print-directory build build-demo
+	@integration_test/command_line/run.sh & a=$$!; python3 integration_test/window.py & b=$$!; \
+	 integration_test/use.sh & c=$$!; integration_test/new_window.sh & d=$$!; \
+	 r=0; for p in $$a $$b $$c $$d; do wait $$p || r=1; done; exit $$r
+
+test-all: check test-integration ## All of the above
+
+##@ Repo
+manual: ## The manual, into ~/Downloads
+	@hdocs build docs/blood_lib_manual
+
+push: ## Commit EVERYTHING here and push it: make push M='why'
+	@[ -n "$(M)" ] || { echo "say why: make push M='...'"; exit 1; }
+	@lab repo push . -m "$(M)"

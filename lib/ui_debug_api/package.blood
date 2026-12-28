@@ -1,0 +1,8 @@
+/// `ui_debug_api`: the calls to look at a Blood window and use it, for both sides. Nothing of `ui` is in it.
+Package {
+    name: "ui_debug_api"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } }
+    ]
+}

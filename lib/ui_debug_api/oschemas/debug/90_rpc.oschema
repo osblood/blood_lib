@@ -1,0 +1,14 @@
+# ui_debug.debug — look at a Blood window and use it
+
+service DebugService {
+  version:     "0.1.0"
+  description: "Look at a window of the Blood `ui` toolkit, with or without a screen: pictures, what is on it, input, and layout faults."
+  auth:        enforced
+
+  debug_info()                             -> DebugInfo                         @auth("trusted") @readonly # size, focus, and whether it is on a screen
+  debug_elements()                         -> [DebugElement]                    @auth("trusted") @readonly # everything on screen with its place, label and state
+  debug_picture(request: DebugPictureAsk)  -> DebugPicture   error: DebugFailed @auth("trusted") @readonly # a PNG of the window or of a part of it
+  debug_input(steps: [DebugStep])          -> DebugDone      error: DebugFailed @auth("trusted") # click, drag, scroll, type and press keys, in order
+  debug_resize(size: DebugSize)            -> DebugInfo      error: DebugFailed @auth("trusted") # another size, to see how the layout takes it
+  debug_findings()                         -> [DebugFinding]                    @auth("trusted") @readonly # overlaps, cut text, low contrast, too small targets
+}

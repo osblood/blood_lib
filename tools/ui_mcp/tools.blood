@@ -1,0 +1,67 @@
+/// The tools: their names, what they are for and what they take.
+namespace ui_mcp
+
+priv const WINDOW: str = r#""window":{"type":"string","description":"name of the window; without it the one used last, or the only one that runs"}"#
+
+priv const PLACE: str = r#""on":{"type":"string","description":"id or label from ui_elements; the middle of it"},"x":{"type":"number","description":"points from the left; or use on"},"y":{"type":"number","description":"points from the top"},"mods":{"type":"string","description":"held keys: shift, ctrl, alt, with + between"}"#
+
+priv const PICTURE: str = r#""picture":{"type":"boolean","description":"also give a picture of the window after it"}"#
+
+priv fn tool(name: str, text: str, parts: Vec<str>, required: str, reads: bool) -> mcp.Tool fails { mcp.Error } {
+    let fields = std.text.join(parts, ",")
+    let schema = mcp.Schema.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required],\"additionalProperties\":false}")?
+    mcp.Tool.new(name.clone(), text.clone(), move schema).with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(reads), destructive_hint: .Some(false), open_world_hint: .Some(false) })
+}
+
+fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    [
+        tool("ui_list", "The Blood windows that can be looked at now, with their size.", [], "", true)?,
+        tool("ui_start", "Start a program of the Blood ui toolkit so that you can see and use it. Without `visible` it needs no screen. The program must know the option --debug (see the manual of blood_lib). Runs under hero_proc (or screen, without it) until ui_stop.",
+            [r#""command":{"type":"array","items":{"type":"string"},"minItems":1,"description":"the program and its arguments, with full paths; --debug NAME is added"},"window":{"type":"string","description":"a name for it: small letters, digits and _"},"visible":{"type":"boolean","description":"on the screen of this machine too"},"env":{"type":"array","items":{"type":"string"},"description":"KEY=VALUE"}"#], r#""command","window""#, false)?,
+        tool("ui_stop", "Stop a program that ui_start started.", [WINDOW.clone()], "", false)?,
+        tool("ui_log", "The last lines a program wrote, also after it ended or crashed. Only of one that ui_start started.", [WINDOW.clone(), r#""lines":{"type":"integer","minimum":1,"maximum":500}"#], "", true)?,
+        tool("ui_screenshot", "A picture of the window, or of a part of it. One pixel is one point, so what you read from it can be used as x and y; of a part it is two pixels to a point unless you say `scale`.",
+            [WINDOW.clone(), r#""on":{"type":"string","description":"id or label of one element, with a little around it"},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"},"scale":{"type":"number","minimum":0.1,"maximum":8,"description":"pixels per point; more to see details"},"save":{"type":"string","description":"also write it to this .png, with its full path"}"#], "", true)?,
+        tool("ui_elements", "What is on screen as text: every element with its id, role, label, value, state and place. Cheaper and more exact than a picture.",
+            [WINDOW.clone(), r#""find":{"type":"string","description":"only those with this in the label, value, role or id"}"#], "", true)?,
+        tool("ui_click", "Click, and wait until the window drew the result.", [WINDOW.clone(), PLACE.clone(), r#""clicks":{"type":"integer","minimum":1,"maximum":5,"description":"2 = double click"},"button":{"enum":["left","right","middle"]}"#, PICTURE.clone()], "", false)?,
+        tool("ui_hover", "Only move the pointer, to see what changes under it.", [WINDOW.clone(), PLACE.clone(), PICTURE.clone()], "", false)?,
+        tool("ui_drag", "Press at one place and release at another: select, move, resize.", [WINDOW.clone(), PLACE.clone(), r#""to_x":{"type":"number"},"to_y":{"type":"number"}"#, PICTURE.clone()], r#""to_x","to_y""#, false)?,
+        tool("ui_scroll", "Turn the wheel, at a place or in the middle.", [WINDOW.clone(), PLACE.clone(), r#""dy":{"type":"number","description":"points; more than 0 shows what is lower"}"#, PICTURE.clone()], r#""dy""#, false)?,
+        tool("ui_type", "Type text into what has the focus. Click there first.", [WINDOW.clone(), r#""text":{"type":"string"}"#, PICTURE.clone()], r#""text""#, false)?,
+        tool("ui_key", "Press keys, one after the other.", [WINDOW.clone(), r#""keys":{"type":"array","items":{"type":"string"},"minItems":1,"description":"such as Enter, a, ctrl+s, shift+Left; names: Enter Tab Escape Space Backspace Delete Insert Left Right Up Down Home End PageUp PageDown F1..F12"}"#, PICTURE.clone()], r#""keys""#, false)?,
+        tool("ui_resize", "Give the window another size, to see how the layout takes it.", [WINDOW.clone(), r#""width":{"type":"number"},"height":{"type":"number"}"#, PICTURE.clone()], r#""width","height""#, false)?,
+        tool("ui_check", "Look for faults in the layout: overlaps, cut text, low contrast, targets that are too small or outside the window. A finding is a hint; look at the picture too.", [WINDOW.clone()], "", true)?,
+        tool("ui_wait", "Wait until something is on screen, or is gone.", [WINDOW.clone(), r#""find":{"type":"string","description":"text in a label or value"},"gone":{"type":"boolean"},"seconds":{"type":"number","maximum":60,"description":"at most this long; usually 10"}"#], r#""find""#, true)?,
+    ]
+}
+
+/// What any of the tools takes; each uses some of it.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Args {
+    window: Option<str> = .None
+    command: Vec<str> = []
+    env: Vec<str> = []
+    visible: bool = false
+    lines: u64 = 60
+    on: Option<str> = .None
+    x: Option<f64> = .None
+    y: Option<f64> = .None
+    width: Option<f64> = .None
+    height: Option<f64> = .None
+    scale: Option<f64> = .None
+    save: Option<str> = .None
+    find: Option<str> = .None
+    clicks: Option<u64> = .None
+    button: Option<ui_debug_api.debug.DebugButton> = .None
+    mods: Option<str> = .None
+    to_x: Option<f64> = .None
+    to_y: Option<f64> = .None
+    dy: Option<f64> = .None
+    text: Option<str> = .None
+    keys: Vec<str> = []
+    gone: bool = false
+    seconds: f64 = 10.0
+    picture: bool = false
+}

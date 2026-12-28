@@ -1,0 +1,5 @@
+# command_line
+
+The same commands in every Blood program: `--start`, `--stop`, `--list`, `--status`, `--debug` and more, under hero_proc or in `screen`. In `main`, first call `command_line.standard(about, args)`; it gives nothing back when the program has to do it itself.
+
+All of it: *The Command Line* in `blood_lib/docs/blood_lib_manual`.

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# How a repo gets its libraries. It works on a clone of blood_lib in target/, so this checkout, with
+# whatever is open in it, stays as it is.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+at=$here/target/use
+bad() { echo "wrong: $*" >&2; exit 1; }
+rm -rf "$at"; mkdir -p "$at/app"
+# With what lies here now, also when it is not committed.
+git clone -q "$here" "$at/blood_lib" 2>/dev/null
+rsync -a --delete --exclude=/.git --exclude=/target --exclude=/.blood "$here/" "$at/blood_lib/"
+g() { git -C "$at/blood_lib" "$@"; }
+g add -A; g -c user.name=test -c user.email=test@localhost commit -q --allow-empty -m test
+first=$(g rev-parse HEAD)
+cd "$at/app"
+cp ../blood_lib/scripts/lib.mk .
+printf 'include lib.mk\n' > Makefile
+printf 'Workspace { members: ["app", "lib/rpcbin", "lib/command_line"] }\n' > workspace.blood
+export BLOOD_LIB=$at/blood_lib
+m() { make --no-print-directory "$@"; }
+
+m libs
+[ "$(ls lib)" = "$(printf 'command_line\nrpcbin')" ] || bad "lib/ has $(ls lib)"
+m libs-check > /dev/null
+[ ! -w lib/rpcbin/proto.blood ] || [ "$(id -u)" = 0 ] || bad "the mirror can be written"
+# A change there comes in at once, and is seen as not committed.
+echo "// more" >> ../blood_lib/lib/rpcbin/proto.blood
+touch ../blood_lib/lib/rpcbin/extra.blood
+m libs
+grep -q '// more' lib/rpcbin/proto.blood && [ -e lib/rpcbin/extra.blood ] || bad "a change does not come in"
+grep -q 'and changes' lib/.from || bad "lib/.from does not name the changes"
+m libs-check > /dev/null 2>&1 && bad "libs-check takes what is not committed"
+m libs-pin > /dev/null 2>&1 && bad "libs-pin takes what is not committed"
+# One new file, and nothing else; and a library that is not committed at all.
+g checkout -q -- lib; m libs
+m libs-check > /dev/null 2>&1 && bad "libs-check does not see a new file"
+g rm -rq --cached lib/rpcbin; g -c user.name=test -c user.email=test@localhost commit -q -m without
+m libs-check > /dev/null 2>&1 && bad "libs-check takes a library that is not committed"
+g reset -q --mixed "$first"
+echo "// more" >> ../blood_lib/lib/rpcbin/proto.blood; m libs
+# A commit, whatever lies there.
+m libs LIB_REV="$first"
+! grep -q '// more' lib/rpcbin/proto.blood && [ ! -e lib/rpcbin/extra.blood ] || bad "LIB_REV takes the changes"
+echo "$first" > lib.rev; m libs LIB_REV=pinned
+[ "$(cat lib/.from)" = "$first" ] || bad "pinned gave $(cat lib/.from)"
+# What is not used any more goes away; what is not there is named.
+g checkout -q -- lib; g clean -fdq lib
+sed -i 's/, "lib\/command_line"//' workspace.blood; m libs
+[ "$(ls lib)" = rpcbin ] || bad "command_line is still there"
+sed -i 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/none"/' workspace.blood
+out=$(m libs 2>&1) && bad "a library that does not exist"; [[ $out == *"no lib/none"* ]] || bad "it said: $out"
+sed -i 's/, "lib\/none"//' workspace.blood
+# A lib/ that somebody made is never written over.
+rm -rf lib; mkdir -p lib/mine; touch lib/mine/x
+m libs > /dev/null 2>&1 && bad "it wrote over a lib/ of ours"; [ -e lib/mine/x ] || bad "a file is lost"
+echo "ok: a repo gets its libraries"

@@ -1,0 +1,30 @@
+# The Blood Libraries
+
+**Everything that more than one Blood program needs is in one repo, `blood_lib`.** A program names what it uses, and `make` brings it in.
+
+| Library | What it does | Needs |
+|---|---|---|
+| `rpcbin` | binary RPC, the way Hero programs talk: packing, ids, server, client, sessions, live streams | |
+| `command_line` | `--start`, `--stop`, `--list`, `--status`, `--debug` and the others, the same in every program | `rpcbin` |
+| `store` | the rows of a service in SQLite, in the same file as the Rust library | `rpcbin` |
+| `webrpc` | a web server without a port of its own: pages and files over binary RPC, behind hero_proxy | `rpcbin` |
+| `ui_debug` | tests and agents can see and use the window of a program | `ui_debug_api`, `command_line`, `rpcbin` |
+| `ui_debug_api` | the calls behind that, for both sides | `rpcbin` |
+| `zstd` | the C compressor, for output that is the same to the byte as in Rust | |
+
+The **macros** are in the library whose types they make: `rpcbin.Wire` and `rpcbin.Api` in `rpcbin`, `store.Obin` in `store`.
+
+## What else is in the repo
+
+| Folder | What it is |
+|---|---|
+| `tools/ui_mcp` | `blood-ui-mcp`: gives Claude the tools to see and use windows |
+| `examples/window` | a small window to copy from |
+| `testing/blood_ui.py` | the same tools for a test script in Python |
+| `scripts` | how a repo gets its libraries, and how a window is built |
+
+The generator `oschema` is not here but in `blood_oschema`: it is a program that writes code, not a library.
+
+## State
+
+This is research; no Hero runs on it. Blood is at 0.0.25, before its first real release. Tested on Linux only.

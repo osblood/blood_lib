@@ -1,0 +1,13 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "ui_debug"
+summary = "Look at a window of a Blood program and use it, for tests."
+
+purposes = [
+  "take a screenshot of the app",
+  "click a button in the window",
+  "type in the window",
+  "what is on the screen?",
+  "find layout faults in a user interface",
+]

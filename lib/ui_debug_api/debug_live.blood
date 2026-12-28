@@ -1,0 +1,130 @@
+/// The side of the server. Calls come in on its threads; the window lives on another one, which
+/// answers when it comes by. In between are two channels.
+namespace ui_debug_api.debug
+
+/// What a call wants of the window.
+pub enum Want { Info, Elements, Picture { ask: DebugPictureAsk }, Input { steps: Vec<DebugStep> }, Resize { size: DebugSize }, Findings }
+
+/// The pixels of a whole window, four bytes each: blue, green, red and how solid.
+pub struct Shot { pub pixels: Vec<u8>, pub wide: u64, pub high: u64, pub scale: f64, pub part: DebugElement, pub whole: bool }
+
+pub enum Said {
+    Info { info: DebugInfo }
+    Elements { all: Vec<DebugElement> }
+    Shot { shot: Shot }
+    Done { done: DebugDone }
+    Findings { all: Vec<DebugFinding> }
+    Refused { fault: rpcbin.Fault }
+}
+
+/// The number tells whose answer it is: who asked may have given up on an earlier one.
+pub struct Ask { pub number: u64, pub want: Want }
+pub struct Answer { pub number: u64, pub said: Said }
+
+/// Between the server and the window are two channels, and a lock that lets one call through at a time.
+/// They are not in one struct, because a task could not be lent that.
+pub fn asks() -> std.sync.Channel<Ask> { std.sync.Channel.unbounded<Ask>() }
+pub fn answers() -> std.sync.Channel<Answer> { std.sync.Channel.unbounded<Answer>() }
+pub fn turns() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }
+
+/// Longer than any input takes. A window that is silent this long hangs, which is good to know.
+priv const PATIENCE_NS: u64 = 30_000_000_000
+
+/// One call at a time.
+priv fn ask(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, turn: std.sync.Mutex<u64>, want: Want) -> Said fails { rpcbin.Fault } {
+    let said = turn.with { mut n =>
+        n += 1
+        if asks.send(Ask { number: n, want: want.clone() }) is .Err(_) { fail gone() }
+        let end = std.perf.now_ns() + PATIENCE_NS
+        loop {
+            let now = std.perf.now_ns()
+            if now >= end { fail rpcbin.Fault { status: 1, code: -32603, text: "the window did not answer in 30 seconds: its loop hangs, or never takes a turn for the debug side" } }
+            match answers.recv_timeout(end - now) {
+                .Ok(a) => if a.number == n { break a.said }
+                .Err(e) => if e is .Closed { fail gone() }
+            }
+        }
+    }
+    if said is .Refused(fault) { fail fault.clone() }
+    said
+}
+
+priv fn gone() -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: "the window is closed" } }
+priv fn odd<T>() -> T fails { rpcbin.Fault } { fail rpcbin.Fault { status: 1, code: -32603, text: "the window gave another answer than was asked" } }
+
+pub fn failed(kind: DebugFailedKind, text: str, step: Option<u64>) -> rpcbin.Fault { rpcbin.declared(0, text, .Some(std.json.encode(DebugFailed { kind, step }))) }
+
+pub layer DebugApi.Live(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, turn: std.sync.Mutex<u64>): DebugApi {
+    fn debug_info() -> DebugInfo fails { rpcbin.Fault } { if ask(asks, answers, turn, .Info)? is .Info(info) { info } else { odd()? } }
+    fn debug_elements() -> Vec<DebugElement> fails { rpcbin.Fault } { if ask(asks, answers, turn, .Elements)? is .Elements(all) { all } else { odd()? } }
+    fn debug_picture(request: DebugPictureAsk) -> DebugPicture fails { rpcbin.Fault } {
+        let said = ask(asks, answers, turn, .Picture { ask: request.clone() })?
+        let .Shot(shot) = said else { return odd()? }
+        cut(shot, request.scale)?
+    }
+    fn debug_input(steps: Vec<DebugStep>) -> DebugDone fails { rpcbin.Fault } { if ask(asks, answers, turn, .Input { steps: steps.clone() })? is .Done(done) { done } else { odd()? } }
+    fn debug_resize(size: DebugSize) -> DebugInfo fails { rpcbin.Fault } { if ask(asks, answers, turn, .Resize { size: size.clone() })? is .Info(info) { info } else { odd()? } }
+    fn debug_findings() -> Vec<DebugFinding> fails { rpcbin.Fault } { if ask(asks, answers, turn, .Findings)? is .Findings(all) { all } else { odd()? } }
+}
+
+priv layer Front(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, turn: std.sync.Mutex<u64>): rpcbin.Handler {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        provide { DebugApi.Live(asks, answers, turn) } { ui_debug_api.rpc_dispatch(index, who, params)? }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+}
+
+/// The name of the socket of a window. The start is how others find it.
+pub const PREFIX: str = "ui_"
+
+/// Reads the environment, which only the main thread may.
+pub fn server_of(name: str) -> rpcbin.Server needs { std.sys.Env } {
+    let service = "$PREFIX$name"
+    rpcbin.Server { path: rpcbin.socket_of(service), router: rpcbin.router(), service: service.clone(), version: "0.1.0", methods: ui_debug_api.rpc_methods(service) }
+}
+
+/// Serves until the task it runs in is cancelled. When it cannot start, it says so and the window goes on.
+pub fn serve(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, turn: std.sync.Mutex<u64>, server: rpcbin.Server)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    provide { Front(asks, answers, turn) } {
+        try { rpcbin.serve(server, bus)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("debug: cannot serve ${server.path}: $kind") }
+    }
+}
+
+/// No side of a picture is longer.
+priv const MOST_PIXELS: f64 = 2400.0
+
+/// The part that was asked, as a PNG.
+priv fn cut(shot: Shot, scale: Option<f64>) -> DebugPicture fails { rpcbin.Fault } {
+    let r = shot.part
+    // Whole pixels, inside the window.
+    let x0 = std.num.max(0.0, r.x * shot.scale).to_u64()
+    let y0 = std.num.max(0.0, r.y * shot.scale).to_u64()
+    let x1 = std.num.min(shot.wide, std.num.max(0.0, std.f64.ceil((r.x + r.width) * shot.scale)).to_u64())
+    let y1 = std.num.min(shot.high, std.num.max(0.0, std.f64.ceil((r.y + r.height) * shot.scale)).to_u64())
+    if x1 <= x0 || y1 <= y0 { fail failed(.NoPicture, "that part is outside the window, which is ${shot.wide.to_f64() / shot.scale} by ${shot.high.to_f64() / shot.scale}", .None) }
+    let (w, h) = (x1 - x0, y1 - y0)
+    let rgba: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in y0..y1 {
+        let at = (y * shot.wide + x0) * 4
+        for i in 0..w {
+            let p = at + i * 4
+            rgba.push(shot.pixels[p + 2])
+            rgba.push(shot.pixels[p + 1])
+            rgba.push(shot.pixels[p])
+            rgba.push(255)
+        }
+    }
+    let want = std.num.clamp(scale ?? if shot.whole { 1.0 } else { 2.0 }, 0.1, 8.0)
+    let (wide, high) = (w.to_f64() / shot.scale, h.to_f64() / shot.scale)
+    want = std.num.min(want, std.num.min(MOST_PIXELS / wide, MOST_PIXELS / high))
+    let picture = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: rgba }
+    try {
+        let (nw, nh) = (std.num.max(1.0, wide * want + 0.5).to_u32(), std.num.max(1.0, high * want + 0.5).to_u32())
+        if nw != picture.w || nh != picture.h { picture = image.resize(picture, nw, nh)? }
+        DebugPicture { png: rpcbin.Bin { bytes: image.png_encode(picture)? }, x: x0.to_f64() / shot.scale, y: y0.to_f64() / shot.scale, width: picture.w.to_u64(), height: picture.h.to_u64(), scale: want }
+    } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail failed(.NoPicture, "the picture could not be made", .None) }
+}

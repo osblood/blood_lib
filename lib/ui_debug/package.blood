@@ -1,0 +1,13 @@
+/// `ui_debug`: lets agents look at the window of a program and use it. How: README.md.
+Package {
+    name: "ui_debug"
+    // The window is native code of `ui`. No symbols of its own.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } }
+        Dep { name: "command_line", source: .Path { path: "../command_line" } }
+        Dep { name: "ui_debug_api", source: .Path { path: "../ui_debug_api" } }
+    ]
+}

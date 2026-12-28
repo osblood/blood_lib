@@ -1,0 +1,37 @@
+/// `zstd`: libzstd's compressor, for output that is the same to the byte as the Rust library's.
+/// The standard library has its own zstd, without levels; it is what reads these frames.
+Package {
+    name: "zstd"
+    ffi: Ffi {
+        symbols: ["foundry_zstd_*"]
+        common: Link {
+            c_sources: [
+                "shim.c"
+                "vendor/common/debug.c"
+                "vendor/common/entropy_common.c"
+                "vendor/common/error_private.c"
+                "vendor/common/fse_decompress.c"
+                "vendor/common/pool.c"
+                "vendor/common/threading.c"
+                "vendor/common/xxhash.c"
+                "vendor/common/zstd_common.c"
+                "vendor/compress/fse_compress.c"
+                "vendor/compress/hist.c"
+                "vendor/compress/huf_compress.c"
+                "vendor/compress/zstd_compress.c"
+                "vendor/compress/zstd_compress_literals.c"
+                "vendor/compress/zstd_compress_sequences.c"
+                "vendor/compress/zstd_compress_superblock.c"
+                "vendor/compress/zstd_double_fast.c"
+                "vendor/compress/zstd_fast.c"
+                "vendor/compress/zstd_lazy.c"
+                "vendor/compress/zstd_ldm.c"
+                "vendor/compress/zstd_opt.c"
+                "vendor/compress/zstd_preSplit.c"
+                "vendor/compress/zstdmt_compress.c"
+            ]
+            include_dirs: ["vendor", "vendor/common"]
+            c_flags: ["-O3", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DXXH_NAMESPACE=foundry_ZSTD_"]
+        }
+    }
+}

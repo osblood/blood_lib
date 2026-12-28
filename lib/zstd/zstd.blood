@@ -1,0 +1,17 @@
+/// libzstd's compressor. Its output for a level is the same as the Rust library's.
+namespace zstd
+
+/// The C functions. Only `main` or a test can provide them: `provide { zstd.Zstd } { ... }`.
+pub shareable extern service Zstd {
+    fn bound(n: u64) -> u64 = "foundry_zstd_bound"
+    fn pack(input: [u8], mut out: [u8], level: i32) -> u64 = "foundry_zstd_compress"
+}
+
+/// `input` as one zstd frame. `.None` when libzstd refuses: no memory, or a level it does not have.
+pub fn compress(input: [u8], level: i32) -> Option<Vec<u8>> needs { Zstd } {
+    let out: Vec<u8> = Vec.filled(Zstd.bound(input.len), 0u8)
+    let n = Zstd.pack(input, mut out, level)
+    if n == 0 { return .None }
+    out.truncate(n)
+    .Some(out)
+}

@@ -1,0 +1,2 @@
+/// Hero's binary RPC (`rpc_bin.sock`): packing, ids, server, client, sessions, live streams. On `std` alone.
+Package { name: "rpcbin" }

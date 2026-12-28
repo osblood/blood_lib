@@ -1,0 +1,182 @@
+/// oschema 2
+/// Written by `oschema` from the schema of `debug`. Do not edit: it is written again.
+// b99cb0f21347c5d1 debug_info
+// 637c6586fc07021a debug_elements
+// 56b109859dfaed08 debug_picture
+// c06d31e87b9161b4 debug_input
+// cdbdeed9a66c8310 debug_resize
+// c850b618abbe61b4 debug_findings
+namespace ui_debug_api.debug
+
+/// not_found=nothing on screen with that id or label | ambiguous=more than one; use the id | wrong=bad request | no_picture=the window could not be drawn
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum DebugFailedKind {
+    NotFound,
+    Ambiguous,
+    Wrong,
+    NoPicture,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugFailed {
+    pub kind: DebugFailedKind,
+    /// 0-based, of debug_input; the steps before it were done
+    pub step: std.Option<u64> = .None,
+}
+
+/// the window
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugInfo {
+    pub app: str = "",
+    pub width: f64 = 0.0,
+    pub height: f64 = 0.0,
+    /// pixels per point
+    pub scale: f64 = 0.0,
+    /// false=drawn in memory only, no screen
+    pub visible: bool = false,
+    /// an animation runs
+    pub moving: bool = false,
+    /// id of what has the keyboard; ""=nothing
+    pub focus: str = "",
+}
+
+/// points; at least 100 by 100
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugSize {
+    pub width: f64 = 0.0,
+    pub height: f64 = 0.0,
+}
+
+/// something on screen: a widget of `ui`, or a thing the app itself says it paints
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugElement {
+    pub id: str,
+    pub role: str = "",
+    pub label: str = "",
+    pub value: str = "",
+    /// focused hovered checked off expanded selected disabled read_only out_of_view
+    pub states: std.Vec<str> = [],
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub width: f64 = 0.0,
+    pub height: f64 = 0.0,
+}
+
+/// which part, and how sharp
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugPictureAsk {
+    /// id or label of the element to show, with some space around it
+    pub on: std.Option<str> = .None,
+    /// or a rectangle; ?=whole window
+    pub x: std.Option<f64> = .None,
+    pub y: std.Option<f64> = .None,
+    pub width: std.Option<f64> = .None,
+    pub height: std.Option<f64> = .None,
+    /// pixels per point; ?=1 for the whole window, 2 for a part
+    pub scale: std.Option<f64> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugPicture {
+    pub png: rpcbin.Bin,
+    /// where its top left is in the window
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// pixels
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    pub scale: f64 = 0.0,
+}
+
+/// something that looks wrong
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugFinding {
+    pub rule: str = "",
+    pub detail: str = "",
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub width: f64 = 0.0,
+    pub height: f64 = 0.0,
+}
+
+/// move=only the pointer | drag=press at the place, release at to_x,to_y | wheel=dy | type=text into what has the focus | key=one key
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum DebugStepKind {
+    Click,
+    Move,
+    Drag,
+    Wheel,
+    Type,
+    Key,
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum DebugButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// the place is `on`, or x and y
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugStep {
+    pub kind: DebugStepKind,
+    /// id or label; its middle
+    pub on: std.Option<str> = .None,
+    pub x: std.Option<f64> = .None,
+    pub y: std.Option<f64> = .None,
+    /// drag
+    pub to_x: std.Option<f64> = .None,
+    /// drag
+    pub to_y: std.Option<f64> = .None,
+    /// wheel, points; + shows what is lower
+    pub dy: std.Option<f64> = .None,
+    /// ?=1; 2=word, 3=paragraph in most editors
+    pub clicks: std.Option<u64> = .None,
+    /// ?=left
+    pub button: std.Option<DebugButton> = .None,
+    /// type; \n=Enter \t=Tab
+    pub text: std.Option<str> = .None,
+    /// "a", "Enter", "ctrl+shift+Left"; names: Enter Tab Escape Space Backspace Delete Insert Left Right Up Down Home End PageUp PageDown F1..F12
+    pub key: std.Option<str> = .None,
+    /// held with a click, drag or wheel: "shift", "ctrl+alt"
+    pub mods: std.Option<str> = .None,
+}
+
+/// what was done, after the window drew the result
+@derive(rpcbin.Wire, std.Json)
+pub struct DebugDone {
+    pub did: std.Vec<str> = [],
+    /// false=still moving after a second
+    pub settled: bool = false,
+}
+
+/// Look at a window of the Blood `ui` toolkit, with or without a screen: pictures, what is on it, input, and layout faults.
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "debug")
+pub service DebugApi {
+    /// size, focus, and whether it is on a screen
+    @rpcbin.Op(auth: "trusted", reads: true)
+    fn debug_info() -> DebugInfo fails { rpcbin.Fault }
+    /// everything on screen with its place, label and state
+    @rpcbin.Op(auth: "trusted", reads: true)
+    fn debug_elements() -> std.Vec<DebugElement> fails { rpcbin.Fault }
+    /// a PNG of the window or of a part of it
+    /// `rpcbin.declared(0, ..)`: DebugFailed.
+    @rpcbin.Op(auth: "trusted", errors: "error -32000 #0{\"error\"?:#1{\"kind\":enum[\"not_found\", \"ambiguous\", \"wrong\", \"no_picture\"],\"step\"?:u18446744073709551615,},}\n", reads: true)
+    fn debug_picture(request: DebugPictureAsk) -> DebugPicture fails { rpcbin.Fault }
+    /// click, drag, scroll, type and press keys, in order
+    /// `rpcbin.declared(0, ..)`: DebugFailed.
+    @rpcbin.Op(auth: "trusted", errors: "error -32000 #0{\"error\"?:#1{\"kind\":enum[\"not_found\", \"ambiguous\", \"wrong\", \"no_picture\"],\"step\"?:u18446744073709551615,},}\n")
+    fn debug_input(steps: std.Vec<DebugStep>) -> DebugDone fails { rpcbin.Fault }
+    /// another size, to see how the layout takes it
+    /// `rpcbin.declared(0, ..)`: DebugFailed.
+    @rpcbin.Op(auth: "trusted", errors: "error -32000 #0{\"error\"?:#1{\"kind\":enum[\"not_found\", \"ambiguous\", \"wrong\", \"no_picture\"],\"step\"?:u18446744073709551615,},}\n")
+    fn debug_resize(size: DebugSize) -> DebugInfo fails { rpcbin.Fault }
+    /// overlaps, cut text, low contrast, too small targets
+    @rpcbin.Op(auth: "trusted", reads: true)
+    fn debug_findings() -> std.Vec<DebugFinding> fails { rpcbin.Fault }
+}

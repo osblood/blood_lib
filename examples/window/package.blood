@@ -1,0 +1,11 @@
+/// A small program that can be tested, to copy from. The test of `ui_debug` uses it too.
+Package {
+    name: "ui_debug_example"
+    entry: "ui_debug_example.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "command_line", source: .Path { path: "../../lib/command_line" } }
+        Dep { name: "ui_debug", source: .Path { path: "../../lib/ui_debug" } }
+    ]
+}

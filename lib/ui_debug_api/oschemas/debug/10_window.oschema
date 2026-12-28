@@ -1,0 +1,60 @@
+# ui_debug.debug — what is on screen. All places are points from the top left of the window
+
+# the window
+DebugInfo = {
+  app:     str
+  width:   f64
+  height:  f64
+  scale:   f64  # pixels per point
+  visible: bool # false=drawn in memory only, no screen
+  moving:  bool # an animation runs
+  focus:   str  # id of what has the keyboard; ""=nothing
+}
+
+# points; at least 100 by 100
+DebugSize = {
+  width:  f64
+  height: f64
+}
+
+# something on screen: a widget of `ui`, or a thing the app itself says it paints
+DebugElement = {
+  id:     str
+  role:   str
+  label:  str
+  value:  str
+  states: [str] # focused hovered checked off expanded selected disabled read_only out_of_view
+  x:      f64
+  y:      f64
+  width:  f64
+  height: f64
+}
+
+# which part, and how sharp
+DebugPictureAsk = {
+  on?:     str # id or label of the element to show, with some space around it
+  x?:      f64 # or a rectangle; ?=whole window
+  y?:      f64
+  width?:  f64
+  height?: f64
+  scale?:  f64 # pixels per point; ?=1 for the whole window, 2 for a part
+}
+
+DebugPicture = {
+  png:    obin
+  x:      f64  # where its top left is in the window
+  y:      f64
+  width:  u64  # pixels
+  height: u64
+  scale:  f64
+}
+
+# something that looks wrong
+DebugFinding = {
+  rule:   str
+  detail: str
+  x:      f64
+  y:      f64
+  width:  f64
+  height: f64
+}

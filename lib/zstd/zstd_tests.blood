@@ -1,0 +1,33 @@
+namespace zstd.zstd_tests
+
+fn sample(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while out.len() < n {
+        out.push_bytes(std.bytes.of_str("line ${i} of ${i * i % 977}\n"))
+        i += 1
+    }
+    out.truncate(n)
+    out
+}
+
+test "what it writes can be read again" {
+    provide { zstd.Zstd } {
+        for n in [0u64, 1, 100, 65536, 262144, 3000000] {
+            let plain = sample(n)
+            let packed = zstd.compress(plain, 19) ?? []
+            assert std.compress.zstd.decompress(packed, n)? == plain
+            assert n < 1000 || packed.len() < n / 3
+        }
+    }
+}
+
+// As the Rust crate does it; otherwise the same block would get two addresses in one store.
+test "a frame says its length only below 128 KiB" {
+    provide { zstd.Zstd } {
+        for (n, told) in [(1000u64, true), (131071, true), (131072, false), (262144, false)] {
+            let packed = zstd.compress(sample(n), 19) ?? []
+            assert (packed[4] >> 5 != 0) == told
+        }
+    }
+}

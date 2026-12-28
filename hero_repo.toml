@@ -1,0 +1,29 @@
+# hero_repo.toml — blood_lib
+
+name        = "blood_lib"
+display     = "Blood Libraries"
+description = "The libraries that programs in the language Blood share."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_lib"
+forge_repo_branch = "development"
+
+services = []
+
+[[content]]
+name         = "blood_lib_docs"
+path         = "docs"
+display      = "blood_lib Docs"
+description  = "Collection marker over the blood_lib books."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_lib_manual"
+path         = "docs/blood_lib_manual"
+display      = "The Blood Libraries"
+description  = "What they do, how to use them, and how to change them."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

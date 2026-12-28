@@ -1,0 +1,65 @@
+/// `ui.run` for a program that can be tested.
+namespace ui_debug
+
+/// The same as `ui.run`, and with `--debug NAME` on the command line the window can be seen and used
+/// over a socket. Without it nothing is different. 0: closed or told to stop. 2: no window.
+pub fn run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u8
+    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    match command_line.debug_of(std.os.args(), std.text.replace(title.lower(), " ", "_")) {
+        .Some(a) => run_seen(a, title, w, h, mut state, draw, on)
+        .None => ui.run(title, w, h, move state, draw, on)
+    }
+}
+
+priv fn run_seen<S, Msg: std.Clone + std.Storable>(a: command_line.Debug, title: str, w: f32, h: f32, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u8
+    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    let theme = ui.tokens.Theme.Dark
+    // Before the window, which starts threads: one that was made earlier is ended by these signals, and all with it.
+    let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+    defer { std.sys.Signals.close(move watch) ?? () }
+    let sh = ui.Window.open(w, h, title, theme, surface(a))
+    if !sh.is_open() { std.sys.Stdio.eprintln("cannot open a window"); return 2 }
+    defer sh.close()
+    let asks = ui_debug_api.debug.asks()
+    defer std.sync.Channel.release(move asks)
+    let answers = ui_debug_api.debug.answers()
+    defer std.sync.Channel.release(move answers)
+    let turns = ui_debug_api.debug.turns()
+    defer { let _ = std.sync.Mutex.into_inner(move turns) }
+    let server = ui_debug_api.debug.server_of(a.name)
+    let probe = Probe.new(a, theme)
+    scope {
+        let task = fork { ui_debug_api.debug.serve(asks, answers, turns, server) }
+        go_round(mut probe, asks, answers, mut sh, ui.Size { w, h }, mut state, watch, draw, on)
+        asks.close()
+        answers.close()
+        std.tasks.Task.cancel(move task)
+    }
+    0
+}
+
+/// Drawing, the debug side and input, in turn, until the window closes or the program is told to stop.
+priv fn go_round<S, Msg: std.Clone + std.Storable>(mut probe: Probe, asks: std.sync.Channel<ui_debug_api.debug.Ask>, answers: std.sync.Channel<ui_debug_api.debug.Answer>, mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on })
+    needs { ui.WindowHost, std.sys.Signals }
+{
+    let scene = ui.Scene.new<Msg>(first.w, first.h)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let open = true
+    while open {
+        let kind = scene.step_host_with(state, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        let size = scene.vp()
+        probe.turn(asks, answers, mut sh, mut scene, || [])
+        if probe.copy.take() is .Some(copy) {
+            let again = ui.Scene.new<Msg>(size.w, size.h)
+            let kind = again.step_host_with(state, mut copy, draw)
+            let _ = copy.present(mut again, kind, false)
+            probe.copy = .Some(copy)
+        }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
+        open = sh.poll_inputs_with(16, mut into, mut scene, mut state, ui.OutlineText {}, draw, on)
+        if (std.sys.Signals.wait(watch, .Some(0)) ?? .None) is .Some(_) { open = false }
+    }
+}

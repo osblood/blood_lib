@@ -1,0 +1,28 @@
+# ui_debug.debug — input, the same way as from a mouse and a keyboard
+
+# move=only the pointer | drag=press at the place, release at to_x,to_y | wheel=dy | type=text into what has the focus | key=one key
+DebugStepKind = "click" | "move" | "drag" | "wheel" | "type" | "key"
+
+DebugButton = "left" | "right" | "middle"
+
+# the place is `on`, or x and y
+DebugStep = {
+  kind:    DebugStepKind
+  on?:     str           # id or label; its middle
+  x?:      f64
+  y?:      f64
+  to_x?:   f64           # drag
+  to_y?:   f64           # drag
+  dy?:     f64           # wheel, points; + shows what is lower
+  clicks?: u64           # ?=1; 2=word, 3=paragraph in most editors
+  button?: DebugButton   # ?=left
+  text?:   str           # type; \n=Enter \t=Tab
+  key?:    str           # "a", "Enter", "ctrl+shift+Left"; names: Enter Tab Escape Space Backspace Delete Insert Left Right Up Down Home End PageUp PageDown F1..F12
+  mods?:   str           # held with a click, drag or wheel: "shift", "ctrl+alt"
+}
+
+# what was done, after the window drew the result
+DebugDone = {
+  did:     [str]
+  settled: bool # false=still moving after a second
+}

@@ -1,0 +1,21 @@
+namespace ui_debug_api.debug
+
+test "only this Hero itself may look at a window or use it" {
+    let all = ui_debug_api.rpc_methods("ui_test")
+    assert all.len() == 6
+    for m in all { assert m.auth == "trusted" }
+}
+
+test "a part of a picture, sharper or not" {
+    // Two by two points, two pixels each: blue at the left, red at the right.
+    let pixels: Vec<u8> = []
+    for _ in 0..4 { for x in 0..4 { for v in if x < 2 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] } { pixels.push(v) } } }
+    let shot = Shot { pixels, wide: 4, high: 4, scale: 2.0, part: DebugElement { id: "", x: 1.0, y: 0.0, width: 9.0, height: 2.0 }, whole: false }
+    let p = cut(shot, .None)?
+    assert p.width == 2 && p.height == 4 && p.x == 1.0
+    let back = image.decode(p.png.bytes, image.Caps.default())?
+    assert back.pixels[0] == 255 && back.pixels[1] == 0 && back.pixels[2] == 0 && back.pixels[3] == 255
+    assert cut(shot, .Some(4.0))?.height == 8
+    shot.part.x = 5.0
+    assert (try cut(shot, .None)) is .Err(_)
+}

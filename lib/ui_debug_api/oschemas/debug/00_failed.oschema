@@ -1,0 +1,9 @@
+# ui_debug.debug — why a call failed
+
+# not_found=nothing on screen with that id or label | ambiguous=more than one; use the id | wrong=bad request | no_picture=the window could not be drawn
+DebugFailedKind = "not_found" | "ambiguous" | "wrong" | "no_picture"
+
+DebugFailed = {
+  kind:  DebugFailedKind
+  step?: u64 # 0-based, of debug_input; the steps before it were done
+}

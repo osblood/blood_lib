@@ -1,0 +1,40 @@
+/// Greets who is named. What makes it testable is `ui_debug.run` in `main`, instead of `ui.run`.
+namespace ui_debug_example
+
+@derive(Eq) enum Msg { Name { text: str }, Greet, Loud { on: bool }, Pick { n: u64 } }
+
+struct State { name: str = "", greeting: str = "", loud: bool = false, picked: u64 = 0 }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.field("name", "Your name", s.name, ui.FieldSpec {}, { move text => .Name { text } })
+        v.toggle("loud", "Loud", s.loud, { on => .Loud { on } })
+        v.button("greet", "Greet", .Greet)
+        v.text("greeting", if s.greeting == "" { "Nobody yet" } else { s.greeting }, ui.StyleId.none())
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            for n in 1..31u64 { v.button("item $n", if n == s.picked { "Item $n is picked" } else { "Item $n" }, .Pick { n }) }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Name { text } => s.name = text
+        .Greet => s.greeting = if s.loud { "HELLO ${s.name.upper()}!" } else { "Hello ${s.name}" }
+        .Loud { on } => s.loud = on
+        .Pick { n } => s.picked = n
+    }
+    move cmds
+}
+
+priv const NAME: str = "greeter"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        // The standard commands. With `--start --debug` it starts itself, for tests and agents.
+        if command_line.standard(command_line.About { name: NAME, version: "0.1.0", line: "Greets who is named", serves: false, window: true }, std.os.args()) is .Some(code) { return code }
+        ui_debug.run("Greeter", 360.0, 420.0, State {}, draw, on)
+    }
+}
