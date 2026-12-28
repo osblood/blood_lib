@@ -1,0 +1,18 @@
+namespace store
+
+priv fn said(code: str) -> str { try { money("price", (code.clone(), 5))?.0 } catch { rpcbin.Fault { text, .. } => text } }
+
+test "a currency code is kept in small letters, and a wrong one is refused" {
+    assert said(" EUR ") == "eur"
+    assert said("a1b2c") == "a1b2c"
+    assert said(" ") == "price: Invalid currency: asset code cannot be empty"
+    assert said("euros1") == "price: Invalid currency: asset code 'euros1' too long (max 5 chars)"
+    assert said("eé") == "price: Invalid currency: asset code 'eé' contains invalid character 'é' (only a-z and 0-9 allowed)"
+}
+
+test "a place is kept to six decimals, and what is none becomes zero" {
+    assert place(" ( 50.850 , -4.35 , 10 ) ") == "(50.85,-4.35,10)"
+    assert place("(-50.8512345678,-0.0000004,65535)") == "(-50.851235,0,65535)"
+    assert place("(-0.5,180,0)") == "(-0.5,180,0)"
+    for wrong in ["", "(", "nowhere", "50.85,4.35", "(99,4,1)", "(1,2,-3)", "(1,2,65536)", "(nan,1,1)", "(1,2)"] { assert place(wrong) == "(0,0,0)" }
+}
