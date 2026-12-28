@@ -117,6 +117,9 @@ priv fn go_round<S, Msg: std.Clone + std.Storable>(mut probe: Probe, asks: std.s
             let _ = copy.present(mut again, kind, false)
             probe.copy = .Some(copy)
         }
+        // The system gives a window on a screen the time. In memory nobody does, and what `Cmds.after` was asked would wait
+        // for the next key.
+        if scene.wants_frame() { scene.input_with(mut state, .Tick { now_ns: std.perf.now_ns() }, draw, on) }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
         open = sh.poll_inputs_with(16, mut into, mut scene, mut state, ui.OutlineText {}, draw, on)
         if (std.sys.Signals.wait(watch, .Some(0)) ?? .None) is .Some(_) { open = false }
