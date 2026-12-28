@@ -12,7 +12,7 @@ from pathlib import Path
 
 from mirror import mirror
 
-OF_UI = "abi color gpu motion zip xml verify image ui ui/authority ui/doc ui/handoff ui/render_plan ui/tokens".split()
+OF_UI = "abi color gpu motion zip xml verify image ui ui/authority ui/desktop ui/doc ui/handoff ui/render_plan ui/tokens".split()
 NAMES = {p.replace("/", ".") for p in OF_UI}
 
 
