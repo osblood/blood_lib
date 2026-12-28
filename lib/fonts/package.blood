@@ -1,0 +1,11 @@
+/// `fonts`: seven families of free fonts, inside the program itself.
+Package {
+    name: "fonts"
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_fonts_*"]
+        common: Link {
+            c_sources: ["fonts.c"]
+            include_dirs: ["."]
+        }
+    } }
+}

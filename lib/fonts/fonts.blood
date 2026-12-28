@@ -1,0 +1,58 @@
+/// Fonts that are in the program itself, so that text looks the same and lines break the same on every
+/// machine, with nothing to install. `ui` and other libraries read fonts from files, so `unpack` writes
+/// them out at the first start, and gives the folder.
+///
+/// They have the widths of Calibri, Arial, Times New Roman, Courier New and Cambria: Carlito, Liberation
+/// Sans, Serif and Mono, and Caladea. Chinese, Japanese and Korean are not in it: the system has those.
+namespace fonts
+
+/// The C side. Only `main` or a test can provide it: `provide { fonts.Inside } { ... }`.
+pub shareable extern service Inside {
+    fn size() -> u64 = "blood_fonts_size"
+    fn copy(mut out: [u8]) -> u64 = "blood_fonts_copy"
+}
+
+/// `path` is as under /usr/share/fonts on Linux.
+pub struct File { pub path: str, pub size: u64 }
+
+/// Where `unpack` puts them.
+pub fn folder() -> str needs { std.sys.Env } {
+    let var = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"
+    "$var/blood_fonts/$VERSION"
+}
+
+pub struct Trouble { pub text: str }
+
+/// Writes the fonts out, unless they are there already, and gives their folder.
+pub fn unpack() -> str needs { Inside, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let root = folder()
+    let missing = false
+    for f in FILES { if !is_there("$root/${f.path}", f.size) { missing = true } }
+    if !missing { return root }
+    let data = opened()?
+    let at: u64 = 0
+    for f in FILES {
+        write_out("$root/${f.path}", data[at..at + f.size].to_vec()) catch { e => fail Trouble { text: "cannot write fonts in $root: ${e.kind}" } }
+        at += f.size
+    }
+    root
+}
+
+priv fn is_there(path: str, size: u64) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(s) && s.len == size }
+
+/// All fonts, one after the other.
+priv fn opened() -> Vec<u8> needs { Inside } fails { Trouble } {
+    let small: Vec<u8> = Vec.filled(Inside.size(), 0u8)
+    let _ = Inside.copy(mut small)
+    let data = std.compress.zstd.decompress(small, WHOLE) catch { _ => fail Trouble { text: "the fonts in the program are damaged" } }
+    if data.len() != WHOLE { fail Trouble { text: "the fonts in the program are damaged" } }
+    data
+}
+
+/// Through a file beside it, so a program that starts at the same time never reads half a font.
+priv fn write_out(to: str, move data: Vec<u8>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to[0..to.rfind("/") ?? 0])?
+    let new = "$to.${std.sys.Process.pid()}"
+    std.sys.Fs.write(new, data)?
+    std.sys.Fs.rename(new, to)?
+}

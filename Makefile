@@ -1,5 +1,7 @@
 # blood_lib: the libraries every Blood program uses. `make` shows what it can do.
 .DEFAULT_GOAL := help
+# The make of macOS only looks in our PATH when it is told which shell to use.
+SHELL := /bin/bash
 export PATH := $(HOME)/.local/blood:$(PATH)
 
 BIN      := $(or $(PATH_BIN),$(HOME)/hero/bin)
@@ -9,7 +11,7 @@ GEN_HTTP  := lib/webrpc/oschemas webrpc lib/webrpc webrpc http
 FILTER   ?=
 M        ?=
 
-.PHONY: help build build-mcp build-window build-demo mcp gen gen-check lint check test test-command-line test-window test-use test-new-window test-integration test-all manual push
+.PHONY: help build build-mcp build-window build-demo setup setup-check install-mcp mcp gen gen-check lint check test test-command-line test-window test-use test-new-window test-integration test-all manual push
 
 help: ## Show this list
 	@echo "blood_lib: $$(sed -n 's/^description *= *"\(.*\)"/\1/p' hero_repo.toml | head -1)"
@@ -20,11 +22,18 @@ help: ## Show this list
 	@echo "Options: FILTER=<test>  M='<message>'"
 
 ##@ Build
+setup: ## Look whether Blood, the UI libraries and the tools are there, and install what is missing
+	@scripts/setup.sh .
+
+setup-check: ## Only look, and install nothing
+	@scripts/setup.sh . check
+
 build: ## The tools for windows, and the example. Libraries are built by who uses them
 	@$(MAKE) --no-print-directory build-mcp
 	@$(MAKE) --no-print-directory build-window
 
 build-mcp: ## blood-ui-mcp, which lets Claude see and use windows
+	@scripts/setup.sh . quiet
 	@mkdir -p target
 	@blood build ui_mcp.main -o target/blood-ui-mcp
 
@@ -35,8 +44,11 @@ build-demo:
 	@mkdir -p target/bin
 	@blood build --dev command_line_demo.main -o target/bin/command_line_demo
 
-mcp: build-mcp ## Install blood-ui-mcp and give it to Claude Code: all its new sessions have the tools
-	@install -D target/blood-ui-mcp $(BIN)/blood-ui-mcp
+install-mcp: build-mcp
+	@mkdir -p $(BIN)
+	@cp target/blood-ui-mcp $(BIN)/blood-ui-mcp.new && mv $(BIN)/blood-ui-mcp.new $(BIN)/blood-ui-mcp
+
+mcp: install-mcp ## Install blood-ui-mcp and give it to Claude Code: all its new sessions have the tools
 	@claude mcp get blood_ui 2>/dev/null | grep -qF "$(BIN)/blood-ui-mcp" || { claude mcp remove --scope user blood_ui > /dev/null 2>&1; claude mcp add --scope user blood_ui -- $(BIN)/blood-ui-mcp; }
 	@claude mcp get blood_ui | head -5
 

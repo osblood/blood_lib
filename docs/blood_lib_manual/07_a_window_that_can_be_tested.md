@@ -58,16 +58,9 @@ with Ui() as ui:
 
 `integration_test/window.py` is a whole one.
 
-## Build it on Linux
+## Build it
 
-`scripts/build_window.py PACKAGE.main target/NAME`, called in the folder of your repo, builds with the libraries in `~/.local/blood-ui`: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries and fonts. It also needs the source of Blood in `~/hero/code/blood`.
-
-**`~/.local/blood-ui` was put together by hand on one machine, and there is no installer yet.** With the libraries installed in the system, plain `blood build` should do; that was not tried. On Ubuntu they are these, and wgpu-native 29 in `/usr/local`:
-
-```bash
-sudo apt install clang-19 mesa-vulkan-drivers libwayland-dev libxkbcommon-dev libxcb1-dev \
-  libharfbuzz-dev libfreetype-dev libfontconfig-dev
-```
+`scripts/build_window.py PACKAGE.main target/NAME`, called in the folder of your repo. On a Mac that is plain `blood build`. On Linux it uses the libraries that `make setup` installs, because Blood refuses headers that lie outside its own packages.
 
 ## The options of the program
 
@@ -84,4 +77,4 @@ sudo apt install clang-19 mesa-vulkan-drivers libwayland-dev libxkbcommon-dev li
 - A window on a screen cannot be read back. Its picture is drawn once more in memory, and does not show what is only under the pointer.
 - `out_of_view` marks an element that is scrolled away. A click on it is refused, because it would hit something else.
 - `ui_check` gives hints. Some are as they should be; look at the picture too.
-- Made and tested on Linux. On macOS it was not tried.
+- Made and tested on Linux. On macOS it was not tried yet.

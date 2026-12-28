@@ -10,6 +10,7 @@
 | `webrpc` | a web server without a port of its own: pages and files over binary RPC, behind hero_proxy | `rpcbin` |
 | `ui_debug` | tests and agents can see and use the window of a program | `ui_debug_api`, `command_line`, `rpcbin` |
 | `ui_debug_api` | the calls behind that, for both sides | `rpcbin` |
+| `fonts` | 20 free fonts inside the program itself, so text looks the same everywhere | |
 | `zstd` | the C compressor, for output that is the same to the byte as in Rust | |
 
 The **macros** are in the library whose types they make: `rpcbin.Wire` and `rpcbin.Api` in `rpcbin`, `store.Obin` in `store`.
@@ -27,4 +28,4 @@ The generator `oschema` is not here but in `blood_oschema`: it is a program that
 
 ## State
 
-This is research; no Hero runs on it. Blood is at 0.0.25, before its first real release. Tested on Linux only.
+This is research; no Hero runs on it. Blood is at 0.0.25, before its first real release. Tested on Linux. On a Mac nothing was run yet: see *Install*.

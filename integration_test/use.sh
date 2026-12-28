@@ -15,7 +15,7 @@ first=$(g rev-parse HEAD)
 cd "$at/app"
 cp ../blood_lib/scripts/lib.mk .
 printf 'include lib.mk\n' > Makefile
-printf 'Workspace { members: ["app", "lib/rpcbin", "lib/command_line"] }\n' > workspace.blood
+printf 'Workspace { toolchain: "0.0.25", members: ["app", "lib/rpcbin", "lib/command_line"] }\n' > workspace.blood
 export BLOOD_LIB=$at/blood_lib
 m() { make --no-print-directory "$@"; }
 

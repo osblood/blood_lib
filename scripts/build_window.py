@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Builds a program with a window on a Linux machine without the UI libraries in the system.
+"""Builds a program with a window, on Linux and macOS.
 
     build_window.py PACKAGE.main target/NAME        in the folder of the repo
 
-It builds a copy in target/window-VERSION: the package and the packages it needs from this repo, `ui` from
-the Blood checkout at the version in workspace.blood, and the libraries in ~/.local/blood-ui.
-BLOOD_SRC and BLOOD_UI_HOME say that these two are somewhere else.
+On macOS this is `blood build`. On Linux it builds a copy in target/window-VERSION: the package and the
+packages it needs from this repo, with `ui` and the libraries that install_ui.sh put in ~/.local/blood-ui.
+BLOOD_UI_HOME says that these are somewhere else.
 """
-import os, re, shutil, subprocess, sys
+import os, platform, re, shutil, subprocess, sys
 from pathlib import Path
+
+from mirror import mirror
 
 OF_UI = "abi color gpu motion zip xml verify image ui ui/authority ui/doc ui/handoff ui/render_plan ui/tokens".split()
 NAMES = {p.replace("/", ".") for p in OF_UI}
@@ -28,16 +30,18 @@ def packages(repo):
 
 def main(entry, out):
     repo, home = Path.cwd(), Path.home()
-    source = Path(os.environ.get("BLOOD_SRC", home / "hero/code/blood"))
+    blood = shutil.which("blood") or home / ".local/blood/blood"
+    (repo / out).parent.mkdir(parents=True, exist_ok=True)
+    if platform.system() == "Darwin": sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out]).returncode)
     libraries = Path(os.environ.get("BLOOD_UI_HOME", home / ".local/blood-ui"))
-    if not (libraries / "bin/ui-clang").exists(): sys.exit(f"{libraries} is not there: see the manual of blood_lib, A Window That Can Be Tested")
+    if not (libraries / "VERSION").exists(): sys.exit(f"{libraries} is not there: run `make setup`")
     all_, version = packages(repo)
     stage = repo / f"target/window-{version}"
     if not (stage / "ready").exists():
         stage.mkdir(parents=True, exist_ok=True)
-        tar = subprocess.Popen(["git", "-C", source, "archive", f"v{version}", *(f"pkg/{p}" for p in OF_UI if "/" not in p)], stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", stage], stdin=tar.stdout, check=True)
-        if tar.wait(): sys.exit(f"{source} has no v{version}")
+        if version not in (libraries / "VERSION").read_text(): sys.exit(f"{libraries} is not for Blood {version}: run `make setup`")
+        for p in OF_UI:
+            if "/" not in p: mirror(str(libraries / "blood/pkg" / p), str(stage / "pkg" / p))
         (stage / "ready").touch()
     need, todo = [], [max((n for n in all_ if entry.startswith(n + ".")), key=len, default=None)]
     if todo == [None]: sys.exit(f"no package in workspace.blood has {entry}")
@@ -48,8 +52,7 @@ def main(entry, out):
         todo += [d for d in re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', all_[name][1]) if d in all_]
     for name in need:
         folder, manifest = all_[name]
-        (stage / folder).mkdir(parents=True, exist_ok=True)
-        subprocess.run(["rsync", "-rlpt", "--delete", "--chmod=Fu+w", "--exclude=/package.blood", f"{repo / folder}/", f"{stage / folder}/"], check=True)
+        mirror(str(repo / folder), str(stage / folder), keep=("package.blood",))
         # `ui` and what it needs come from the copy; other packages of Blood stay as they are.
         lines = []
         for line in manifest.splitlines(True):
@@ -61,8 +64,6 @@ def main(entry, out):
         if not at.exists() or at.read_text() != new: at.write_text(new)
     members = ", ".join(f'"{m}"' for m in [*(str(all_[n][0]) for n in need), *(f"pkg/{p}" for p in OF_UI)])
     (stage / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: [{members}] }}\n')
-    blood = shutil.which("blood") or home / ".local/blood/blood"
-    (repo / out).parent.mkdir(parents=True, exist_ok=True)
     sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out], cwd=stage, env={**os.environ, "BLOOD_CC": str(libraries / "bin/ui-clang")}).returncode)
 
 

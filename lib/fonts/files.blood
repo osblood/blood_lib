@@ -1,0 +1,32 @@
+/// Written by scripts/pack_fonts.py.
+namespace fonts
+
+/// Another one for other fonts, so an older folder is never used.
+pub const VERSION: str = "e9bdb80627e6"
+
+/// All files together.
+priv const WHOLE: u64 = 7426636
+
+/// The files, in the order in which they lie in the pack.
+pub const FILES: [File; 20] = [
+    File { path: "truetype/crosextra/Carlito-Regular.ttf", size: 628032 },
+    File { path: "truetype/crosextra/Carlito-Bold.ttf", size: 682468 },
+    File { path: "truetype/crosextra/Carlito-Italic.ttf", size: 615236 },
+    File { path: "truetype/crosextra/Carlito-BoldItalic.ttf", size: 808508 },
+    File { path: "truetype/liberation/LiberationSans-Regular.ttf", size: 410712 },
+    File { path: "truetype/liberation/LiberationSans-Bold.ttf", size: 414456 },
+    File { path: "truetype/liberation/LiberationSans-Italic.ttf", size: 415816 },
+    File { path: "truetype/liberation/LiberationSans-BoldItalic.ttf", size: 408996 },
+    File { path: "truetype/liberation/LiberationSerif-Regular.ttf", size: 393576 },
+    File { path: "truetype/liberation/LiberationSerif-Bold.ttf", size: 370096 },
+    File { path: "truetype/liberation/LiberationSerif-Italic.ttf", size: 375632 },
+    File { path: "truetype/liberation/LiberationSerif-BoldItalic.ttf", size: 376772 },
+    File { path: "truetype/liberation/LiberationMono-Regular.ttf", size: 319508 },
+    File { path: "truetype/liberation/LiberationMono-Bold.ttf", size: 307996 },
+    File { path: "truetype/liberation/LiberationMono-Italic.ttf", size: 281536 },
+    File { path: "truetype/liberation/LiberationMono-BoldItalic.ttf", size: 284068 },
+    File { path: "truetype/crosextra/Caladea-Regular.ttf", size: 81600 },
+    File { path: "truetype/crosextra/Caladea-Bold.ttf", size: 84492 },
+    File { path: "truetype/crosextra/Caladea-Italic.ttf", size: 83780 },
+    File { path: "truetype/crosextra/Caladea-BoldItalic.ttf", size: 83356 },
+]

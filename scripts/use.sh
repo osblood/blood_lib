@@ -28,18 +28,20 @@ take() {
         local new=$lib/.new
         rm -rf "$new"; mkdir -p "$new"
         here archive "$3:lib/$1" | tar -x -C "$new"
-        rsync -rlp --checksum --delete --chmod=Fa-w "$new/" "$2/"
+        "$from/scripts/mirror.py" --read-only "$new" "$2"
         rm -rf "$new"
     else
         [ -f "$from/lib/$1/package.blood" ] || { echo "blood_lib has no lib/$1" >&2; exit 1; }
-        rsync -rlpt --delete --chmod=Fa-w "$from/lib/$1/" "$2/"
+        mirrors+=("$from/lib/$1" "$2")
     fi
 }
 case ${2:-fill} in
 fill)
     mkdir -p "$lib"
     touch "$lib/.from"
+    mirrors=()
     for n in $names; do take "$n" "$lib/$n" "$rev"; done
+    [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only "${mirrors[@]}"
     for d in "$lib"/*/; do n=$(basename "$d"); grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
     if [ -n "$rev" ]; then here rev-parse "$rev"
     else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib)" ] || echo ' and changes')"; fi > "$lib/.from"

@@ -1,5 +1,7 @@
 # Use a Library
 
+A new machine first needs `make setup`: see *Install*.
+
 ## A new program
 
 With a window, one command makes a repo that builds and can be tested at once:

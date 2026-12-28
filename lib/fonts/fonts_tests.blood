@@ -1,0 +1,14 @@
+namespace fonts
+
+test "all fonts in the program are whole" {
+    provide { fonts.Inside } {
+        let data = opened()?
+        let at: u64 = 0
+        for f in FILES {
+            // How a TrueType file begins.
+            assert data[at..at + 4] == [0u8, 1, 0, 0]
+            at += f.size
+        }
+        assert at == data.len()
+    }
+}

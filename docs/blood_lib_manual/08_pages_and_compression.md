@@ -1,4 +1,4 @@
-# Pages and Compression
+# Pages, Fonts and Compression
 
 ## webrpc: web pages from a Blood program
 
@@ -13,6 +13,20 @@ The library does paths, listings, etags, forms with files, large bodies in parts
 There are no byte ranges and no WebSockets. An upload through the proxy was not tried yet.
 
 The contract is in `lib/webrpc/oschemas/http`. A service that uses it joins these methods to its own, and shows the same schema in its `services/<name>/oschemas/http`. `blood_publisher` is the example.
+
+## fonts: the same text on every machine
+
+Carlito, Liberation Sans, Serif and Mono, and Caladea: 20 files with the letter widths of Calibri, Arial, Times New Roman, Courier New and Cambria. So lines and pages break where Word breaks them, and there is nothing to install. They make a program 2.6 MB bigger.
+
+```blood
+provide { fonts.Inside } { let folder = fonts.unpack()? }
+```
+
+Blood cannot put a file in a program, and `ui` only takes fonts from files. So the pack goes in through a little C, and `unpack` writes the fonts to `~/hero/var/blood_fonts` at the first start.
+
+**Chinese, Japanese and Korean are not in it:** the system must have such a font. On Linux: `sudo apt-get install fonts-noto-cjk`. Without one you see boxes. They would add 12 MB.
+
+Another font: change `lib/fonts/fonts.list`, and run `scripts/pack_fonts.py`.
 
 ## zstd
 

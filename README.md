@@ -9,7 +9,12 @@ The libraries that Blood programs share. One place, and no copies in other repos
 | `store` | rows in SQLite, in the form of the Rust library |
 | `webrpc` | web pages over binary RPC |
 | `ui_debug`, `ui_debug_api` | see and use a window from a test or an agent |
+| `fonts` | 20 free fonts, inside the program |
 | `zstd` | the C compressor, the same bytes as Rust |
+
+## A new machine
+
+`make setup`, here or in any Blood repo, looks what is there and installs the rest, without root. More: [Install](docs/blood_lib_manual/09_install.md).
 
 ## Use it
 
@@ -24,6 +29,6 @@ scripts/new_window.sh FOLDER NAME      # a new program with a window
 
 ## The manual
 
-[What is in it](docs/blood_lib_manual/01_what_is_in_it.md) · [use a library](docs/blood_lib_manual/02_use_a_library.md) · [which version](docs/blood_lib_manual/03_which_version.md) · [change or add one](docs/blood_lib_manual/04_change_a_library.md) · [the command line](docs/blood_lib_manual/05_the_command_line.md) · [RPC, store, macros](docs/blood_lib_manual/06_rpc_store_and_macros.md) · [windows](docs/blood_lib_manual/07_a_window_that_can_be_tested.md) · [pages, zstd](docs/blood_lib_manual/08_pages_and_compression.md)
+[What is in it](docs/blood_lib_manual/01_what_is_in_it.md) · [use a library](docs/blood_lib_manual/02_use_a_library.md) · [which version](docs/blood_lib_manual/03_which_version.md) · [change or add one](docs/blood_lib_manual/04_change_a_library.md) · [the command line](docs/blood_lib_manual/05_the_command_line.md) · [RPC, store, macros](docs/blood_lib_manual/06_rpc_store_and_macros.md) · [windows](docs/blood_lib_manual/07_a_window_that_can_be_tested.md) · [pages, fonts, zstd](docs/blood_lib_manual/08_pages_and_compression.md) · [install](docs/blood_lib_manual/09_install.md)
 
 `make help` shows the rest. This is research: no Hero runs on it.

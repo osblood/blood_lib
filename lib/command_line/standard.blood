@@ -139,8 +139,8 @@ priv fn obey(a: About, word: str, q: Asked) -> u8
 }
 
 /// The program file that runs now, so what is kept is what you called.
-priv fn work(a: About, q: Asked) -> Work needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
-    let me = std.sys.Fs.resolve("/proc/self/exe") catch { e => fail Trouble { text: "where am I? ${e.kind}" } }
+priv fn work(a: About, q: Asked) -> Work needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let me = std.sys.Process.self_path() catch { e => fail Trouble { text: "where am I? ${e.kind}" } }
     let words = if a.window { graphics() } else { [] }
     words.push(me)
     if q.debug is .None { words.push("--server") }
@@ -214,7 +214,7 @@ priv fn status(q: Asked) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs,
 
 /// The service, and the windows for tests that this program was started for.
 priv fn list(a: About, json: bool) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let me = std.sys.Fs.resolve("/proc/self/exe") ?? a.name.clone()
+    let me = std.sys.Process.self_path() ?? a.name.clone()
     let mine: Vec<Kept> = []
     for k in kept() { if k.name == a.name || (a.window && k.name.starts_with(WINDOW) && command_of(k).contains("'$me'")) { mine.push(k.clone()) } }
     if json { say("[${std.text.join(["{\"name\":\"${k.name}\",\"state\":\"${k.state}\",\"by\":\"${k.by.name()}\"}" for k in mine], ",")}]"); return () }
