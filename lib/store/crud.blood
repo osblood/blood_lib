@@ -24,7 +24,7 @@ pub trait Row {
     fn stamp(mut x: Self, sid: str, made_at: str, now: str)
     /// Currency codes and places, as they are kept.
     fn tidy(mut x: Self) fails { rpcbin.Fault } { () }
-    /// `@nonblank`. Rust does not refuse a row for its `@min_length` or `@min_items`: those are only in the contract.
+    /// `@nonblank`, then `@min_length` and `@min_items`.
     fn check(x: Self) fails { rpcbin.Fault } { () }
     /// The `@index` fields of the whole domain: one domain has one index.
     fn index_fields() -> Vec<(str, str)> { [] }
@@ -114,10 +114,10 @@ pub fn is_blank(s: str) -> bool {
     true
 }
 
+/// The same signs as `is_blank` of herolib_osis: controls and what has no shape.
 priv fn is_unseen(c: u32) -> bool {
-    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5
-        || (c >= 0x180b && c <= 0x180f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f)
-        || c == 0x2800 || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xfeff || c == 0xffa0 || (c >= 0xe0000 && c <= 0xe0fff)
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xad || c == 0x61c || c == 0x180e || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e)
+        || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206f) || c == 0xfeff || (c >= 0xfff9 && c <= 0xfffb)
 }
 
 // What the written `check` calls.
@@ -125,6 +125,20 @@ priv fn is_unseen(c: u32) -> bool {
 pub fn nonblank(field: str, x: str) fails { rpcbin.Fault } {
     if is_blank(x) { fail refused("$field: cannot be blank") }
 }
+
+/// `@min_length`: characters, not bytes.
+pub fn min_length(field: str, x: str, least: u64) fails { rpcbin.Fault } {
+    let has: u64 = 0
+    for _ in x.chars() { has += 1 }
+    if has < least { fail too_few(field, least, "character") }
+}
+
+/// `@min_items`: `has` is the length of the list.
+pub fn min_items(field: str, has: u64, least: u64) fails { rpcbin.Fault } {
+    if has < least { fail too_few(field, least, "item") }
+}
+
+priv fn too_few(field: str, least: u64, what: str) -> rpcbin.Fault { refused("$field: needs at least $least $what${if least == 1 { "" } else { "s" }}") }
 
 /// White space as Unicode has it, at an end.
 priv fn padded(c: Cell) -> bool {

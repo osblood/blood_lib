@@ -16,3 +16,19 @@ test "a place is kept to six decimals, and what is none becomes zero" {
     assert place("(-0.5,180,0)") == "(-0.5,180,0)"
     for wrong in ["", "(", "nowhere", "50.85,4.35", "(99,4,1)", "(1,2,-3)", "(1,2,65536)", "(nan,1,1)", "(1,2)"] { assert place(wrong) == "(0,0,0)" }
 }
+
+priv fn told(r: Result<(), rpcbin.Fault>) -> str { match r { .Ok(_) => "", .Err(rpcbin.Fault { text, .. }) => text.clone() } }
+
+test "a text is counted in characters, and a list in items" {
+    assert told(try { min_length("code", "éèà", 3)? }) == ""
+    assert told(try { min_length("code", "éè", 3)? }) == "code: needs at least 3 characters"
+    assert told(try { min_length("code", "", 1)? }) == "code: needs at least 1 character"
+    assert told(try { min_items("types", 1, 1)? }) == ""
+    assert told(try { min_items("types", 0, 1)? }) == "types: needs at least 1 item"
+    assert told(try { min_items("types", 1, 2)? }) == "types: needs at least 2 items"
+}
+
+test "blank is what Rust calls blank" {
+    for x in ["", " \t", "\u{200b}\u{feff}", "\u{ad}\u{180e}", "\u{fff9}", "\u{a0}\u{3000}"] { assert is_blank(x) }
+    for x in ["a", " é ", "\u{2800}", "\u{3164}", "\u{fe0f}", "\u{2065}"] { assert !is_blank(x) }
+}
