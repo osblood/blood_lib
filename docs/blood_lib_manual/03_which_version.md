@@ -17,7 +17,8 @@ These go with every target. To have a repo always use one branch, write `LIB_BRA
 `LIB_BRANCH` switches the checkout of `blood_lib` itself, with `lab repo branch`. **All repos next to it then get that branch**, also those of somebody else who works on this machine.
 
 - What is not committed there stays. `lab` stops when the switch would write over it.
-- A branch that the Forge does not have is an error, and nothing changes. `LIB_FORCE=1` makes it on this machine; it is not pushed.
+- A branch that the Forge does not have is an error, and nothing changes. `LIB_FORCE=1` makes it on this machine.
+- Before it leaves a branch, `lab` pushes what is committed there. So a branch made with `LIB_FORCE=1` gets on the Forge when you go to another one.
 
 `LIB_REV` changes nothing in `blood_lib`. It only reads that commit, which has to be on this machine.
 

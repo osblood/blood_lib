@@ -1,10 +1,10 @@
 /// oschema 2
 /// Written by `oschema` from the schema of `http`. Do not edit: it is written again.
-// c878d0a4a6d563ea http_request
-// 7e243a147b80015f http_read
-// d81af303359c9a9c http_upload
-// ee9432de32a835b5 http_drop
-// 1614ccd6f6cab348 http_follow
+// 8579d3280d9f7c2b http_request
+// 0afa097f5363ed00 http_read
+// eee5a6c6c56b5e8b http_upload
+// 489e3e8b04f2633b http_drop
+// 2f1a69f5eaaa603c http_follow
 namespace webrpc.http
 
 /// http — an HTTP server behind binary RPC: who calls it ends TLS and speaks HTTP to the browser
