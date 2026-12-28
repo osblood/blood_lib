@@ -24,6 +24,8 @@ pub struct Server {
     pub version: str,
     pub commit: Vec<u8> = [],
     pub methods: Vec<Method>,
+    /// The answer to [[META_API]]. It must be of exactly these `methods`: the router looks.
+    pub api: str = "",
     /// Filled in by [[serve]]: INFO is asked often, and the answer to it never changes.
     pub mark: Vec<u8> = [],
     /// Calls that run at the same time.
@@ -143,6 +145,12 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
             methods: Bin { bytes: s.mark.clone() }, ready: true, problem: "",
         }
         return .Say { message: reply(0, pack(info)) }
+    }
+    if kind == KIND_META {
+        let part = r.byte()?
+        if r.left() != 0 { fail Malformed { what: "bytes too many" } }
+        if part != META_API || s.api.is_empty() { return .Say { message: refuse(Fault { status: 6, code: -32602, text: "${s.service} does not have that part of its metadata" }) } }
+        return .Say { message: reply(0, std.bytes.of_str(s.api)) }
     }
     if kind != KIND_CALL && kind != KIND_STREAM_OPEN { fail Malformed { what: "another kind of message" } }
     let session = r.take(16)?
