@@ -3,6 +3,8 @@
 # The make of macOS only looks in our PATH when it is told which shell to use.
 SHELL := /bin/bash
 export PATH := $(HOME)/.local/blood:$(PATH)
+# With its full path: the make of macOS (3.81) looks for a plain name in the PATH it began with.
+BLOOD    ?= $(HOME)/.local/blood/blood
 
 BIN      := $(or $(PATH_BIN),$(HOME)/hero/bin)
 OSCHEMA  ?= ../blood_oschema
@@ -35,14 +37,14 @@ build: ## The tools for windows, and the example. Libraries are built by who use
 build-mcp: ## blood-ui-mcp, which lets Claude see and use windows
 	@scripts/setup.sh . quiet
 	@mkdir -p target
-	@blood build ui_mcp.main -o target/blood-ui-mcp
+	@$(BLOOD) build ui_mcp.main -o target/blood-ui-mcp
 
 build-window: ## The example of a window that can be tested
 	@scripts/build_window.py ui_debug_example.main target/ui-debug-example
 
 build-demo:
 	@mkdir -p target/bin
-	@blood build --dev command_line_demo.main -o target/bin/command_line_demo
+	@$(BLOOD) build --dev command_line_demo.main -o target/bin/command_line_demo
 
 install-mcp: build-mcp
 	@mkdir -p $(BIN)
@@ -66,11 +68,11 @@ lint: ## What the linter says of our own code
 	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "/gen/" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
 
 check: ## Types, and the unit tests. What must be good before a push
-	@blood --all-errors check
+	@$(BLOOD) --all-errors check
 	@$(MAKE) --no-print-directory test
 
 test: ## Unit tests: they need no running service
-	@blood test $(if $(FILTER),-k "$(FILTER)")
+	@$(BLOOD) test $(if $(FILTER),-k "$(FILTER)")
 
 test-command-line: build-demo ## The standard commands with a real program, under hero_proc and in screen
 	@integration_test/command_line/run.sh
