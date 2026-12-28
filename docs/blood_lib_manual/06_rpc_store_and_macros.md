@@ -1,6 +1,6 @@
 # RPC, the Store and the Macros
 
-You seldom write against these by hand. The generator `oschema` makes the types and the wiring from a schema, and that code uses `rpcbin` and `store`. The tutorial *From OSchema to Server* in `blood_oschema` goes through it step by step.
+You seldom write against these by hand. The generator `oschema` makes the types and the wiring from a schema, and that code uses `rpcbin` and `store`. The tutorial *From OSchema to Server* in `blood_planner` goes through it step by step.
 
 ## The macros
 

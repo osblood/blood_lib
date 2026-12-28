@@ -11,7 +11,7 @@
 
 | Library | Also test |
 |---|---|
-| `rpcbin`, `store` | `make compat integration` in `blood_oschema`: the same bytes as Rust |
+| `rpcbin`, `store` | `make test-compat test-integration` in `blood_planner`, and `make test-compat` in `blood_oschema`: the same bytes as Rust |
 | `zstd` | `make test-compat` in `blood_foundry`. Never take a newer libzstd by itself: the output must be that of `hero_foundry` |
 | `webrpc` | `make test-integration` in `blood_publisher`. `hero_proxy` has a copy of its contract: change both |
 | `ui_debug` | `make test-window` in `blood_office` |
