@@ -33,4 +33,4 @@ A piece of code goes here when a **second** repo needs it. Until then it stays w
 - **No `main` in a library.** A tool goes in `tools/`, an example in `examples/`.
 - **What needs `ui` is a library of its own**, so that a service does not get the whole toolkit with it.
 - Generated code, `gen/`, is in Git here, so a repo that uses a library does not need the generator. After a change of a schema: `make gen`, and `make gen-check` says whether that was forgotten.
-- Two `blood` builds at once in one checkout stop each other. Run them one after the other.
+- `blood` says "source was superseded by a newer owner"? We saw it once, with three builds and the linter at the same time in one checkout. Two builds at once went well each time. Run it again.

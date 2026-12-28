@@ -73,7 +73,7 @@ test-new-window: build-mcp ## A new repo with a window: made, built and used
 	@integration_test/new_window.sh
 
 test-integration: ## All tests with real programs
-	@# Two builds at once in one checkout stop each other, so: first build, then test side by side.
+	@# First build, one after the other, then test side by side.
 	@$(MAKE) --no-print-directory build build-demo
 	@integration_test/command_line/run.sh & a=$$!; python3 integration_test/window.py & b=$$!; \
 	 integration_test/use.sh & c=$$!; integration_test/new_window.sh & d=$$!; \
