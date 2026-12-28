@@ -38,6 +38,8 @@ pub fn main() -> u8 {
 
 The first line gives it the standard commands, from the library `command_line`. So it can also start itself: `greeter --start --debug test_one`, `--list`, `--stop --debug test_one`.
 
+**A window that calls a server** should never wait for it. `ui_debug.run_with` is the same loop with a `turn` in it: other tasks make the calls, and `turn` takes in what they found and says whether to draw again. It can also hand back input for after the drawing, such as a wheel far down to show the newest message. Call `rpcbin.stop_signals()` before the first `fork`, and give the result to it. Example: `mail/main.blood` and `link/calls.blood` in `blood_communicator`.
+
 A program with a loop of its own makes a `Probe` and calls `probe.turn(...)` after drawing. If it paints by itself instead of with widgets, it also says what it painted, with `ui_debug.element(...)`. BloodOffice does both: `ui/debug.blood` and `ui/main.blood` in `blood_office`.
 
 A new repo with all of this: `scripts/new_window.sh`, see *Use a Library*.
@@ -56,11 +58,13 @@ with Ui() as ui:
     ui("ui_stop", window="test_mine")
 ```
 
-`integration_test/window.py` is a whole one.
+`integration_test/window.py` is a whole one. With `Ui(["sudo", "-n", "env", "HOME=/root"])` it drives the windows of another account.
 
 ## Build it
 
 `scripts/build_window.py PACKAGE.main target/NAME`, called in the folder of your repo. On a Mac that is plain `blood build`. On Linux it uses the libraries that `make setup` installs, because Blood refuses headers that lie outside its own packages.
+
+Packages that a `package.blood` takes with `source: .Git` work too, such as BloodHeroUI (`hero`): they are cloned once into `target/window-VERSION/git`, at the tag, and must have the commit that `package.lock` names. Two builds in one repo at the same time do not work: they share that folder.
 
 ## The options of the program
 

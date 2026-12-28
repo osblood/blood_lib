@@ -32,7 +32,7 @@ priv fn run_seen<S, Msg: std.Clone + std.Storable>(a: command_line.Debug, title:
     let probe = Probe.new(a, theme)
     scope {
         let task = fork { ui_debug_api.debug.serve(asks, answers, turns, server) }
-        go_round(mut probe, asks, answers, mut sh, ui.Size { w, h }, mut state, watch, draw, on)
+        go_round(mut probe, asks, answers, mut sh, ui.Size { w, h }, mut state, watch, draw, on, { mut _s => Turn {} })
         asks.close()
         answers.close()
         std.tasks.Task.cancel(move task)
@@ -40,16 +40,75 @@ priv fn run_seen<S, Msg: std.Clone + std.Storable>(a: command_line.Debug, title:
     0
 }
 
-/// Drawing, the debug side and input, in turn, until the window closes or the program is told to stop.
-priv fn go_round<S, Msg: std.Clone + std.Storable>(mut probe: Probe, asks: std.sync.Channel<ui_debug_api.debug.Ask>, answers: std.sync.Channel<ui_debug_api.debug.Answer>, mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on })
+/// What a program says after its own part of a round.
+pub struct Turn {
+    /// Draw again.
+    pub changed: bool = false
+    /// Input that nobody gave, for after the drawing: a wheel far down shows the end of what was just added.
+    pub then: Option<ui.Input> = .None
+}
+
+/// The same for a program with work beside its window, that other tasks do. `turn` runs in each round, and says whether
+/// what is shown changed: there it takes in what those tasks found. `watch` comes from `rpcbin.stop_signals()`, called
+/// before the first `fork`. With or without `--debug`.
+pub fn run_with<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, theme: ui.tokens.Theme, watch: std.sys.SignalWatcher, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {}) -> u8
+    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    let debug = command_line.debug_of(std.os.args(), std.text.replace(title.lower(), " ", "_"))
+    let sh = ui.Window.open(w, h, title, theme, if debug is .Some(a) { surface(a) } else { ui.SurfaceMode.Standard {} })
+    if !sh.is_open() { std.sys.Stdio.eprintln("cannot open a window"); return 2 }
+    defer sh.close()
+    let .Some(a) = debug else { rounds(mut sh, ui.Size { w, h }, mut state, watch, draw, on, turn); return 0 }
+    let asks = ui_debug_api.debug.asks()
+    defer std.sync.Channel.release(move asks)
+    let answers = ui_debug_api.debug.answers()
+    defer std.sync.Channel.release(move answers)
+    let turns = ui_debug_api.debug.turns()
+    defer { let _ = std.sync.Mutex.into_inner(move turns) }
+    let server = ui_debug_api.debug.server_of(a.name)
+    let probe = Probe.new(a, theme)
+    scope {
+        let task = fork { ui_debug_api.debug.serve(asks, answers, turns, server) }
+        go_round(mut probe, asks, answers, mut sh, ui.Size { w, h }, mut state, watch, draw, on, turn)
+        asks.close()
+        answers.close()
+        std.tasks.Task.cancel(move task)
+    }
+    0
+}
+
+/// `go_round` without the debug side.
+priv fn rounds<S, Msg: std.Clone + std.Storable>(mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {})
     needs { ui.WindowHost, std.sys.Signals }
 {
     let scene = ui.Scene.new<Msg>(first.w, first.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let open = true
     while open {
+        let t = turn(mut state)
+        if t.changed { scene.invalidate() }
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        if t.then is .Some(e) { scene.input_with(mut state, e, draw, on) }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
+        open = sh.poll_inputs_with(16, mut into, mut scene, mut state, ui.OutlineText {}, draw, on)
+        if (std.sys.Signals.wait(watch, .Some(0)) ?? .None) is .Some(_) { open = false }
+    }
+}
+
+/// Drawing, the debug side and input, in turn, until the window closes or the program is told to stop.
+priv fn go_round<S, Msg: std.Clone + std.Storable>(mut probe: Probe, asks: std.sync.Channel<ui_debug_api.debug.Ask>, answers: std.sync.Channel<ui_debug_api.debug.Answer>, mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {})
+    needs { ui.WindowHost, std.sys.Signals }
+{
+    let scene = ui.Scene.new<Msg>(first.w, first.h)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let open = true
+    while open {
+        let t = turn(mut state)
+        if t.changed { scene.invalidate() }
+        let kind = scene.step_host_with(state, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        if t.then is .Some(e) { scene.input_with(mut state, e, draw, on) }
         let size = scene.vp()
         probe.turn(asks, answers, mut sh, mut scene, || [])
         if probe.copy.take() is .Some(copy) {

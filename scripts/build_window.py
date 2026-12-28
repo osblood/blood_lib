@@ -12,7 +12,7 @@ from pathlib import Path
 
 from mirror import mirror
 
-OF_UI = "abi color gpu motion zip xml verify image ui ui/authority ui/desktop ui/doc ui/handoff ui/render_plan ui/tokens".split()
+OF_UI = "abi color gpu motion svg zip xml verify image ui ui/authority ui/desktop ui/doc ui/handoff ui/render_plan ui/tokens".split()
 NAMES = {p.replace("/", ".") for p in OF_UI}
 
 
@@ -26,6 +26,30 @@ def packages(repo):
                 manifest = (d / "package.blood").read_text()
                 out[re.search(r'name:\s*"([^"]+)"', manifest)[1]] = (d.relative_to(repo), manifest)
     return out, re.search(r'toolchain:\s*"([^"]+)"', text)[1]
+
+
+def from_git(repo, stage, all_):
+    """The packages that a manifest takes with `source: .Git`, and what those need: name -> (folder, manifest), added to
+    `all_`. The copy in the stage cannot have a package.lock, because its `ui` is a member and not a dependency. So they
+    become members too, of the tag that the manifest names and the commit that the package.lock of the repo has."""
+    lock = (repo / "package.lock").read_text() if (repo / "package.lock").exists() else ""
+    todo = [m for _, m in all_.values()]
+    while todo:
+        for name, url, tag, path in re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)",\s*source:\s*\.Git\s*\{\s*url:\s*"([^"]+)",\s*tag:\s*"([^"]+)",\s*path:\s*"([^"]+)"', todo.pop()):
+            if name in all_: continue
+            commit = re.search(r'name: "%s"\n(?:(?!LockedDep).*\n)*?\s*commit: "([0-9a-f]{40})"' % re.escape(name), lock)
+            if not commit: sys.exit(f"package.lock has no commit for {name}: run `blood pkg lock`")
+            clone = Path("git") / f"{Path(url).stem}-{commit[1][:12]}"
+            if not (stage / clone / ".git").exists():
+                subprocess.run(["git", "-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "-b", tag, url, stage / clone], check=True)
+            has = subprocess.run(["git", "-C", stage / clone, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            if has != commit[1]: sys.exit(f"{url} {tag} is {has}, and package.lock says {commit[1]}")
+            # A sister package is named without a source: it lies in the same repo.
+            for f in sorted((stage / clone).glob("*/*/package.blood")):
+                manifest = f.with_name("package.blood.orig").read_text() if f.with_name("package.blood.orig").exists() else f.read_text()
+                called = re.search(r'name:\s*"([^"]+)"', manifest)[1]
+                if called not in all_: all_[called] = (f.parent.relative_to(stage), manifest)
+            if name not in all_: sys.exit(f"{url} has no package {name}")
 
 
 def main(entry, out):
@@ -43,6 +67,10 @@ def main(entry, out):
         for p in OF_UI:
             if "/" not in p: mirror(str(libraries / "blood/pkg" / p), str(stage / "pkg" / p))
         (stage / "ready").touch()
+    # One that an older build did not know yet.
+    for p in OF_UI:
+        if not (stage / "pkg" / p).exists(): mirror(str(libraries / "blood/pkg" / p), str(stage / "pkg" / p))
+    from_git(repo, stage, all_)
     need, todo = [], [max((n for n in all_ if entry.startswith(n + ".")), key=len, default=None)]
     if todo == [None]: sys.exit(f"no package in workspace.blood has {entry}")
     while todo:
@@ -52,15 +80,19 @@ def main(entry, out):
         todo += [d for d in re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', all_[name][1]) if d in all_]
     for name in need:
         folder, manifest = all_[name]
-        mirror(str(repo / folder), str(stage / folder), keep=("package.blood",))
+        ours = folder.parts[0] != "git"
+        if ours: mirror(str(repo / folder), str(stage / folder), keep=("package.blood",))
         # `ui` and what it needs come from the copy; other packages of Blood stay as they are.
         lines = []
         for line in manifest.splitlines(True):
             dep = re.search(r'Dep\s*\{\s*name:\s*"([^"]+)"', line)
             if dep and dep[1] in NAMES: line = re.sub(r",\s*allow_callbacks:\s*\[[^\]]*\]", "", re.sub(r",\s*source:\s*\.Blood", "", line))
-            lines.append(line)
+            # Packages from Git are members here, and their tests are not run.
+            line = re.sub(r",\s*source:\s*\.Git\s*\{[^}]*\}", "", line)
+            if not line.strip().startswith("test_deps:"): lines.append(line)
         new = "".join(lines)
         at = stage / folder / "package.blood"
+        if not ours and not at.with_name("package.blood.orig").exists(): at.with_name("package.blood.orig").write_text(manifest)
         if not at.exists() or at.read_text() != new: at.write_text(new)
     members = ", ".join(f'"{m}"' for m in [*(str(all_[n][0]) for n in need), *(f"pkg/{p}" for p in OF_UI)])
     (stage / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: [{members}] }}\n')
