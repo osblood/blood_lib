@@ -10,10 +10,11 @@ pub const KIND_STREAM_OPEN: u8 = 0x2b
 pub const KIND_EVENTS: u8 = 0x2d
 pub const KIND_INFO: u8 = 0x2f
 
-/// The only part made for Blood: all its methods, as a JSON object of each domain to its OpenRPC
-/// document. hero_router asks it, and cannot call a service without it. The others are 0, the
-/// hash of the metadata, and 2, its files.
+/// The parts of [[KIND_META]]: the hash of the metadata; all its methods, as a JSON object of each domain to
+/// its OpenRPC document, without which hero_router cannot call a service; and its files, packed.
+pub const META_HASH: u8 = 0
 pub const META_API: u8 = 1
+pub const META_FILES: u8 = 2
 
 /// Most bytes of a call, and of an answer.
 pub const MAX_CALL: u64 = 2097152

@@ -19,6 +19,7 @@ pub fn main() -> u8 {
 | `--start` `--stop` `--restart` | start waits until it answers, stop until it is gone |
 | `--status` `--list` `--logs` `--health` | does it run, what runs of this program, what it wrote, is it well |
 | `--register` `--delete` | in and out of hero_proc |
+| `--meta` | which schemas, happs and flows are in the program, as JSON. `About { carried }` gives them; without it, it says that there are none and ends with 1 |
 | `--server` | the server in the foreground. The program does this itself |
 | `--debug [NAME] [--visible]` | only with `window: true`: a window that tests and agents can see and use |
 

@@ -29,6 +29,10 @@ for n in (provide { notes.NotesRows.Remote(peer) } { notes.NotesRows.note_list_f
 
 `rpcbin.serve_until_told(server, bus, watch)` serves until SIGTERM, and then ends in good order. **Call `rpcbin.stop_signals()` before anything that starts a thread**, a window too. Otherwise the signal ends the program at once, and its socket stays behind.
 
+## What a service carries
+
+`rpcbin/meta.blood` packs and reads `services/<name>/` inside a program, in the form of `herolib_rpc::meta`. Give `carried()` from `gen/carried.blood` to `rpcbin.Server { carried }`, and the service answers hero_router's question `META`: its hash, its methods and its files. `oschema meta` in `blood_oschema` writes that file. `ask_meta(path, part)` asks another service.
+
 ## The store
 
 `store.get`, `store.all`, `store.having`, `store.set` and `store.delete` work on a stored type; the generated code calls them. A call that writes is one transaction. After `kill -9` nothing that was answered is lost; after a loss of power at most the last second.

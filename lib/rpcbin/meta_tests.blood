@@ -1,0 +1,46 @@
+namespace rpcbin
+
+priv fn some() -> Vec<MetaFile> {
+    [
+        MetaFile { path: "services/test_a/happs/one/happ.otoml", data: std.bytes.of_str("id = \"one\"") },
+        MetaFile { path: "services/test_a/happs/one/views/empty.hview", data: [] },
+        MetaFile { path: "services/test_a/happs/one/assets/a_folder_with_a_long_name/another_folder_with_a_long_name/and_a_file_with_one_too.svg", data: Vec.filled(1500, 7u8) },
+        MetaFile { path: "services/test_a/service.otoml", data: std.bytes.of_str("name = \"test_a\"") },
+    ]
+}
+
+priv fn sorted() -> Vec<MetaFile> { let f = some(); f.sort_by() { a, b => std.text.cmp(a.path, b.path) }; f }
+
+test "files are packed and come back, and only as what they are" {
+    let files = sorted()
+    let (hash, packed) = (meta_hash(files), pack_meta(files)?)
+    let back = unpack_meta(packed, hash)?
+    assert back.len() == 4
+    for i in 0..4 { assert back[i].path == files[i].path && back[i].data == files[i].data }
+    let other: Vec<u8> = Vec.filled(32, 0u8)
+    assert (try unpack_meta(packed, other)) is .Err(_)
+    assert (try unpack_meta(packed.slice(0, packed.len() / 2), hash)) is .Err(_)
+    assert (try unpack_meta([], hash)) is .Err(_)
+}
+
+test "a path that leaves its folder is refused" {
+    for path in ["/etc/x", "other/x", "services/test_a//x", "services/../x"] {
+        let bad: Vec<MetaFile> = [MetaFile { path: path.clone(), data: [1] }]
+        assert (try unpack_meta(pack_meta(bad)?, meta_hash(bad))) is .Err(_)
+    }
+}
+
+test "what is put in a program is read from it" {
+    let files = sorted()
+    let (hash, packed) = (meta_hash(files), pack_meta(files)?)
+    let api = std.compress.zstd.compress(std.bytes.of_str("{\"a\":1}"))
+    for n in [0u64, 20, 32] {
+        let commit: Vec<u8> = Vec.filled(n, 0xabu8)
+        let c = carried_of(embed_meta(commit, hash, packed), api)
+        assert c.commit == commit && c.hash == hash && c.files == packed && c.api == "{\"a\":1}"
+        assert describe_meta(c)?.contains("\"path\": \"services/test_a/service.otoml\"")
+    }
+    let none = carried_of([], [])
+    assert none.hash.is_empty() && none.api == ""
+    assert (try describe_meta(none)) is .Err(_)
+}

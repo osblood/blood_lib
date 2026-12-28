@@ -24,7 +24,10 @@ pub struct Server {
     pub version: str,
     pub commit: Vec<u8> = [],
     pub methods: Vec<Method>,
-    /// The answer to [[META_API]]. It must be of exactly these `methods`: the router looks.
+    /// The metadata in this program: `carried()` in the `gen/` of the service. Its methods must be exactly these
+    /// `methods`: the router looks.
+    pub carried: Carried = Carried {},
+    /// For a service that makes the text of its methods itself: then this is given, and not the one in `carried`.
     pub api: str = "",
     /// Filled in by [[serve]]: INFO is asked often, and the answer to it never changes.
     pub mark: Vec<u8> = [],
@@ -149,8 +152,7 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
     if kind == KIND_META {
         let part = r.byte()?
         if r.left() != 0 { fail Malformed { what: "bytes too many" } }
-        if part != META_API || s.api.is_empty() { return .Say { message: refuse(Fault { status: 6, code: -32602, text: "${s.service} does not have that part of its metadata" }) } }
-        return .Say { message: reply(0, std.bytes.of_str(s.api)) }
+        return .Say { message: try { reply(0, meta_reply(s, part)?) } catch { Fault { status, code, text, data } => refuse(Fault { status, code, text, data }) } }
     }
     if kind != KIND_CALL && kind != KIND_STREAM_OPEN { fail Malformed { what: "another kind of message" } }
     let session = r.take(16)?

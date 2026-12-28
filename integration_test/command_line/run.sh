@@ -29,6 +29,8 @@ round() {
     has "it ends well" "$p" --logs -n 50
 }
 "$p" --delete > /dev/null
+# This one carries nothing, and says so.
+code 1 "$p" --meta
 round hero_proc
 has "not kept any more" "$p" --delete
 has "nothing of" "$p" --list

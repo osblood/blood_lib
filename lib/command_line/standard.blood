@@ -14,6 +14,8 @@ pub struct About {
     pub own: str = "",
     /// It has a server that answers on `rpc_bin.sock`, and runs with `--server`.
     pub serves: bool = true,
+    /// What `--meta` shows: `carried()` in the `gen/` of the service.
+    pub carried: rpcbin.Carried = rpcbin.Carried {},
     /// It can open a window: then `--debug` lets tests and agents see and use it, with the library `ui_debug`.
     pub window: bool = false,
 }
@@ -48,7 +50,7 @@ priv const STANDARD: str = "
   --logs [-n 200] [-f] the last lines, or follow
   --delete             stop it and take it out of hero_proc; data and program stay
   --version | --info   who it is
-  --meta               its metadata
+  --meta               which schemas, happs and flows are in this program, as JSON
   --screen             with --start: in screen, also when hero_proc answers
 
 --status, --list, --health, --version and --info also take --json"
@@ -133,7 +135,9 @@ priv fn obey(a: About, word: str, q: Asked) -> u8
         "--logs" => logs(a, q),
         "--delete" => { remove(q.name)?; say("${q.name} is not kept any more"); 0 },
         "--health" => health(q),
-        "--meta" => { wail("${a.name} has no metadata in it: that is not made for Blood yet"); 1 },
+        "--meta" => {
+            try { say(rpcbin.describe_meta(a.carried)?); 0 } catch { rpcbin.BadMeta { what } => { wail("${a.name}: $what"); 1 } }
+        },
         _ => { who(a, q.json); 0 },
     }
 }

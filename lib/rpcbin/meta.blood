@@ -1,0 +1,245 @@
+/// The metadata of a service, inside its program: `services/<name>/` with its `service.otoml`, `oschemas/`,
+/// `happs/` and `flows/`. The same form, byte for byte, as `herolib_rpc::meta` in Rust, where the reasons are.
+///
+/// It is a `tar` packed with zstd: first `_manifest.tsv` with a line for each file (path, size, BLAKE3,
+/// mode), then the files, sorted. The metadata hash is the BLAKE3 of that first file.
+///
+/// `oschema gen` packs it and writes the file that puts it in the program, so a service only says
+/// `carried()` and gives that to its [[Server]].
+namespace rpcbin
+
+/// The parts of `services/<name>/` that go in a program.
+pub const META_PARTS: Vec<str> = ["service.otoml", "oschemas", "happs", "flows"]
+priv const MANIFEST: str = "_manifest.tsv"
+/// Most bytes of one service, packed and not packed: it may come from anybody.
+pub const MAX_PACKED: u64 = 8388608
+pub const MAX_FILES_BYTES: u64 = 67108864
+priv const MAX_FILES: u64 = 20000
+/// Most bytes of the definitions of all methods.
+priv const MAX_API: u64 = 67108864
+
+/// The mark, kept in halves: whole it stands only in front of metadata.
+priv const MARK_A: str = "HeroSvc"
+priv const MARK_B: str = "Meta/1\r\n"
+/// The mark, the commit with its length, the hash, and the length of the files.
+priv const HEAD: u64 = 85
+
+pub struct MetaFile { pub path: str, pub data: Vec<u8> }
+
+/// What is wrong with some metadata.
+pub struct BadMeta { pub what: str }
+
+/// What a program has in it. All of it is empty in a program without metadata.
+pub struct Carried {
+    /// Empty: it was built from something that is not committed.
+    pub commit: Vec<u8> = [],
+    /// 32 bytes.
+    pub hash: Vec<u8> = [],
+    /// The files, packed.
+    pub files: Vec<u8> = [],
+    /// All its methods: a JSON object of each domain to its OpenRPC document.
+    pub api: str = "",
+}
+
+pub fn hex(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes {
+        let (h, l) = ((b >> 4).to_u64(), (b & 15).to_u64())
+        out.push("0123456789abcdef"[h..h + 1])
+        out.push("0123456789abcdef"[l..l + 1])
+    }
+    out
+}
+
+/// Reads the [[META_PARTS]] of `dir`, which is `../services/<name>`. Hidden files are left out, and a link is
+/// refused: nothing from outside the folder gets in.
+pub fn read_meta(dir: str) -> Vec<MetaFile> needs { std.sys.Fs } fails { BadMeta, std.sys.IoError } {
+    let name = std.path.file_name(dir) ?? ""
+    let out: Vec<MetaFile> = []
+    for e in std.sys.Fs.list(dir)? {
+        if META_PARTS.contains(e.name) { collect("$dir/${e.name}", "services/$name/${e.name}", mut out)? }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+priv fn collect(path: str, at: str, mut out: Vec<MetaFile>) needs { std.sys.Fs } fails { BadMeta, std.sys.IoError } {
+    let kind = std.sys.Fs.lstat(path)?.kind
+    if kind == .Symlink { fail BadMeta { what: "$at: a link can not go in the metadata" } }
+    if kind == .File { out.push(MetaFile { path: at.clone(), data: std.sys.Fs.read(path)? }); return }
+    if kind != .Dir { fail BadMeta { what: "$at: neither a file nor a folder" } }
+    for e in std.sys.Fs.list(path)? { if !e.name.starts_with(".") { collect("$path/${e.name}", "$at/${e.name}", mut out)? } }
+}
+
+priv fn manifest(files: Vec<MetaFile>) -> str {
+    let out = ""
+    for f in files { out.push("${f.path}\t${f.data.len()}\t${hex(std.hash.blake3(f.data))}\t644\n") }
+    out
+}
+
+/// The hash of these files, which must be sorted.
+pub fn meta_hash(files: Vec<MetaFile>) -> Vec<u8> { std.hash.blake3(std.bytes.of_str(manifest(files))).to_vec() }
+
+/// The files packed.
+pub fn pack_meta(files: Vec<MetaFile>) -> Vec<u8> fails { BadMeta } {
+    let tar: Vec<u8> = []
+    put_file(mut tar, MANIFEST, std.bytes.of_str(manifest(files)))?
+    for f in files { put_file(mut tar, f.path, f.data)? }
+    for _ in 0..1024 { tar.push(0) }
+    if tar.len() > MAX_FILES_BYTES { fail BadMeta { what: "the files are ${tar.len()} bytes, and at most $MAX_FILES_BYTES can be" } }
+    let packed = std.compress.zstd.compress(tar)
+    if packed.len() > MAX_PACKED { fail BadMeta { what: "the metadata is ${packed.len()} bytes packed, and at most $MAX_PACKED can be" } }
+    packed
+}
+
+priv fn place_text(mut head: Vec<u8>, at: u64, text: str) { for i in 0..text.len() { head[at + i] = text.byte(i) } }
+
+/// `n` in `width` octal digits.
+priv fn octal(n: u64, width: u64) -> str {
+    let digits: Vec<u8> = Vec.filled(width, '0')
+    let (left, i) = (n, width)
+    while left > 0 && i > 0 { i -= 1; digits[i] = '0' + (left % 8).to_u8(); left = left / 8 }
+    std.text.from_utf8(digits) ?? ""
+}
+
+/// One file as `ustar`: 512 bytes about it, then the file, filled up to 512.
+priv fn put_file(mut tar: Vec<u8>, path: str, data: Vec<u8>) fails { BadMeta } {
+    let head: Vec<u8> = Vec.filled(512, 0u8)
+    let cut: u64 = 0
+    if path.len() > 100 {
+        // The front of a long path has a place of its own.
+        for i in 0..path.len() { if cut == 0 && path.byte(i) == '/' && path.len() - i - 1 <= 100 { cut = i } }
+        if cut == 0 || cut > 155 { fail BadMeta { what: "$path: too long a path" } }
+        place_text(mut head, 345, path[0..cut])
+        place_text(mut head, 0, path[cut + 1..path.len()])
+    } else { place_text(mut head, 0, path) }
+    place_text(mut head, 100, "0000644")
+    place_text(mut head, 108, "0000000")
+    place_text(mut head, 116, "0000000")
+    place_text(mut head, 124, octal(data.len(), 11))
+    place_text(mut head, 136, octal(0, 11))
+    place_text(mut head, 148, "        ")
+    head[156] = '0'
+    place_text(mut head, 257, "ustar")
+    place_text(mut head, 263, "00")
+    let sum: u64 = 0
+    for b in head { sum += b.to_u64() }
+    place_text(mut head, 148, octal(sum, 6))
+    head[154] = 0
+    for b in head { tar.push(b) }
+    for b in data { tar.push(b) }
+    while tar.len() % 512 != 0 { tar.push(0) }
+}
+
+priv fn field(tar: Vec<u8>, at: u64, most: u64) -> str {
+    let end = at
+    while end < at + most && tar[end] != 0 { end += 1 }
+    std.text.from_utf8(tar.slice(at, end)) ?? ""
+}
+
+/// The files, when they are exactly those of `hash`.
+pub fn unpack_meta(packed: Vec<u8>, hash: Vec<u8>) -> Vec<MetaFile> fails { BadMeta } {
+    if packed.len() > MAX_PACKED { fail BadMeta { what: "the metadata is too large" } }
+    let tar = std.compress.zstd.decompress(packed, MAX_FILES_BYTES) catch { _ => fail BadMeta { what: "the metadata is not packed with zstd, or too large" } }
+    let out: Vec<MetaFile> = []
+    let listed: Option<str> = .None
+    let at: u64 = 0
+    while at + 512 <= tar.len() && tar[at] != 0 {
+        let (front, name) = (field(tar, at + 345, 155), field(tar, at, 100))
+        let path = if front == "" { name } else { "$front/$name" }
+        let size: u64 = 0
+        for i in at + 124..at + 135 {
+            if tar[i] < '0' || tar[i] > '7' { fail BadMeta { what: "$path: a size that is no number" } }
+            size = size * 8 + (tar[i] - '0').to_u64()
+        }
+        let from = at + 512
+        if from + size > tar.len() { fail BadMeta { what: "$path is cut off" } }
+        let kind = tar[at + 156]
+        let data = tar.slice(from, from + size)
+        at = from + (size + 511) / 512 * 512
+        if listed is .None {
+            if path != MANIFEST { fail BadMeta { what: "the metadata does not start with its list" } }
+            listed = .Some(std.text.from_utf8(data) ?? "")
+            continue
+        }
+        if kind != '0' || !good_path(path) { fail BadMeta { what: "$path: not a file of a service" } }
+        if out.len() >= MAX_FILES { fail BadMeta { what: "the metadata has too many files" } }
+        out.push(MetaFile { path, data })
+    }
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    for i in 1..out.len() { if out[i].path == out[i - 1].path { fail BadMeta { what: "${out[i].path} is there twice" } } }
+    // The list is made again from the files, so it covers each of them.
+    let made = manifest(out)
+    if made != (listed ?? "") || std.hash.blake3(std.bytes.of_str(made)).to_vec() != hash { fail BadMeta { what: "the metadata is not that of its hash" } }
+    out
+}
+
+priv fn good_path(path: str) -> bool {
+    if !path.starts_with("services/") || path.contains("\\") || path.contains("\t") || path.contains("\n") { return false }
+    for p in path.split("/") { if p == "" || p == "." || p == ".." { return false } }
+    true
+}
+
+/// The bytes for in a program. Rust finds them there without running it.
+pub fn embed_meta(commit: Vec<u8>, hash: Vec<u8>, files: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0]
+    for b in std.bytes.of_str(MARK_A) { out.push(b) }
+    for b in std.bytes.of_str(MARK_B) { out.push(b) }
+    let known = commit.len() <= 32
+    out.push(if known { commit.len().to_u8() } else { 0 })
+    if known { for b in commit { out.push(b) } }
+    while out.len() < 49 { out.push(0) }
+    for b in hash { out.push(b) }
+    let n = files.len()
+    for shift in [0u64, 8, 16, 24] { out.push(((n >> shift) & 255).to_u8()) }
+    for b in files { out.push(b) }
+    out
+}
+
+/// What [[embed_meta]] made, with the definitions of the methods, which are packed on their own. Something else
+/// gives nothing: then the program has no metadata.
+pub fn carried_of(inside: Vec<u8>, api: Vec<u8>) -> Carried {
+    let out = Carried { api: std.text.from_utf8(std.compress.zstd.decompress(api, MAX_API) ?? []) ?? "" }
+    if inside.len() < HEAD || inside.slice(1, 8) != std.bytes.of_str(MARK_A) || inside.slice(8, 16) != std.bytes.of_str(MARK_B) { return out }
+    let n: u64 = 0
+    for i: u64 in 0..4 { n += inside[81 + i].to_u64() << (8 * i) }
+    let commit = inside[16].to_u64()
+    if commit > 32 || HEAD + n > inside.len() { return out }
+    out.commit = inside.slice(17, 17 + commit)
+    out.hash = inside.slice(49, 81)
+    out.files = inside.slice(HEAD, HEAD + n)
+    out
+}
+
+/// What is in it as JSON: the same as `--meta` of a Rust program.
+pub fn describe_meta(c: Carried) -> str fails { BadMeta } {
+    if c.hash.is_empty() { fail BadMeta { what: "this program carries no metadata" } }
+    let files = unpack_meta(c.files, c.hash)?
+    let lines = ["    {\n      \"path\": ${std.json.encode(f.path)},\n      \"size\": ${f.data.len()}\n    }" for f in files]
+    let list = if lines.is_empty() { "[]" } else { "[\n${std.text.join(lines, ",\n")}\n  ]" }
+    "{\n  \"commit\": \"${hex(c.commit)}\",\n  \"files\": $list,\n  \"hash\": \"${hex(c.hash)}\",\n  \"packed\": ${c.files.len()}\n}"
+}
+
+/// The answer to META, or why not.
+priv fn meta_reply(s: Server, part: u8) -> Vec<u8> fails { Fault } {
+    match part {
+        0 | 2 => {
+            if s.carried.hash.is_empty() { fail Fault { status: 14, code: -32601, text: "${s.service} carries no metadata" } }
+            if part == META_HASH { s.carried.hash.clone() } else { s.carried.files.clone() }
+        },
+        1 => {
+            // One that makes its text itself gives it in `api`.
+            let api = if s.api.is_empty() { s.carried.api } else { s.api }
+            if api.is_empty() { fail Fault { status: 14, code: -32601, text: "${s.service} does not give its interface" } }
+            std.bytes.of_str(api)
+        },
+        _ => fail Fault { status: 6, code: -32602, text: "no such part of the metadata" },
+    }
+}
+
+/// Asks a service for one part of its metadata.
+pub fn ask_meta(path: str, part: u8) -> Vec<u8> needs { std.sys.Net } fails { Fault } {
+    let r = try { exchange(path, [KIND_META, part])? } catch { std.sys.IoError { .. } => fail down(path), _ => ? }
+    if r.status != 0 { fail fault_of_reply(path, r) }
+    r.result
+}
