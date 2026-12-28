@@ -36,4 +36,6 @@ Blood has its own zstd, which reads every frame but has no levels. This library 
 provide { zstd.Zstd } { zstd.compress(data, 3) }
 ```
 
+**Many blocks after each other?** Call `zstd.keep()` before them and `zstd.let_go()` after. The working memory is then used again, which takes less processor time; the output is the same. Up to four contexts are kept: about 27 MB each after blocks of up to 256 KiB, about 90 MB each after larger ones. `let_go()` gives them back.
+
 Only `main` or a test can provide it. The symbols are called `foundry_zstd_*`, which keeps them apart from another libzstd in the same program.

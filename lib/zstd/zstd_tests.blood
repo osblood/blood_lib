@@ -31,3 +31,79 @@ test "a frame says its length only below 128 KiB" {
         }
     }
 }
+
+/// Text with bytes in it that do not pack.
+fn mixed(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let x = (n * 2_654_435 + 99) % 2_147_483_648
+    while out.len() < n {
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        if x % 7 < 3 { out.push((x / 65_536 % 256).to_u8()) } else { out.push_bytes(std.bytes.of_str("${x / 65_536 % 500} the ")) }
+    }
+    out.truncate(n)
+    out
+}
+
+// The digests are of what a new context with the full tables gave, as in the Rust crate. Other
+// bytes would give a block another address, and nothing would be shared any more.
+test "a context that is used again, with a smaller table, gives the same bytes" {
+    provide { zstd.Zstd } {
+        zstd.keep()
+        defer zstd.let_go()
+        for (n, digest) in [(262144u64, "8226d2aabf97a8360c8c34627e1aa20b"), (70000, "faa5412e1a8c424ccae48b3668180f7b"), (131071, "ba30af3efc822af335ae4926d4bf5e1d"), (131072, "8dd58975d730723027e007cff8403208"), (200001, "5f613ee17b7eb5287a8165316811bd36")] {
+            assert std.enc.hex_str(std.hash.blake3(zstd.compress(mixed(n), 19) ?? []))[0..32] == digest
+        }
+    }
+}
+
+fn digest(n: u64) -> str needs { zstd.Zstd } { std.enc.hex_str(std.hash.blake3(zstd.compress(mixed(n), 19) ?? []))[0..32].clone() }
+
+// Up to 256 KiB it takes the small table, and above that the full one.
+test "just below and just above 256 KiB the bytes are the same too" {
+    provide { zstd.Zstd } {
+        for (n, known) in [(262143u64, "c9b212debd141b1775f54d8831d7423e"), (262145, "e7825b60d09d9f184b7fac0eb5a9ea06"), (300000, "a4fd76e0a9997ab7a719fc6fda54e9d5")] { assert digest(n) == known }
+    }
+}
+
+test "without let_go, or with one too many, it goes on giving the same bytes" {
+    provide { zstd.Zstd } {
+        let first = digest(150000)
+        // Somebody forgot `let_go`: at most four contexts stay.
+        zstd.keep()
+        for _ in 0..3u64 { assert digest(150000) == first }
+        zstd.let_go()
+        zstd.let_go()
+        assert digest(150000) == first
+        zstd.keep()
+        assert digest(150000) == first
+    }
+}
+
+test "several threads at once each get their own context" {
+    provide { std.tasks.PoolTasks, zstd.Zstd } {
+        let sizes: Vec<u64> = [70000, 131072, 200001, 262144, 262145, 1000]
+        let known: Vec<str> = [digest(n) for n in sizes]
+        zstd.keep()
+        defer zstd.let_go()
+        let bad: u64 = scope {
+            let all = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+            for t in 0..6u64 { all.push_linear(fork { wrong(sizes, known, t) }) }
+            let sum: u64 = 0
+            for t in move all { sum += std.tasks.Task.join_ok(move t) }
+            sum
+        }
+        assert bad == 0
+    }
+}
+
+/// While others work, some of the calls end the keeping and start it again.
+fn wrong(sizes: Vec<u64>, known: Vec<str>, from: u64) -> u64 needs { zstd.Zstd } {
+    let bad: u64 = 0
+    for k in 0..12u64 {
+        let i = (from + k) % sizes.len()
+        zstd.keep()
+        if digest(sizes[i]) != known[i] { bad += 1 }
+        zstd.let_go()
+    }
+    bad
+}

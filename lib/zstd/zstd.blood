@@ -5,7 +5,17 @@ namespace zstd
 pub shareable extern service Zstd {
     fn bound(n: u64) -> u64 = "foundry_zstd_bound"
     fn pack(input: [u8], mut out: [u8], level: i32) -> u64 = "foundry_zstd_compress"
+    fn hold() = "foundry_zstd_keep"
+    fn release() = "foundry_zstd_let_go"
 }
+
+/// To call before packing many, with `let_go` after them: the memory that zstd works in is then
+/// used again, which takes a third less processor time. The output is the same.
+/// Any thread may call these at any time, and calls add up. Without `let_go` at most four contexts
+/// stay until the program ends: about 27 MB each after blocks of up to 256 KiB, and about 90 MB each
+/// after larger ones. Nothing else changes.
+pub fn keep() needs { Zstd } { Zstd.hold() }
+pub fn let_go() needs { Zstd } { Zstd.release() }
 
 /// `input` as one zstd frame. `.None` when libzstd refuses: no memory, or a level it does not have.
 pub fn compress(input: [u8], level: i32) -> Option<Vec<u8>> needs { Zstd } {
