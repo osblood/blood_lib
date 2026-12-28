@@ -53,7 +53,8 @@ case $how in install|check|quiet) ;; *) sed -n '2,8p' "$0" >&2; exit 2 ;; esac
 [ "$how" = quiet ] || echo "What $(basename "$repo") needs on this machine ($os $(uname -m)):"
 
 want=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$repo/workspace.blood")
-[ "$want" = "$BLOOD_VERSION" ] || lacks versions "this repo is for Blood $want and blood_lib is for $BLOOD_VERSION: bring both up to date"
+if [ -z "$want" ]; then lacks toolchain "add this to workspace.blood: toolchain: \"$BLOOD_VERSION\""
+elif [ "$want" != "$BLOOD_VERSION" ]; then lacks versions "this repo is for Blood $want and blood_lib is for $BLOOD_VERSION: bring both up to date"; fi
 for t in git curl python3; do if has $t; then good $t "$(command -v $t)"; else lacks $t "$(system $t)"; fi; done
 if has lab; then good lab "$(command -v lab)"; else note lab "gets and pushes repos; see the skill lab"; fi
 

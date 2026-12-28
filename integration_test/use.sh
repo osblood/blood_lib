@@ -50,6 +50,10 @@ sed -i 's/, "lib\/command_line"//' workspace.blood; m libs
 sed -i 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/none"/' workspace.blood
 out=$(m libs 2>&1) && bad "a library that does not exist"; [[ $out == *"no lib/none"* ]] || bad "it said: $out"
 sed -i 's/, "lib\/none"//' workspace.blood
+# Without a version of Blood it says what to add.
+sed -i 's/toolchain: "0.0.25", //' workspace.blood
+out=$(m libs 2>&1) && bad "no toolchain"; [[ $out == *'add this to workspace.blood'* ]] || bad "it said: $out"
+sed -i 's/{ members/{ toolchain: "0.0.25", members/' workspace.blood
 # A lib/ that somebody made is never written over.
 rm -rf lib; mkdir -p lib/mine; touch lib/mine/x
 m libs > /dev/null 2>&1 && bad "it wrote over a lib/ of ours"; [ -e lib/mine/x ] || bad "a file is lost"
