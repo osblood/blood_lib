@@ -1,5 +1,14 @@
 # Install
 
+**All repos at once, on a new machine:**
+
+```bash
+lab repo pull blood_code/blood_lib
+~/hero/code/blood_lib/start.sh
+```
+
+This gets every repo of `blood_code`, installs what is missing, and says what you can do next. Call it again to bring everything up to date.
+
 **`make setup` in any Blood repo looks at what the machine has, and installs what is missing.** It needs no root. Every build does the same look, in 0.01 second, so you seldom call it yourself.
 
 | Command | What it does |

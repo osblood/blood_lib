@@ -14,6 +14,13 @@ The libraries that Blood programs share. One place, and no copies in other repos
 
 ## A new machine
 
+```bash
+lab repo pull blood_code/blood_lib
+~/hero/code/blood_lib/start.sh        # gets all Blood repos, and installs what is missing
+```
+
+Call it again to bring everything up to date. What you have not committed stays as it is.
+
 `make setup`, here or in any Blood repo, looks what is there and installs the rest, without root. More: [Install](docs/blood_lib_manual/09_install.md).
 
 ## Use it
