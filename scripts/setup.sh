@@ -17,7 +17,7 @@ good() { [ "$how" = quiet ] || printf '  ok        %-16s %s\n' "$1" "$2"; }
 lacks() { printf '  MISSING   %-16s %s\n' "$1" "$2" >&2; bad=1; }
 note() { [ "$how" = quiet ] || printf '  optional  %-16s %s\n' "$1" "$2"; }
 does() { printf '  install   %-16s %s\n' "$1" "$2"; }
-windows() { grep -q '"lib/ui_debug"\|"lib/\*"' "$repo/workspace.blood"; }
+windows() { grep -qE '"lib/(ui_debug|\*)"' "$repo/workspace.blood"; }
 system() { if [ "$os" = Darwin ]; then echo "xcode-select --install"; else echo "sudo apt-get install $1"; fi; }
 
 how_to_claude() {

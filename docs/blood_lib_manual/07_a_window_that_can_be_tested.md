@@ -77,4 +77,4 @@ with Ui() as ui:
 - A window on a screen cannot be read back. Its picture is drawn once more in memory, and does not show what is only under the pointer.
 - `out_of_view` marks an element that is scrolled away. A click on it is refused, because it would hit something else.
 - `ui_check` gives hints. Some are as they should be; look at the picture too.
-- Made and tested on Linux. On macOS it was not tried yet.
+- Made and tested on Linux. On macOS these tools were not tried yet.

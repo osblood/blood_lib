@@ -42,7 +42,7 @@ cd ~/hero/code/blood_office && make ui
 
 There is no Blood UI to install: macOS has all of it. The fonts are in the program.
 
-**This was not run on a Mac yet.** What we did here: compile all our code for macOS up to the last step, linking, which needs a Mac.
+**No Mac is part of our tests.** An earlier version of Blood Office did run on one. We do compile its code for macOS up to the last step, linking, which needs a Mac. So if `make build` stops there, send us what it says.
 
 ## Blood UI, and its version
 
