@@ -24,7 +24,7 @@ pub trait Row {
     fn stamp(mut x: Self, sid: str, made_at: str, now: str)
     /// Currency codes and places, as they are kept.
     fn tidy(mut x: Self) fails { rpcbin.Fault } { () }
-    /// `@nonblank`, `@min_length`, `@min_items`.
+    /// `@nonblank`. Rust does not refuse a row for its `@min_length` or `@min_items`: those are only in the contract.
     fn check(x: Self) fails { rpcbin.Fault } { () }
     /// The `@index` fields of the whole domain: one domain has one index.
     fn index_fields() -> Vec<(str, str)> { [] }
@@ -123,11 +123,7 @@ priv fn is_unseen(c: u32) -> bool {
 // What the written `check` calls.
 
 pub fn nonblank(field: str, x: str) fails { rpcbin.Fault } {
-    if is_blank(x) { fail refused_as("$field: must not be blank", "{\"field\":\"$field\",\"reason\":\"blank\"}") }
-}
-
-pub fn at_least(field: str, has: u64, least: u64) fails { rpcbin.Fault } {
-    if has < least { fail refused_as("$field: must have at least $least", "{\"field\":\"$field\",\"reason\":\"too_short\"}") }
+    if is_blank(x) { fail refused("$field: cannot be blank") }
 }
 
 /// White space as Unicode has it, at an end.
