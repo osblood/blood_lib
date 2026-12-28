@@ -14,7 +14,7 @@
 |---|---|---|
 | Blood 0.0.25 | `~/.blood`, with a link in `~/.local/blood` | Linux, Mac |
 | `blood_lib` | next to your repo, by `lab repo pull` | Linux, Mac |
-| **Blood UI** | `~/.local/blood-ui`, 700 MB | Linux |
+| **Blood UI** | `~/.local/blood-ui`, 500 MB | Linux |
 | `blood-ui-mcp`, the tools for Claude and for tests | `~/hero/bin` | Linux, Mac |
 
 What only the system can install, it names with the command, such as `sudo apt-get install clang`.
