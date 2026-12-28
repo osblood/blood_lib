@@ -25,6 +25,8 @@ priv fn setup() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("/site/sub/index.html", "index")?
     std.sys.write_text("/site/.hidden", "no")?
     std.sys.write_text("/secret", "no")?
+    std.sys.write_text("/site/twice.html", "as it is")?
+    std.sys.write_text("/site/twice.html.gz", "packed")?
     std.sys.Fs.write("/site/big.bin", Vec.filled(2_500_000, 7))?
 }
 
@@ -51,6 +53,18 @@ priv fn try_files(held: view std.sync.Mutex<webrpc.http.Held>) needs { std.sys.F
         head.method = "HEAD"
         let h = webrpc.http.HttpApi.http_request(head)?
         assert h.status == 200 && h.body.bytes.len() == 0 && of(h, "content-length") == "9"
+
+        // A compressed copy goes only to who takes it, and it is another version for a cache.
+        let twice = get("/twice.html")
+        let plain = webrpc.http.HttpApi.http_request(twice)?
+        assert body(plain) == "as it is" && of(plain, "content-encoding") == "" && of(plain, "vary") == "accept-encoding"
+        twice.headers = [header("Accept-Encoding", "br, gzip;q=0.8")]
+        let small = webrpc.http.HttpApi.http_request(twice)?
+        assert body(small) == "packed" && of(small, "content-encoding") == "gzip" && of(small, "content-length") == "6"
+        assert of(small, "content-type") == "text/html; charset=utf-8" && of(small, "etag") != of(plain, "etag")
+        twice.headers = [header("Accept-Encoding", "gzip;q=0, br")]
+        assert body(webrpc.http.HttpApi.http_request(twice)?) == "as it is"
+        assert of(r, "vary") == ""
 
         let list = body(webrpc.http.HttpApi.http_request(get("/"))?)
         assert list.contains("href=\"./a%20b.html\"") && list.contains("href=\"./sub/\"")
