@@ -22,10 +22,12 @@ priv fn press<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, word: st
 }
 
 /// A line of a list that can be pressed.
-priv fn line<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, word: str, k: Skin, on: bool, deep: f32, w: f32, size: f32, soft: bool, move msg: M) {
+priv fn line<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, word: str, k: Skin, on: bool, deep: f32, w: f32, size: f32, soft: bool, move msg: M, tail: str = "") {
     let font = ui.Font { size_pt: size, face: if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, explicit_face: true, align: .Left }
     let style = v.style(ui.Style { bg: .Some(if on { k.soft } else { ui.Color.clear() }), hover_bg: .Some(k.soft), color: .Some(if on { k.link } else if soft { k.muted } else { k.text }), radius: 6.0, font, pad: ui.Insets { left: 10.0 + deep, right: 8.0, top: 0.0, bottom: 0.0 } })
-    let shown = fitted(mut v, word, font, w - 20.0 - deep)
+    // The tail, such as how far it was read, is always there; the words are cut for it.
+    let less = if tail.is_empty() { 0.0 } else { v.measure_text(tail, font) }
+    let shown = "${fitted(mut v, word, font, w - 20.0 - deep - less)}$tail"
     v.button_box(key, shown, .Fixed(w), .Fixed(size * 2.1), style, move msg)
     v.describe_label(word)
 }
@@ -33,10 +35,10 @@ priv fn line<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, word: str
 /// Draws the reader in the room that `turn` was told. `send` makes a message of the program of each event.
 pub fn draw<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (move Event) -> M) {
     let k = r.skin
-    v.key(.Escape, ui.Mods {}, send(.Close))
-    if r.book is .Some(_) {
+    if r.keys { v.key(.Escape, ui.Mods {}, send(.Close)) }
+    if r.keys && r.book is .Some(_) {
         for (key, e) in [(ui.KeyIn.Down, Event.Scroll(60.0)), (.Up, .Scroll(-60.0)), (.PageDown, .Leap(0.9)), (.Space, .Leap(0.9)), (.PageUp, .Leap(-0.9)), (.Home, .Ends { last: false }), (.End, .Ends { last: true }), (.Right, .Step { ahead: true }), (.Left, .Step { ahead: false })] { v.key(key, ui.Mods {}, send(e.clone())) }
-        for (c, e) in [(61u32, Event.Zoom(1)), (43, .Zoom(1)), (45, .Zoom(-1)), (48, .Zoom(0)), (91, .Back), (114, .Reload)] { v.key(.Char(c), ui.Mods { cmd: true }, send(e.clone())); v.key(.Char(c), ui.Mods { ctrl: true }, send(e.clone())) }
+        for (c, e) in [(61u32, Event.Zoom(1)), (43, .Zoom(1)), (45, .Zoom(-1)), (48, .Zoom(0)), (91, .Back), (114, .Reload), (100, .Mark)] { v.key(.Char(c), ui.Mods { cmd: true }, send(e.clone())); v.key(.Char(c), ui.Mods { ctrl: true }, send(e.clone())) }
     }
     let ground = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
     v.stack("reader", ui.Box { w: .Fixed(r.room.w), h: .Fixed(r.room.h), style: ground }) { mut v =>
@@ -57,8 +59,7 @@ pub fn draw<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (mo
 priv fn bar<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (move Event) -> M) {
     let k = r.skin
     let ground = v.style(ui.Style { bg: .Some(k.side) })
-    let left_pad: f32 = if std.os.target() is .MacOs { 80.0 } else { 12.0 }
-    v.row("bar", ui.Box { w: .Fill, h: .Fixed(BAR - 1.0), gap: 8.0, align: .Center, pad: ui.Insets { left: left_pad, right: 12.0, top: 0.0, bottom: 0.0 }, style: ground }) { mut v =>
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed(BAR - 1.0), gap: 8.0, align: .Center, pad: ui.Insets { left: r.lead, right: 12.0, top: 0.0, bottom: 0.0 }, style: ground }) { mut v =>
         let title = "Books"
         if r.book is .Some(b) {
             if r.shelves { press(mut v, "shelf", "Books", "All books", k, false, .Hug, send(.Shelf)) }
@@ -67,11 +68,13 @@ priv fn bar<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (mo
             title = if b.subtitle.is_empty() { b.title.clone() } else { "${b.title}  ·  ${b.subtitle}" }
         }
         let font = ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
-        let shown = fitted(mut v, title, font, std.num.max(r.room.w - 430.0, 60.0))
+        let shown = fitted(mut v, title, font, std.num.max(r.room.w - 402.0 - r.lead, 60.0))
         v.text("title", shown, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, k.text))
         v.spacer("room", .Fill, .Hug)
         if !r.opening.is_empty() { v.text("opening", "Opening…", text_style(mut v, 13.0, ui.FACE_REGULAR, k.muted)) }
         if r.book is .Some(_) {
+            let on = if r.at_mark() is .Some(m) { r.memory.has(m) } else { false }
+            press(mut v, "mark", if on { "★" } else { "☆" }, if on { "Remove the bookmark" } else { "Add a bookmark" }, k, on, .Fixed(32.0), send(.Mark))
             press(mut v, "smaller", "−", "Smaller text", k, false, .Fixed(32.0), send(.Zoom(-1)))
             press(mut v, "normal", "${(r.zoomed() * 100.0 + 0.5).to_u64()}%", "Normal text size", k, false, .Fixed(58.0), send(.Zoom(0)))
             press(mut v, "larger", "+", "Larger text", k, false, .Fixed(32.0), send(.Zoom(1)))
@@ -102,10 +105,47 @@ priv fn beside<M: std.Clone + std.Storable>(r: Reader, b: docbook.Book, mut v: u
                     line(mut v, "hit $i", h.title, k, false, 0.0, w - 16.0, 13.0, false, send(.Go { page: h.page, id: h.id.clone() }))
                     line(mut v, "hit line $i", h.line, k, false, 0.0, w - 16.0, 11.5, true, send(.Go { page: h.page, id: h.id.clone() }))
                 }
-            } else { entries(r, b.nav, "", 0, mut v, send) }
+            } else {
+                how_far(r, mut v, w - 16.0)
+                let own = [m.clone() for m in r.memory.bookmarks if m.path == b.path]
+                if own.len() > 0 {
+                    v.text("bookmarks", "Bookmarks", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, k.muted))
+                    for i in 0..own.len() { bookmark(mut v, "$i", own[i], if own[i].heading.is_empty() { own[i].page } else { own[i].heading }, k, w - 16.0, 13.0, send) }
+                    v.spacer("under bookmarks", .Hug, .Fixed(10.0))
+                }
+                entries(r, b.nav, "", 0, mut v, send)
+            }
         }
     }
     v.rect("beside edge", ui.Box { w: .Fixed(0.0), h: .Fill })
+}
+
+/// A bookmark in a list, with a button to take it away.
+priv fn bookmark<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, m: Bookmark, words: str, k: Skin, w: f32, size: f32, send: (move Event) -> M) {
+    v.row("bookmark row $key", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+        line(mut v, "bookmark $key", "★ $words", k, false, 0.0, w - 28.0, size, false, send(.To(m.clone())))
+        cross(mut v, "unmark $key", "Remove the bookmark $words", k, send(.Unmark(m.clone())))
+    }
+}
+
+priv fn cross<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, label: str, k: Skin, move msg: M) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(k.soft), color: .Some(k.muted), radius: 6.0, font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Center } })
+    v.button_box(key, "×", .Fixed(26.0), .Fixed(26.0), style, move msg)
+    v.describe_label(label)
+}
+
+/// How much of the book was read, in words and as a bar.
+priv fn how_far<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, w: f32) {
+    let (all, read) = (r.names.len(), r.read.len())
+    if all < 2 { return }
+    let long = w - 20.0
+    v.col("how far", ui.Box { w: .Fixed(w), gap: 6.0, pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 10.0 } }) { mut v =>
+        v.text("words", "$read of $all pages read", text_style(mut v, 12.0, ui.FACE_REGULAR, r.skin.muted))
+        v.stack("bar", ui.Box { w: .Fixed(long), h: .Fixed(4.0) }) { mut v =>
+            v.rect("all", ui.Box { w: .Fixed(long), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(r.skin.line), radius: 2.0 }) })
+            if read > 0 { v.rect("read", ui.Box { w: .Fixed(std.num.max(long * read.to_f32() / all.to_f32(), 4.0)), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(r.skin.accent), radius: 2.0 }) }) }
+        }
+    }
 }
 
 priv fn entries<M: std.Clone + std.Storable>(r: Reader, nav: Vec<docgen.Nav>, above: str, deep: u64, mut v: ui.View<M>, send: (move Event) -> M) {
@@ -114,7 +154,7 @@ priv fn entries<M: std.Clone + std.Storable>(r: Reader, nav: Vec<docgen.Nav>, ab
         let n = nav[i]
         let key = "$above/$i"
         let step = deep.to_f32() * 14.0
-        if n.page is .Some(p) { line(mut v, "page $key", n.label, r.skin, p == r.page, step + 12.0, w, 13.0, false, send(.Go { page: p, id: "" })) } else {
+        if n.page is .Some(p) { line(mut v, "page $key", n.label, r.skin, p == r.page, step + 12.0, w, 13.0, false, send(.Go { page: p, id: "" }), if p < r.names.len() && r.read.contains(r.names[p]) { "  ✓" } else { "" }) } else {
             let shut = r.is_shut(key)
             line(mut v, "group $key", "${if shut { "▸" } else { "▾" }} ${n.label}", r.skin, false, step - 4.0, w, 13.0, true, send(.Group(key.clone())))
             if !shut { entries(r, n.inner, key, deep + 1, mut v, send) }
@@ -220,6 +260,7 @@ priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (
         if !r.trouble.is_empty() { v.text_box("trouble", r.trouble, .Fixed(w), .Hug, text_style(mut v, 13.5, ui.FACE_REGULAR, k.ink(.Kind(.Caution)))) }
         input(mut v, "filter", "Find a book", r.filter, k, .Fixed(w)) { move t => send(.Filter(move t)) }
         v.spacer("gap", .Hug, .Fixed(8.0))
+        if r.filter.trim().is_empty() { before(r, mut v, w, send) }
         let .Some(all) = r.shelf else { v.text("looking", "Looking for books…", small); return }
         let words = std.text.split_whitespace(std.text.lower(r.filter))
         let (group, count) = ("", 0u64)
@@ -233,8 +274,31 @@ priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (
                 v.text("group $i", group, text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
             }
             count += 1
-            line(mut v, "book $i", if s.packed { "${s.name}   ·  ebook" } else { s.name.clone() }, k, false, 0.0, w, 14.0, false, send(.Open(s.path.clone())))
+            line(mut v, "book $i", if s.packed { "${s.name}   ·  ebook" } else { s.name.clone() }, k, false, 0.0, w, 14.0, false, send(.Open(s.path.clone())), if r.memory.of(s.path) is .Some(p) { "   ·  ${p.percent()}% read" } else { "" })
         }
         if count == 0 { v.text("none", if all.len() == 0 { "There are no books here." } else { "No book has these words in its name." }, small) }
     } }
+}
+
+/// Above the books: those that were read last, and the bookmarks.
+priv fn before<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, w: f32, send: (move Event) -> M) {
+    let k = r.skin
+    let m = r.memory
+    if m.books.len() > 0 {
+        v.text("last", "Continue reading", text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
+        for i in 0..std.num.min(m.books.len(), 5) {
+            let p = m.books[i]
+            v.row("last row $i", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+                line(mut v, "last $i", "${p.book}: ${p.page}", k, false, 0.0, w - 28.0, 14.0, false, send(.Open(p.path.clone())), "   ·  ${p.percent()}% read")
+                cross(mut v, "forget $i", "Forget how far ${p.book} was read", k, send(.Forget(p.path.clone())))
+            }
+        }
+        v.spacer("under last", .Hug, .Fixed(10.0))
+    }
+    if m.bookmarks.len() > 0 {
+        v.text("marks", "Bookmarks", text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
+        for i in 0..std.num.min(m.bookmarks.len(), 12) { let b = m.bookmarks[i]; bookmark(mut v, "$i", b, "${b.book}: ${if b.heading.is_empty() { b.page } else { b.heading }}", k, w, 14.0, send) }
+        if m.bookmarks.len() > 12 { v.text("more marks", "${m.bookmarks.len() - 12} more, in their books", text_style(mut v, 12.5, ui.FACE_REGULAR, k.muted)) }
+        v.spacer("under marks", .Hug, .Fixed(10.0))
+    }
 }

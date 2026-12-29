@@ -106,7 +106,7 @@ test "a book that was read again keeps its place, and a late answer is not taken
         let r = opened()
         r.on(.Scroll(400.0))
         r.on(.Reload)
-        assert r.opening == "/s" && r.asks.len() == 2
+        assert r.opening == "/s" && r.asks[r.asks.len() - 1] is .Book(p) && p == "/s"
         r.heard(.Book { path: "/other", book: docbook.Book { title: "Other" } })
         assert r.book is .Some(b) && b.title == "Sample"
         r.heard(.Book { path: "/s", book: sample() })
@@ -177,4 +177,87 @@ test "a book that cannot be read says why, and the shelf comes" {
     r.heard(.Trouble { path: "/x", text: "no such macro" })
     assert r.trouble == "no such macro" && r.opening.is_empty()
     assert r.asks.len() == 1 && r.asks[0] is .Shelf
+}
+
+priv const ROOM: ui.Size = ui.Size { w: 1000.0, h: 700.0 }
+
+/// The reader again, as in another program that was started later with the same file.
+priv fn again(m: Memory) -> Reader {
+    let r = Reader.of(Skin.light(), "/s")
+    r.heard(.Memory(m.clone()))
+    r.heard(.Book { path: "/s", book: sample() })
+    let _ = r.arrange(ROOM, .Even)
+    r
+}
+
+test "a page is read when its end was seen, and a book opens where it was left" {
+    provide { assets.Inside } {
+        let r = opened()
+        r.on(.Scroll(300.0))
+        assert r.read.len() == 0
+        r.on(.Shelf)
+        assert r.memory.books.len() == 1 && r.memory.books[0].percent() == 0
+        let b = again(r.memory)
+        assert b.page == 0 && b.scroll > 299.0 && b.scroll < 301.0
+        b.on(.Ends { last: true })
+        assert b.read == ["First"]
+        b.on(.Step { ahead: true })
+        // The old page is still laid out: the new one is not read by that.
+        assert b.read.len() == 1
+        let _ = b.arrange(ROOM, .Even)
+        b.on(.Ends { last: true })
+        assert b.read.len() == 2 && b.memory.books[0].percent() == 100
+        assert again(b.memory).page == 1
+    }
+}
+
+test "a bookmark is put, found again in another program, and taken away" {
+    provide { assets.Inside } {
+        let r = opened()
+        r.on(.Ends { last: true })
+        r.on(.Mark)
+        assert r.memory.bookmarks.len() == 1
+        let m = r.memory.bookmarks[0].clone()
+        assert m.page == "First" && m.path == "/s"
+        // From another page of the same book, and from the shelf.
+        r.on(.Step { ahead: true })
+        let _ = r.arrange(ROOM, .Even)
+        r.on(.To(m.clone()))
+        assert r.page == 0
+        let b = Reader.new(Skin.light())
+        b.heard(.Memory(r.memory.clone()))
+        b.on(.To(Bookmark { heading: "Low", ..m.clone() }))
+        assert b.opening == "/s"
+        b.heard(.Book { path: "/s", book: sample() })
+        let _ = b.arrange(ROOM, .Even)
+        assert b.page == 0 && b.scroll > b.most() - 300.0
+        b.on(.Unmark(m))
+        assert b.memory.bookmarks.len() == 0
+    }
+}
+
+test "the place is found when a page was added before it, and a page that went does not count" {
+    provide { assets.Inside } {
+        let m = Memory { books: [Progress { path: "/s", book: "Sample", page: "Second", nr: 0, pages: 3, read: ["Second", "Gone"] }] }
+        let r = again(m)
+        assert r.page == 1 && r.read == ["Second"]
+        let twice = docbook.Book { title: "x", pages: [docbook.Page { title: "Overview", id: "a" }, docbook.Page { title: "Overview", id: "b" }] }
+        assert page_names(twice) == ["Overview", "Overview (2)"]
+    }
+}
+
+test "two programs keep their changes in one file, and a broken file is not lost" {
+    provide { std.sys.MemFs } {
+        let file = "/var/docs_view/reading.json"
+        let (a, b) = (Bookmark { path: "/a", page: "A" }, Bookmark { path: "/b", page: "B", heading: "é \"q\"" })
+        assert remember(file, .Add(a.clone())) is .None && remember(file, .Add(b.clone())) is .None
+        assert remember(file, .At(Progress { path: "/a", share: 0.5, pages: 4, read: ["A"] })) is .None
+        assert remembered(file) is .Ok(m) && m.bookmarks == [b.clone(), a.clone()] && m.books[0].percent() == 25 && m.books[0].share == 0.5
+        assert remember(file, .Remove(a.clone())) is .None && remember(file, .Forget("/a")) is .None
+        assert remembered(file) is .Ok(n) && n.bookmarks.len() == 1 && n.books.len() == 0
+        std.sys.write_text(file, "{ not json")?
+        assert remember(file, .Add(a)) is .Some(_)
+        assert std.sys.Fs.read_text("$file.bad")? == "{ not json"
+        assert remembered(file) is .Ok(o) && o.bookmarks.len() == 1
+    }
 }

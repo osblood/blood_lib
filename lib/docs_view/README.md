@@ -1,6 +1,6 @@
 # docs_view
 
-Shows a book of `docbook` in a window of `ui`, without a browser: contents, search, pages, drawings in light and dark.
+Shows a book of `docbook` in a window of `ui`, without a browser: contents, search, pages, drawings in light and dark, bookmarks, and how far each book was read.
 
 The state is a `Reader`. Four calls join it to a program; `blood_doc_generator/ui/main.blood` is a whole one in 130 lines.
 
@@ -15,7 +15,9 @@ The state is a `Reader`. Four calls join it to a program; `blood_doc_generator/u
 
 Reading a book takes time, so it is done beside the window. After `on`, `reader.asks` holds what is wanted:
 
-- `Shelf` and `Book`: send them to a task that runs `docs_view.serve(asks, answers, places)`, and give each answer to `reader.heard(answer)`.
+- `Shelf`, `Book` and `Keep`: send them to a task that runs `docs_view.serve(asks, answers, places)`, and give each answer to `reader.heard(answer)`.
 - `Web`, `Copy` and `Dark` are for your program: open an address, fill the clipboard, change the colours.
 
-`room` is the part of the window that the reader has. `reader.themes = false` and `reader.shelves = false` hide the buttons for colours and for the list, for a program that has its own. `Skin` holds the colours: start from `Skin.light()` or `Skin.dark()` and change them.
+**Bookmarks and progress** are in one JSON file, `Places.memory`. `$PATH_VAR/docs_view/reading.json` is the one that all readers of a person share; `serve` adds each change to it. When the window closes, call `reader.keep()` and send the last `Keep` before you close the channel, so that the exact place is kept.
+
+`room` is the part of the window that the reader has. `reader.themes = false` and `reader.shelves = false` hide the buttons for colours and for the list, for a program that has its own. `reader.lead` is the room at the left of the bar for the buttons of the window; `reader.keys = false` leaves the keys to a dialog. `Skin` holds the colours: start from `Skin.light()` or `Skin.dark()` and change them.

@@ -1,0 +1,81 @@
+/// What stays between two times of reading: the bookmarks, and how far each book was read. All programs of a person can
+/// use one file for it: a program does not write what it knows, but adds what changed to what is in the file.
+namespace docs_view
+
+/// A heading, or a whole page when `heading` is empty. It goes by the words, as numbers change when a book does.
+@derive(std.Json, Eq)
+pub struct Bookmark { pub path: str = "", pub book: str = "", pub page: str = "", pub nr: u64 = 0, pub heading: str = "" }
+
+/// Where somebody was in a book, and which pages were read to their end. `share` is how far down the page, from 0 to 1.
+@derive(std.Json)
+pub struct Progress { pub path: str = "", pub book: str = "", pub page: str = "", pub nr: u64 = 0, pub share: f32 = 0.0, pub pages: u64 = 0, pub read: Vec<str> = [] }
+
+/// The last ones are first.
+@derive(std.Json)
+pub struct Memory { pub bookmarks: Vec<Bookmark> = [], pub books: Vec<Progress> = [] }
+
+pub enum Change { At(Progress), Forget(str), Add(Bookmark), Remove(Bookmark) }
+
+priv const MOST: u64 = 1000
+
+pub fn Progress.percent(p: Progress) -> u64 { if p.pages == 0 { 0 } else { std.num.min(p.read.len() * 100 / p.pages, 100) } }
+
+pub fn Memory.of(m: Memory, path: str) -> Option<Progress> { for p in m.books { if p.path == path { return .Some(p.clone()) } }; .None }
+
+priv fn same(a: Bookmark, b: Bookmark) -> bool { a.path == b.path && a.page == b.page && a.heading == b.heading }
+pub fn Memory.has(m: Memory, b: Bookmark) -> bool { for x in m.bookmarks { if same(x, b) { return true } }; false }
+
+pub fn Memory.change(mut m: Memory, c: Change) {
+    match c {
+        .At(p) => {
+            let all: Vec<Progress> = [p.clone()]
+            for x in m.books { if x.path != p.path && all.len() < MOST { all.push(x.clone()) } }
+            m.books = all
+        },
+        .Forget(path) => m.books = [x.clone() for x in m.books if x.path != path],
+        .Add(b) => if !m.has(b) {
+            let all: Vec<Bookmark> = [b.clone()]
+            for x in m.bookmarks { all.push(x.clone()) }
+            m.bookmarks = all
+        },
+        .Remove(b) => m.bookmarks = [x.clone() for x in m.bookmarks if !same(x, b)],
+    }
+}
+
+/// A name for each page that stays when pages are added: its title, with a number for the second one of that title.
+pub fn page_names(b: docbook.Book) -> Vec<str> {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<str> = []
+    for p in b.pages {
+        let n: u64 = (seen.get(p.title) ?? 0) + 1
+        seen.insert(p.title.clone(), n)
+        out.push(if n == 1 { p.title.clone() } else { "${p.title} ($n)" })
+    }
+    out
+}
+
+// ---- the file ----
+
+/// What is in the file; empty when there is none yet. One that cannot be understood is kept under another name.
+pub fn remembered(file: str) -> std.Result<Memory, str> needs { std.sys.Fs } {
+    if file.is_empty() || !(std.sys.Fs.exists(file) ?? false) { return .Ok(Memory {}) }
+    let got: Option<str> = try std.sys.Fs.read_text(file)
+    let .Some(text) = got else { return .Err("cannot read $file") }
+    let m: Option<Memory> = try std.json.decode<Memory>(text)
+    if m is .Some(x) { return .Ok(x.clone()) }
+    let moved = "$file.bad"
+    std.sys.Fs.rename(file, moved) catch { _ => return .Err("$file is not what it should be, and cannot be moved away") }
+    .Err("the bookmarks could not be understood. They are in $moved now")
+}
+
+/// Adds a change to the file. The answer is what went wrong.
+pub fn remember(file: str, c: Change) -> Option<str> needs { std.sys.Fs } {
+    if file.is_empty() { return .None }
+    let (m, note): (Memory, Option<str>) = match remembered(file) { .Ok(m) => (m.clone(), .None), .Err(e) => (Memory {}, .Some(e.clone())) }
+    // It is there and cannot be read or moved: do not write over it.
+    if note is .Some(_) && (std.sys.Fs.exists(file) ?? true) { return note }
+    m.change(c)
+    std.sys.Fs.make_dir_all(docgen.folder_of(file)) ?? ()
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(std.json.encode(m)).view_of()) catch { _ => return .Some("cannot write $file: the bookmarks are not kept") }
+    note
+}

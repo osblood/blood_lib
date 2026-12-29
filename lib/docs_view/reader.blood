@@ -23,13 +23,19 @@ pub enum Event {
     Side
     Dark
     Close
+    /// Puts a bookmark at the heading that the reader is at, or takes it away.
+    Mark
+    Unmark(Bookmark)
+    To(Bookmark)
+    /// Not in the list of books that were read any more.
+    Forget(str)
 }
 
 /// What the reader wants of the program around it.
-pub enum Ask { Shelf, Book(str), Web(str), Copy(str), Dark }
+pub enum Ask { Shelf, Book(str), Web(str), Copy(str), Dark, Keep(Change) }
 
 /// What came of it. `serve` gives these.
-pub enum Answer { Shelf(Vec<docbook.Source>), Book { path: str, book: docbook.Book }, Trouble { path: str, text: str } }
+pub enum Answer { Shelf(Vec<docbook.Source>), Book { path: str, book: docbook.Book }, Trouble { path: str, text: str }, Memory(Memory), Unkept(str) }
 
 pub const BAR: f32 = 46.0
 priv const LEFT: f32 = 280.0
@@ -60,6 +66,20 @@ pub struct Reader {
     /// Whether the program around it has a light and a dark theme to switch, and more than one book.
     pub themes: bool = true
     pub shelves: bool = true
+    /// Off while something else in the window has the keys, such as a dialog.
+    pub keys: bool = true
+    /// Room at the left of the bar. macOS has the buttons of the window there; a reader inside a window needs little.
+    pub lead: f32 = window_buttons()
+    pub memory: Memory = Memory {}
+    /// The names of the pages, and which of them were read.
+    pub names: Vec<str> = []
+    pub read: Vec<str> = []
+    /// Where to go in the book that is being opened.
+    priv then: Option<Bookmark> = .None
+    /// How far down the page to go when it is laid out.
+    priv share: Option<f32> = .None
+    /// What was kept last.
+    priv told: str = ""
     priv shut: Vec<str> = []
     priv folds: Vec<u64> = []
     priv zoom: u64 = 3
@@ -81,6 +101,8 @@ pub fn Reader.new(skin: Skin) -> Reader { Reader { skin: skin.clone(), asks: [.S
 
 /// One that opens this book at once.
 pub fn Reader.of(skin: Skin, path: str) -> Reader { Reader { skin: skin.clone(), asks: [.Book(path.clone())], opening: path.clone() } }
+
+priv fn window_buttons() -> f32 { if std.os.target() is .MacOs { 80.0 } else { 12.0 } }
 
 // ---- sizes ----
 
@@ -107,8 +129,8 @@ pub fn Reader.zoomed(r: Reader) -> f32 { ZOOMS[r.zoom] }
 
 pub fn Reader.on(mut r: Reader, e: Event) {
     match e {
-        .Shelf => { r.close_book(); if r.shelf is .None { r.asks.push(.Shelf) } },
-        .Open(path) => { r.opening = path.clone(); r.trouble = ""; r.asks.push(.Book(path.clone())) },
+        .Shelf => { r.leave(); r.keep(); r.close_book(); if r.shelf is .None { r.asks.push(.Shelf) } },
+        .Open(path) => { r.leave(); r.then = .None; r.opening = path.clone(); r.trouble = ""; r.asks.push(.Book(path.clone())) },
         .Reload => if r.book is .Some(b) { r.opening = b.path.clone(); r.asks.push(.Book(r.opening.clone())) } else { r.shelf = .None; r.asks.push(.Shelf) },
         .Go { page, id } => r.go(page, id),
         .Press(act) => match act {
@@ -119,7 +141,7 @@ pub fn Reader.on(mut r: Reader, e: Event) {
             .Look(n) => r.large = .Some(n),
             .Copy(text) => r.asks.push(.Copy(text.clone())),
         },
-        .Back => { let last: Option<(u64, f32)> = try r.past.pop(); if last is .Some((page, at)) { if page != r.page { r.page = page; r.folds = [] }; r.goal = ""; r.scroll = at; r.laid_for = "" } },
+        .Back => { let last: Option<(u64, f32)> = try r.past.pop(); if last is .Some((page, at)) { if page != r.page { r.leave(); r.page = page; r.folds = [] }; r.goal = ""; r.scroll = at; r.laid_for = "" } },
         .Scroll(by) => r.scroll = std.num.clamp(r.scroll + by, 0.0, r.most()),
         .Leap(part) => r.scroll = std.num.clamp(r.scroll + part * r.sheet().h, 0.0, r.most()),
         .Ends { last } => r.scroll = if last { r.most() } else { 0.0 },
@@ -134,7 +156,64 @@ pub fn Reader.on(mut r: Reader, e: Event) {
         .Side => r.sided = !r.sided,
         .Dark => r.asks.push(.Dark),
         .Close => if r.large is .Some(_) { r.large = .None } else if !r.find.is_empty() { r.find = ""; r.hits = [] },
+        .Mark => if r.at_mark() is .Some(b) { r.change(if r.memory.has(b) { .Remove(b) } else { .Add(b) }) },
+        .Unmark(b) => r.change(.Remove(b.clone())),
+        .Forget(path) => r.change(.Forget(path.clone())),
+        .To(b) => if r.book is .Some(x) && x.path == b.path { let (page, id) = r.place_of(b); r.go(page, id) } else { r.leave(); r.then = .Some(b.clone()); r.opening = b.path.clone(); r.trouble = ""; r.asks.push(.Book(b.path.clone())) },
     }
+    r.note()
+}
+
+// ---- what is remembered ----
+
+priv fn Reader.change(mut r: Reader, move c: Change) { r.memory.change(c); r.asks.push(.Keep(c)) }
+
+/// The bookmark for where the reader is now.
+pub fn Reader.at_mark(r: Reader) -> Option<Bookmark> {
+    let .Some(b) = r.book else { return .None }
+    if r.page >= r.names.len() { return .None }
+    let here = r.here()
+    let words = ""
+    for i in 0..b.pages[r.page].heads.len() { let h = b.pages[r.page].heads[i]; if i > 0 && h.id == here { words = h.words.clone() } }
+    .Some(Bookmark { path: b.path.clone(), book: b.title.clone(), page: r.names[r.page].clone(), nr: r.page, heading: words })
+}
+
+/// The page with this name; without one, that with the number, as far as the book goes.
+priv fn Reader.page_of(r: Reader, name: str, nr: u64) -> u64 {
+    if nr < r.names.len() && r.names[nr] == name { return nr }
+    for i in 0..r.names.len() { if r.names[i] == name { return i } }
+    std.num.min(nr, std.num.max(r.names.len(), 1) - 1)
+}
+
+priv fn Reader.place_of(r: Reader, m: Bookmark) -> (u64, str) {
+    let page = r.page_of(m.page, m.nr)
+    if r.book is .Some(b) && page < b.pages.len() { for h in b.pages[page].heads { if !m.heading.is_empty() && h.words == m.heading { return (page, h.id.clone()) } } }
+    (page, "")
+}
+
+/// Whether what is laid out is the page that is open, and not still the one before.
+priv fn Reader.settled(r: Reader) -> bool { r.book is .Some(_) && r.goal.is_empty() && r.share is .None && r.laid_for.starts_with("${r.count} ${r.page} ") }
+
+priv fn Reader.was_read(mut r: Reader) { if r.page < r.names.len() && !r.read.contains(r.names[r.page]) { r.read.push(r.names[r.page].clone()) } }
+
+/// Called before another page or book comes: a page is read when its end was in sight.
+priv fn Reader.leave(mut r: Reader) { if r.settled() && r.scroll >= r.most() - 4.0 { r.was_read() } }
+
+/// Keeps the place when the reader came to another heading or page. A short page is not read by only being shown, but
+/// nothing comes after the last one.
+priv fn Reader.note(mut r: Reader) {
+    if !r.settled() { return }
+    if r.scroll >= r.most() - 4.0 && (r.most() > 0.0 || r.page + 1 == r.names.len()) { r.was_read() }
+    if "${r.count} ${r.page} ${r.read.len()} ${r.here()}" != r.told { r.keep() }
+}
+
+/// Keeps the exact place. Also for the end of the program: what is in `asks` then goes to `serve`, before its channel is closed.
+pub fn Reader.keep(mut r: Reader) {
+    if !r.settled() || r.page >= r.names.len() { return }
+    let .Some(b) = r.book else { return }
+    r.told = "${r.count} ${r.page} ${r.read.len()} ${r.here()}"
+    let most = r.most()
+    r.change(.At(Progress { path: b.path.clone(), book: b.title.clone(), page: r.names[r.page].clone(), nr: r.page, share: if most > 0.0 { r.scroll / most } else { 0.0 }, pages: r.names.len(), read: r.read.clone() }))
 }
 
 priv fn Reader.go(mut r: Reader, page: u64, id: str) {
@@ -142,20 +221,23 @@ priv fn Reader.go(mut r: Reader, page: u64, id: str) {
     if page >= count { return }
     r.past.push((r.page, r.scroll))
     r.large = .None
-    if page != r.page { r.page = page; r.folds = []; r.scroll = 0.0; r.goal = id.clone(); return }
+    if page != r.page { r.leave(); r.page = page; r.folds = []; r.scroll = 0.0; r.goal = id.clone(); return }
     if id.is_empty() { r.scroll = 0.0 } else { r.reach(id) }
 }
 
 /// Scrolls to a heading or a note of this page.
 priv fn Reader.reach(mut r: Reader, id: str) { for (name, y) in r.laid.places { if name == id { r.scroll = std.num.clamp(y + ABOVE - 20.0, 0.0, r.most()); return } } }
 
-pub fn Reader.close_book(mut r: Reader) { r.book = .None; r.laid = Laid {}; r.laid_for = ""; r.find = ""; r.hits = []; r.large = .None; r.past = []; r.scroll = 0.0; r.page = 0; r.count += 1 }
+pub fn Reader.close_book(mut r: Reader) { r.book = .None; r.laid = Laid {}; r.laid_for = ""; r.find = ""; r.hits = []; r.large = .None; r.past = []; r.scroll = 0.0; r.page = 0; r.count += 1; r.names = []; r.read = []; r.goal = ""; r.share = .None }
 
 pub fn Reader.heard(mut r: Reader, move a: Answer) {
     match a {
+        .Memory(m) => r.memory = m,
+        .Unkept(text) => r.trouble = text,
         .Shelf(all) => r.shelf = .Some(all),
         .Trouble { path, text } => if path == r.opening || path.is_empty() {
             r.opening = ""
+            r.then = .None
             r.trouble = text
             // Without a book the shelf is shown, and nobody looked for books when one was named at the start.
             if r.book is .None && r.shelf is .None { r.asks.push(.Shelf) }
@@ -172,7 +254,14 @@ pub fn Reader.heard(mut r: Reader, move a: Answer) {
             r.folds = []
             r.page = page
             r.scroll = scroll
+            r.names = page_names(book)
             r.book = .Some(book)
+            let last = r.memory.of(path)
+            // Pages that are not in the book any more do not count.
+            if last is .Some(p) { r.read = [x.clone() for x in p.read if r.names.contains(x)] }
+            let to = std.mem.replace(mut r.then, .None)
+            if to is .Some(m) { let (n, id) = r.place_of(m); r.page = n; r.scroll = 0.0; r.goal = id }
+            else if !same { if last is .Some(p) { r.page = r.page_of(p.page, p.nr); r.share = .Some(p.share) } }
         },
     }
 }
@@ -209,7 +298,9 @@ pub fn Reader.arrange(mut r: Reader, room: ui.Size, ruler: Ruler) -> bool {
     r.laid_for = key
     let goal = std.mem.replace(mut r.goal, "")
     if !goal.is_empty() { r.reach(goal) }
+    if std.mem.replace(mut r.share, .None) is .Some(x) { r.scroll = x * r.most() }
     r.scroll = std.num.clamp(r.scroll, 0.0, r.most())
+    r.note()
     true
 }
 
