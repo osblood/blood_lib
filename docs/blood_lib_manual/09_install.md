@@ -21,7 +21,7 @@ This gets every repo of `blood_code`, installs what is missing, and says what yo
 
 | Part | Where | On |
 |---|---|---|
-| Blood 0.0.25 | `~/.blood`, with a link in `~/.local/blood` | Linux, Mac |
+| Blood 0.0.26 | `~/.blood`, with a link in `~/.local/blood` | Linux, Mac |
 | `blood_lib` | next to your repo, by `lab repo pull` | Linux, Mac |
 | **Blood UI** | `~/.local/blood-ui`, 500 MB | Linux |
 | `blood-ui-mcp`, the tools for Claude and for tests | `~/hero/bin` | Linux, Mac |
@@ -48,7 +48,7 @@ There is no Blood UI to install: macOS has all of it. The fonts are in the progr
 
 A program with a window needs more than a server: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries, and the source of `ui`. `scripts/install_ui.sh` puts all of it in one folder, and nothing in the system.
 
-The file `VERSION` in that folder says what it is, for example `1 blood-0.0.25 Linux-x86_64`.
+The file `VERSION` in that folder says what it is, for example `1 blood-0.0.26 Linux-x86_64`.
 
 - **The right version is there:** nothing happens.
 - **Another version, or none:** it is built anew, once, in about 10 seconds on a fast line.

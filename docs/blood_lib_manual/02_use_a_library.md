@@ -21,7 +21,7 @@ For a service, the skill `blood_service` has a template that does the same.
 
    ```blood
    Workspace {
-       toolchain: "0.0.25"
+       toolchain: "0.0.26"
        members: ["server", "lib/rpcbin", "lib/command_line"]
    }
    ```

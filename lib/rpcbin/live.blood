@@ -106,7 +106,7 @@ priv fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000
 
 /// The life of `topic` that is not done; it starts when there is none.
 priv fn BusState.life_of(mut s: BusState, topic: str, now: u64) -> u64 {
-    if s.names.get_view(topic) is .Some(life) { return life.to_owned() }
+    if s.names.get_view(topic) is .Some(life) { return life }
     if s.names.len() >= MOST_TOPICS {
         let unused = [k.clone() for (k, v) in s.names.entries() if s.lives.get_view(v) is .Some(t) && t.subs.len() == 0]
         for k in unused { if s.names.remove(k) is .Some(life) { s.forget(life) } }

@@ -28,4 +28,4 @@ The generator `oschema` is not here but in `blood_oschema`: it is a program that
 
 ## State
 
-This is research; no Hero runs on it. Blood is at 0.0.25, before its first real release. The tests run on Linux; for a Mac, see *Install*.
+This is research; no Hero runs on it. Blood is at 0.0.26, before its first real release. The tests run on Linux; for a Mac, see *Install*.
