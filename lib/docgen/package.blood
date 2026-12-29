@@ -1,0 +1,21 @@
+/// `docgen`: the engine of hdocs2. A folder of Markdown in, and HTML, an ebook, EPUB, Markdown, Word and PDF out.
+Package {
+    name: "docgen"
+    deps: [
+        Dep { name: "docgen_assets", source: .Path { path: "../docgen_assets" }, allow_ffi: true },
+        Dep { name: "oschema", source: .Path { path: "../oschema" } },
+        Dep { name: "pdf_writer", source: .Path { path: "../pdf_writer" } },
+        Dep { name: "svg", source: .Blood },
+        Dep { name: "xml", source: .Blood },
+        Dep { name: "pdf", source: .Blood },
+        Dep { name: "md", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "syntax", source: .Blood },
+        Dep { name: "mermaid", source: .Blood },
+        Dep { name: "color", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "brotli", source: .Blood },
+    ]
+}

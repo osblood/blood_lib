@@ -1,0 +1,71 @@
+/// Pictures as pixels, for a window.
+namespace docbook
+
+/// `rgba` is 4 bytes for each pixel. `w` and `h` are the size at which it is meant to be seen, in points.
+pub struct Pixels { pub rgba: Vec<u8>, pub wide: u64, pub high: u64, pub w: f32, pub h: f32 }
+
+/// An SVG with its colours filled in: `var(--name)` or `var(--name, other)`.
+pub fn coloured(svg: str, colours: Vec<(str, str)>) -> str {
+    if !svg.contains("var(") { return svg.clone() }
+    let out = std.bytes.Bytes.with_capacity(svg.len())
+    let i: u64 = 0
+    while i < svg.len() {
+        let at = svg.find_from("var(", i) ?? svg.len()
+        out.push_str(svg[i..at])
+        if at == svg.len() { break }
+        let end = at + 4
+        let deep: u64 = 1
+        while end < svg.len() && deep > 0 { if svg.byte(end) == '(' { deep += 1 } else if svg.byte(end) == ')' { deep -= 1 }; end += 1 }
+        let inside = svg[at + 4..std.num.max(end, at + 5) - 1].clone()
+        let comma = inside.find(",") ?? inside.len()
+        let name = inside[0..comma].trim()
+        let value = if comma < inside.len() { inside[comma + 1..].trim().clone() } else { "currentColor" }
+        for (k, v) in colours { if k == name { value = v.clone() } }
+        out.push_str(value)
+        i = end
+    }
+    out.to_str() ?? ""
+}
+
+/// The size of a picture, without drawing it. Nothing when it cannot be read.
+pub fn Book.size_of(b: Book, n: u64) -> Option<(f32, f32)> {
+    let p = b.pictures[n]
+    if p.svg.is_empty() { return if image.probe(p.bytes, image.Caps { max_pixels: 100_000_000 }) is .Some(h) { .Some((h.w.to_f32(), h.h.to_f32())) } else { .None } }
+    size_of_svg(p.svg)
+}
+
+/// From `width` and `height`, else from the view box.
+pub fn size_of_svg(svg: str) -> Option<(f32, f32)> {
+    let at = svg.find("<svg") catch { _ => return .None }
+    let d = Doc.parse("${svg[at..(svg.find_from(">", at) ?? svg.len() - 1)]}></svg>".replace("<svg", "<g"))
+    if d.nodes.len() < 2 { return .None }
+    let box: Vec<f32> = [(std.num.parse_f64(x) ?? 0.0).to_f32() for x in std.text.split_whitespace(d.attr(1, "viewbox").replace(",", " "))]
+    let (w, h) = (length(d.attr(1, "width")), length(d.attr(1, "height")))
+    if box.len() == 4 && box[2] > 0.0 && box[3] > 0.0 {
+        if w <= 0.0 && h <= 0.0 { w = box[2]; h = box[3] } else if w <= 0.0 { w = h * box[2] / box[3] } else if h <= 0.0 { h = w * box[3] / box[2] }
+    }
+    if w <= 0.0 || h <= 0.0 { .Some((300.0, 150.0)) } else { .Some((w, h)) }
+}
+priv fn length(s: str) -> f32 {
+    let n: u64 = 0
+    while n < s.len() && (docgen.is_digit(s.byte(n)) || s.byte(n) == '.') { n += 1 }
+    if n == 0 || s.ends_with("%") { return 0.0 }
+    let x = (std.num.parse_f64(s[0..n]) ?? 0.0).to_f32()
+    match s[n..].trim() { "pt" => x * 96.0 / 72.0, "mm" => x * 96.0 / 25.4, "cm" => x * 96.0 / 2.54, "in" => x * 96.0, _ => x }
+}
+
+/// A picture for a place `room` points wide, on a screen with `scale` pixels to a point. `paper` keeps the fonts of drawings.
+pub fn Book.pixels(b: Book, n: u64, dark: bool, room: f32, scale: f32, mut paper: docgen.Paper) -> Option<Pixels> needs { assets.Inside } {
+    let p = b.pictures[n]
+    let .Some((w, h)) = b.size_of(n) else { return .None }
+    if !p.svg.is_empty() {
+        let .Some(d) = docgen.read_svg(std.bytes.of_str(coloured(p.svg, if dark { b.dark } else { b.light })), mut paper) else { return .None }
+        let .Some(m) = d.picture(paper, scale * std.num.max(room, 1.0) / std.num.max(d.w, 1.0)) else { return .None }
+        return .Some(Pixels { rgba: m.pixels.clone(), wide: m.w.to_u64(), high: m.h.to_u64(), w, h })
+    }
+    let m = image.decode(p.bytes, image.Caps { max_pixels: 100_000_000 }) catch { _ => return .None }
+    // Not more than the screen shows: a photo of a camera would take 100 MB.
+    let most = std.num.max((room * scale).to_u64(), 1)
+    if m.w.to_u64() > most { m = image.resample(m, most.to_u32(), std.num.max(m.h.to_u64() * most / m.w.to_u64(), 1).to_u32(), .Lanczos) catch { _ => return .None } }
+    .Some(Pixels { rgba: m.pixels.clone(), wide: m.w.to_u64(), high: m.h.to_u64(), w, h })
+}

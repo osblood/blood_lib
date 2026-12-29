@@ -1,0 +1,29 @@
+/// The files that a book needs and that are in the program itself: fonts, style sheets, scripts.
+namespace assets
+
+/// The C side. Only `main` or a test can provide it: `provide { assets.Inside } { ... }`.
+pub shareable extern service Inside {
+    fn size() -> u64 = "docgen_assets_size"
+    fn copy(mut out: [u8], at: u64) -> u64 = "docgen_assets_copy"
+}
+
+/// One file: `packed` bytes at `at` of the pack, `size` bytes when unpacked.
+@derive(Copy)
+pub struct Place { pub at: u64, pub packed: u64, pub size: u64 }
+pub struct File { pub path: str, pub at: u64, pub packed: u64, pub size: u64 }
+
+pub fn has(path: str) -> bool { for f in FILES { if f.path == path { return true } }; false }
+
+/// A file by its name, as in assets/files. Empty when there is none.
+pub fn bytes(path: str) -> Vec<u8> needs { Inside } {
+    for f in FILES {
+        if f.path == path {
+            let small: Vec<u8> = Vec.filled(f.packed, 0u8)
+            let _ = Inside.copy(mut small, f.at)
+            return std.compress.zstd.decompress(small, f.size) catch { _ => [] }
+        }
+    }
+    []
+}
+
+pub fn text(path: str) -> str needs { Inside } { std.text.from_utf8_lossy(bytes(path)) }

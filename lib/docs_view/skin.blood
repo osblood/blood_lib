@@ -1,0 +1,55 @@
+/// The colours of the reader. A program gives those of its own theme, or takes one of the two here.
+namespace docs_view
+
+pub struct Skin {
+    pub dark: bool
+    /// Behind the page, and behind the two lists beside it.
+    pub paper: ui.Color
+    pub side: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub link: ui.Color
+    /// A soft ground: code, the head of a table, what the mouse is on.
+    pub soft: ui.Color
+    pub line: ui.Color
+}
+
+pub fn Skin.light() -> Skin {
+    Skin { dark: false, paper: rgb(0xffffff), side: rgb(0xf6f7f9), text: rgb(0x1c2128), muted: rgb(0x656d76), accent: rgb(0x0b57d0), on_accent: rgb(0xffffff), link: rgb(0x0b57d0), soft: rgb(0xeef0f3), line: rgb(0xd8dce2) }
+}
+pub fn Skin.dark() -> Skin {
+    Skin { dark: true, paper: rgb(0x14171c), side: rgb(0x1b1f25), text: rgb(0xe6e9ee), muted: rgb(0x9aa4b0), accent: rgb(0x7aa7ff), on_accent: rgb(0x10141a), link: rgb(0x8ab4ff), soft: rgb(0x252a32), line: rgb(0x343b45) }
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// What a mark is painted with. Which colour that is, is known when it is drawn: another theme needs no new layout.
+@derive(Copy)
+pub enum Ink { Text, Muted, Accent, Link, Soft, Line, Tone(syntax.Tone), Kind(docbook.Kind), Tint(docbook.Kind) }
+
+priv fn kind_colour(k: docbook.Kind, dark: bool) -> u32 {
+    match k {
+        .Note => if dark { 0x6ea8fe } else { 0x0969da },
+        .Tip => if dark { 0x56d364 } else { 0x1a7f37 },
+        .Important => if dark { 0xbc8cff } else { 0x8250df },
+        .Warning => if dark { 0xe3b341 } else { 0x9a6700 },
+        .Caution => if dark { 0xff7b72 } else { 0xcf222e },
+    }
+}
+
+pub fn Skin.ink(k: Skin, i: Ink) -> ui.Color {
+    match i {
+        .Text => k.text, .Muted => k.muted, .Accent => k.accent, .Link => k.link, .Soft => k.soft, .Line => k.line,
+        .Tone(t) => if t is .Plain || t is .Space { k.text } else { hex(docgen.tone_colour(t, k.dark)) },
+        .Kind(c) => rgb(kind_colour(c, k.dark)),
+        .Tint(c) => ui.Color.from_rgb(kind_colour(c, k.dark), if k.dark { 0.14 } else { 0.08 }),
+    }
+}
+
+priv fn hex(s: str) -> ui.Color {
+    let n: u32 = 0
+    for i in 1..s.len() { n = n * 16 + (std.enc.hex_nibble(s.byte(i)) ?? 0).to_u32() }
+    rgb(n)
+}

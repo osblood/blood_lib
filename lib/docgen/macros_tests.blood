@@ -1,0 +1,95 @@
+namespace docgen
+
+test "pages of another book come in, with their pictures and other names" {
+    provide { std.sys.MemFs, Elsewhere.Nobody } {
+        std.sys.Fs.make_dir_all("/code/r/docs/one/images")?
+        std.sys.Fs.make_dir_all("/code/r/docs/two")?
+        std.sys.write_text("/code/r/docs/.collection_docs", "shelf")?
+        std.sys.write_text("/code/r/docs/one/01_install.md", "# Install Old\n\nOld [x](Old.md) ![p](images/a.png)\n")?
+        std.sys.write_text("/code/r/docs/one/images/a.png", "x")?
+        let around = Around { code: "/code", home: "/home" }
+        let made = expand_macros("!!include page:shelf.one.install rename:'Old=New'\n", "/code/r/docs/two/02_x.md", mut around)?
+        assert made.absorbed && made.pages.len() == 1
+        assert made.pages[0].content.contains("# Install New\n\nNew [x](Old.md) ![p](/code/r/docs/one/images/a.png)")
+        assert made.pages[0].path == "/code/r/docs/two/02_x__one__01_install.md"
+        let wrong: Option<Expanded> = try expand_macros("!!include page:one.nothing\n", "/code/r/docs/two/02_x.md", mut around)
+        assert wrong is .None
+        assert expand_macros("```\n!!include page:one.nothing\n```\n", "/a/b.md", mut around)?.pages.len() == 0
+        assert expand_macros("!!unheard_of x:1\n", "/a/b.md", mut around)?.warnings.len() == 1
+    }
+}
+
+test "a contract as drawings, as text and as tables" {
+    provide { std.sys.MemFs, Elsewhere.Nobody } {
+        std.sys.Fs.make_dir_all("/b/s/notes")?
+        std.sys.write_text("/b/s/notes/a.oschema", "# Note [rootobject]\nNote = {\n  text: str @index # what it says\n}\nservice Notes {\n  version: \"1\"\n  # ─── more ───\n  note_count(word?: str) -> u64 # how many [read]\n}\n")?
+        let around = Around {}
+        let drawn = expand_macros("!!oschemas path:s\n", "/b/x.md", mut around)?
+        assert drawn.pages.len() == 2 && drawn.pages[1].content.contains("```oschema_diagram") && !drawn.pages[1].content.contains("```oschema\n")
+        let code = expand_macros("!!oschemas path:s show:code\n", "/b/x.md", mut around)?
+        assert code.pages[1].content.contains("```oschema\n# Note") && code.pages[1].content.contains("File: `s/notes/a.oschema`")
+        let api = expand_macros("!!oschema_api path:s\n", "/b/x.md", mut around)?.pages[1].content.clone()
+        assert api.contains("| `note_count` | `word?: str` | `u64` | `read` | how many |")
+        assert api.contains("Rootobject: stored") && !api.contains("more")
+        assert draw_schema("root = \"/b/s\"\ndomain = \"notes\"").len() == 2
+    }
+}
+
+test "what follows a macro, and a url" {
+    let a = macro_args("path:../x name:'two words'")?
+    assert a[0].1 == "../x" && a[1].1 == "two words"
+    let twice: Option<Vec<(str, str)>> = try macro_args("a:1 a:2")
+    assert twice is .None
+    let (repo, inside) = repo_in_url("https://forge.x/org/repo/src/branch/main/docs/a")
+    assert repo == "repo" && inside == "docs/a"
+}
+
+test "names that are nearly right are found" {
+    assert match_score("hero_proc_manual", "proc", false) is .Some(0)
+    assert match_score("hero_proc_manual", "porc", false) is .None
+    assert match_score("hero_proc_manual", "porc", true) is .None
+    assert match_score("hero_proc_manual", "manuel", true) is .Some(_)
+}
+
+/// A report of two people, in the form of hero_forge_api.
+priv layer Elsewhere.Team: Elsewhere {
+    fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { fail Trouble { text: "not here" } }
+    fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } {
+        if ask.scope == "group" { fail Trouble { text: "no group ${ask.name}" } }
+        [("00_overview.md", "# Team\n\n2026-01-01 to 2026-01-14, ${ask.days ?? 14} days [A](20_people/01_a-b.md) [web](https://x.y/z.md)\n"), ("05_repositories.md", "# Repositories\n"),
+            ("20_people/01_a-b.md", "# A\n\n![c](01_a-b__c.svg)\n[team](../00_overview.md) [g](../10_groups/01_x.md)\n"), ("20_people/01_a-b__c.svg", "<svg/>"), ("20_people/02_c.md", "# C\n")]
+    }
+}
+
+test "a report on the forge: the pages a macro asks for, with charts and links that work in the book" {
+    provide { std.sys.MemFs, Elsewhere.Team } {
+        let around = Around {}
+        let team = expand_macros("!!forge_team days:7\n", "/b/x.md", mut around)?
+        assert team.absorbed && team.pages.len() == 1 && team.pages[0].path == "/b/x__00_forge_activity_overview.md"
+        assert team.pages[0].content.contains("7 days A [web](https://x.y/z.md)")
+        let people = expand_macros("!!forge_users name:Staff\n", "/b/x.md", mut around)?
+        assert people.pages.len() == 3 && people.pages[0].content.contains("2026-01-01 to 2026-01-14")
+        assert people.pages[1].path == "/b/staff/20_people/01_staff_a_b.md"
+        assert people.pages[1].content.contains("](data:image/svg+xml;base64,PHN2Zy8+)") && people.pages[1].content.contains("\nteam g\n")
+        let all = expand_macros("!!forge_report\n", "/b/x.md", mut around)?
+        assert all.pages.len() == 5 && all.pages[1].content.contains("[A](01_forge_activity_a_b.md)")
+        for wrong in ["!!forge_group", "!!forge_user", "!!forge_team user:a", "!!forge_users days:x", "!!forge_groups", "!!forge_group group:y"] { assert (try expand_macros("$wrong\n", "/b/x.md", mut around)) is .Err(_) }
+    }
+}
+
+test "the apps of the Navigator as pages" {
+    provide { std.sys.MemFs, Elsewhere.Nobody } {
+        std.sys.Fs.make_dir_all("/b/apps/notes/views")?
+        std.sys.Fs.make_dir_all("/b/apps/notes/contracts")?
+        std.sys.Fs.make_dir_all("/b/apps/tasks")?
+        std.sys.write_text("/b/apps/notes/app.toml", "id = \"n\"\nname = \"Notes\"\ndescription = \"To | write\"\nversion = 3\n[needs]\nservices = [\"hero_db\"]\n")?
+        std.sys.write_text("/b/apps/notes/views/main.hview", "view main\n")?
+        std.sys.write_text("/b/apps/notes/contracts/a.json", "{\"methods\": [{}, {}]}")?
+        std.sys.write_text("/b/apps/tasks/app.toml", "name = \"Tasks\"\n")?
+        let around = Around {}
+        let one = expand_macros("!!happ path:apps/notes show:all\n", "/b/x.md", mut around)?.pages[0].content.clone()
+        assert one.starts_with("# Notes\n\nTo | write\n") && one.contains("| Version | `3` |") && one.contains("| Services | `hero_db` |") && one.contains("```hview\nview main\n```") && one.contains("| `a.json` | 2 |")
+        let all = expand_macros("!!happs path:apps name:Tools order:tasks show:summary\n", "/b/x.md", mut around)?
+        assert all.pages.len() == 3 && all.pages[1].path == "/b/tools/01_tasks.md" && all.pages[0].content.contains("| Notes | `n` | — | 1 | To \\| write |")
+    }
+}

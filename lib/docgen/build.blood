@@ -1,0 +1,52 @@
+/// Makes the files of a book.
+namespace docgen
+
+pub struct Output { pub format: Format, pub path: str, pub bytes: u64 }
+
+pub struct Report { pub title: str, pub pages: u64, pub outputs: Vec<Output> = [], pub warnings: Vec<str> = [] }
+
+/// Writes the formats of a book in `to`. With `strict` a link that leads nowhere is an error, and nothing is written for it.
+pub fn build(book: Book, formats: Vec<Format>, to: str, strict: bool) -> Report needs { std.sys.Fs, assets.Inside } fails { Trouble } {
+    std.sys.Fs.make_dir_all(to) catch { e => fail trouble_io(to, e) }
+    let r = Report { title: book.settings.title.clone(), pages: book.parts.len(), warnings: book.warnings.clone() }
+    for f in formats {
+        let made = match f {
+            .Html => files_of(page_html(book), "${book.stem}.html"),
+            .Ebook => files_of(ebook(book), "${book.stem}-ebook.html"),
+            .Markdown => markdown_files(book)?,
+            .Epub => epub(book)?,
+            .Pdf => pdf_book(book),
+            .Docx => docx_book(book)?,
+        }
+        for l in made.lost { if !r.warnings.contains(l) { r.warnings.push(l.clone()) } }
+        if strict && made.lost.len() > 0 { fail Trouble { text: std.text.join(made.lost, "\n") } }
+        for (name, bytes) in made.all {
+            let path = "$to/$name"
+            if name.contains("/") { let dir = folder_of(path); std.sys.Fs.make_dir_all(dir) catch { e => fail trouble_io(dir, e) } }
+            save(path, bytes)?
+        }
+        r.outputs.push(Output { format: f, path: "$to/${made.all[0].0}", bytes: made.all[0].1.len() })
+    }
+    r
+}
+
+priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Trouble } {
+    // Written beside it and then renamed: nobody sees half a file. `Fs.write` also waits for the disk, for each
+    // picture again, and what is made here can be made again.
+    try {
+        let fd = std.sys.Fs.open("$path.new", .Truncate)?
+        let all: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, bytes)
+        std.sys.Fs.close(fd)?
+        all?
+        std.sys.Fs.rename("$path.new", path)?
+    } catch { e => fail trouble_io(path, e) }
+}
+
+/// One page, with the pictures that go beside it.
+priv fn files_of(move m: Made, name: str) -> Files {
+    let out = Files { lost: m.lost.clone() }
+    out.all.push((name.clone(), std.bytes.of_str(m.text)))
+    let folder = if name.ends_with("-ebook.html") { "${name[0..name.len() - 5]}_files" } else { "${name}_files" }
+    for (n, bytes) in m.files { out.all.push(("$folder/$n", bytes.clone())) }
+    out
+}

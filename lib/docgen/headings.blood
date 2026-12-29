@@ -1,0 +1,246 @@
+/// The headings of a book: levels, numbers, anchors, and how pages in folders become chapters.
+namespace docgen
+
+/// `## Title`: how many `#`, and what follows.
+priv fn heading_of(line: str) -> Option<(u64, view str)> from { line } {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == '#' { n += 1 }
+    if n == 0 || n > 6 || n >= line.len() || !std.text.is_ascii_space(line.byte(n)) { return .None }
+    let at = n
+    while at < line.len() && std.text.is_ascii_space(line.byte(at)) { at += 1 }
+    .Some((n, line[at..]))
+}
+
+/// Follows a text line by line, and knows what is code between fences. A fence ends at one that is as long.
+@derive(Copy)
+pub struct Fences { mark: u8 = 0, long: u64 = 0 }
+
+/// Whether this line is code, or a fence itself.
+pub fn Fences.hides(mut f: Fences, line: str) -> bool {
+    let t = std.text.trim_view(line)
+    let c = if t.is_empty() { 0u8 } else { t.byte(0) }
+    let n: u64 = 0
+    if c == '`' || c == '~' { while n < t.len() && t.byte(n) == c { n += 1 } }
+    if f.mark != 0 {
+        if c == f.mark && n >= f.long && n == t.len() { f.mark = 0 }
+        return true
+    }
+    // ```a``` in one line is code in a sentence.
+    if n >= 3 && !(c == '`' && t[n..].contains("`")) { f.mark = c; f.long = n; return true }
+    false
+}
+
+pub fn count_headings(content: str) -> u64 {
+    let f = Fences {}
+    let n: u64 = 0
+    for line in lines_of(content) { if !f.hides(line) && heading_of(line) is .Some(_) { n += 1 } }
+    n
+}
+
+/// One page as a part of the book.
+pub struct Part {
+    pub path: str
+    /// The folders it lies in, from the top of the book.
+    pub folders: Vec<str>
+    pub content: str
+    /// False when its title was made from the name of its file or folder.
+    pub had_heading: bool = true
+}
+
+pub struct Heading {
+    pub level: u64
+    /// Its place in the numbering: folders count as levels.
+    pub depth: u64
+    pub title: str
+    pub anchor: str
+    /// `2.1.`, or empty.
+    pub number: str = ""
+    pub in_toc: bool = false
+}
+
+pub fn Heading.shown(h: Heading) -> str { if h.number.is_empty() { plain_title(h.title) } else { "${h.number} ${plain_title(h.title)}" } }
+
+/// The whole book as one text, with its headings.
+pub struct Whole {
+    pub content: str
+    pub headings: Vec<Heading>
+}
+
+/// The level of the shallowest heading becomes 1, and a page without one gets a title.
+pub fn level_one(content: str, title: str) -> str {
+    let least: u64 = 7
+    let f = Fences {}
+    for line in lines_of(content) {
+        if !f.hides(line) && heading_of(line) is .Some(h) && h.0 < least { least = h.0 }
+    }
+    if least == 7 {
+        if title.trim().is_empty() { return content.clone() }
+        return "# ${title.trim()}\n\n${after_line_feeds(content)}"
+    }
+    if least == 1 { return content.clone() }
+    let out: Vec<str> = []
+    let g = Fences {}
+    for line in lines_of(content) {
+        if !g.hides(line) && heading_of(line) is .Some(h) { out.push("${std.text.repeat("#", h.0 + 1 - least)} ${h.1}") } else { out.push(line.to_owned()) }
+    }
+    let all = std.text.join(out, "\n")
+    if content.ends_with("\n") { all.push("\n") }
+    all
+}
+
+priv fn after_line_feeds(s: str) -> str {
+    let n: u64 = 0
+    while n < s.len() && s.byte(n) == '\n' { n += 1 }
+    s[n..].clone()
+}
+
+priv fn dotted(counters: [u64; 6], last: u64) -> str {
+    let out = ""
+    for i in 0..last + 1 { if i > 0 { out.push(".") }; std.text.push_u64(mut out, counters[i]) }
+    out
+}
+
+/// Puts the pages behind each other. With `numbered` each heading gets its number, and a folder that has no
+/// page of its own a heading.
+pub fn whole_book(parts: Vec<Part>, numbered: bool, number_depth: u64, toc_depth: u64) -> Whole {
+    let out = std.bytes.Bytes.new()
+    let headings: Vec<Heading> = []
+    let counters: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    let made_index: u64 = 0
+    let before: Vec<str> = []
+    let deepest = if toc_depth > 1 { toc_depth } else { 1 }
+    for p in 0..parts.len() {
+        let part = parts[p]
+        // Says where a page begins. No output shows it.
+        out.push_str("<!-- mdbooklet:file $p -->\n\n")
+        let folders = part.folders.clone()
+        let n = folders.len()
+        let first = true
+        let f = Fences {}
+        for line in lines_of(part.content) {
+            let h = heading_of(line)
+            let is_heading = !f.hides(line) && h.is_some()
+            if !is_heading { out.push_str(line); out.push_byte('\n'); continue }
+            let (level, text) = h ?? (1, "")
+            let title = if numbered { without_number(text.trim()) } else { text.trim() }
+            let depth = std.num.min(n + level, 6)
+            let number = ""
+            if numbered && depth <= std.num.max(number_depth, 1) {
+                let index = depth - 1
+                if first {
+                    let same: u64 = 0
+                    while same < n && same < before.len() && before[same] == folders[same] { same += 1 }
+                    let collapse = !part.had_heading && n > 0 && same < n
+                    let real = if collapse && index > 0 { index - 1 } else { index }
+                    let common = std.num.min(same, real)
+                    counters[common] += 1
+                    for i in common + 1..real + 1 { counters[i] = 1 }
+                    for i in real + 1..6 { counters[i] = 0 }
+                    for j in common..std.num.min(real, n) {
+                        let label = clean_label(folders[j])
+                        let count = dotted(counters, j)
+                        out.push_str("# $count. $label\n\n")
+                        made_index += 1
+                        headings.push(Heading { level: 1, depth: j + 1, title: label.clone(), anchor: anchor_of(made_index, label), number: "$count.", in_toc: j + 1 <= deepest })
+                    }
+                    number = "${dotted(counters, real)}."
+                } else {
+                    counters[index] += 1
+                    for i in index + 1..6 { counters[i] = 0 }
+                    number = "${dotted(counters, index)}."
+                }
+            }
+            for _ in 0..level { out.push_byte('#') }
+            out.push_byte(' ')
+            if !number.is_empty() { out.push_str(number); out.push_byte(' ') }
+            out.push_str(title)
+            out.push_byte('\n')
+            made_index += 1
+            headings.push(Heading { level, depth, title: title.clone(), anchor: anchor_of(made_index, title), number, in_toc: depth <= deepest })
+            first = false
+        }
+        if !first { before = folders }
+        out.push_byte('\n')
+        if !part.content.ends_with("\n") { out.push_byte('\n') }
+    }
+    Whole { content: out.to_str() ?? "", headings }
+}
+
+/// `h12-the-title`: at most six words.
+pub fn anchor_of(index: u64, title: str) -> str {
+    let out = "h$index"
+    let words: u64 = 0
+    let open = false
+    for c in std.text.lower(title).chars() {
+        if std.text.is_alphanumeric(c) {
+            if !open {
+                if words == 6 { break }
+                out.push("-")
+                words += 1
+                open = true
+            }
+            std.text.push_char(mut out, c)
+        } else { open = false }
+    }
+    out
+}
+
+/// A title without the marks of Markdown.
+pub fn plain_title(raw: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == '[' {
+            let close = raw.find_from("](", i) ?? 0
+            let end = if close > i { raw.find_from(")", close) ?? 0 } else { 0 }
+            if close > i + 1 && end > close + 2 && !raw[i + 1..close].contains("]") { out.push(raw[i + 1..close]); i = end + 1; continue }
+        }
+        let next = i + std.text.scalar_len(raw.byte(i))
+        out.push(raw[i..next])
+        i = next
+    }
+    out.replace("`", "").replace("*", "").replace("_", "").trim()
+}
+
+priv fn forge_slug(title: str) -> str {
+    let out = ""
+    for c in title.trim().chars() {
+        if std.text.is_whitespace(c) { out.push("-") } else if std.text.is_alphanumeric(c) || c == '-' || c == '_' { std.text.push_char(mut out, c) }
+    }
+    std.text.lower(out)
+}
+
+/// Whether `#fragment` means a heading with this title, as the Forge makes its anchors.
+pub fn names_heading(fragment: str, title: str) -> bool {
+    let wanted = std.text.lower(fragment.trim())
+    if wanted.is_empty() { return false }
+    let plain = without_tags(title).replace("*", "").replace("`", "")
+    wanted == forge_slug(plain) || wanted == forge_slug(without_number(plain.trim()))
+}
+
+pub fn without_tags(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let open = s.find_from("<", i) ?? s.len()
+        out.push(s[i..open])
+        if open == s.len() { break }
+        let close = s.find_from(">", open) ?? s.len()
+        if close == s.len() { out.push(s[open..]); break }
+        i = close + 1
+    }
+    out
+}
+
+/// A link that leaves the book: `mailto:`, `https:`, `//host`.
+pub fn is_external(href: str) -> bool {
+    if href.starts_with("//") { return true }
+    let i: u64 = 0
+    while i < href.len() {
+        let c = href.byte(i)
+        if c == ':' { return i > 0 && !is_digit(href.byte(0)) }
+        if !(is_alnum(c) || c == '+' || c == '.' || c == '-') { return false }
+        i += 1
+    }
+    false
+}

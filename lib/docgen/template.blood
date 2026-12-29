@@ -1,0 +1,161 @@
+/// How a book looks: page, fonts, colours, sizes.
+namespace docgen
+
+pub struct Look { pub size: f32 = 0.0, pub color: str = "", pub before: str = "", pub after: str = "", pub line: f32 = 0.0, pub new_page: bool = false }
+pub struct Edge { pub shown: bool = false, pub left: str = "", pub center: str = "", pub right: str = "" }
+
+pub struct Template {
+    pub name: str
+    pub about: str = ""
+    pub dark: bool = false
+    pub page: str = "A4"
+    pub top: str = ""
+    pub bottom: str = ""
+    pub left: str = ""
+    pub right: str = ""
+    pub body_font: str = ""
+    pub heading_font: str = ""
+    pub mono_font: str = ""
+    pub background: str = ""
+    pub text: str = ""
+    pub muted: str = ""
+    pub primary: str = ""
+    pub secondary: str = ""
+    pub accent: str = ""
+    pub border: str = ""
+    /// `body`, `h1` to `h6`.
+    pub looks: Map<str, Look> = Map.new()
+    pub header: Edge = Edge {}
+    pub footer: Edge = Edge {}
+    pub head_background: str = ""
+    pub head_text: str = ""
+    pub table_border: str = ""
+    pub cell_padding: str = ""
+    pub legal: bool = false
+}
+
+pub fn Template.parse(source: str) -> Template fails { Trouble } {
+    let v = toml.parse(source) catch { e => fail Trouble { text: "template: ${toml_error(e)}" } }
+    let page = in_table(v, "page")
+    let fonts = in_table(v, "fonts")
+    let colors = in_table(v, "colors")
+    let table = in_table(v, "table")
+    let t = Template { name: v.get_str("name") ?? "" }
+    t.about = v.get_str("description") ?? ""
+    t.dark = std.text.lower(v.get_str("mode") ?? "") == "dark"
+    t.page = page.get_str("size") ?? "A4"
+    t.top = page.get_str("margin_top") ?? ""
+    t.bottom = page.get_str("margin_bottom") ?? ""
+    t.left = page.get_str("margin_left") ?? ""
+    t.right = page.get_str("margin_right") ?? ""
+    t.body_font = fonts.get_str("body") ?? ""
+    t.heading_font = fonts.get_str("heading") ?? ""
+    t.mono_font = fonts.get_str("mono") ?? ""
+    t.background = colors.get_str("background") ?? ""
+    t.text = colors.get_str("text") ?? ""
+    t.muted = colors.get_str("muted") ?? ""
+    t.primary = colors.get_str("primary") ?? ""
+    t.secondary = colors.get_str("secondary") ?? ""
+    t.accent = colors.get_str("accent") ?? ""
+    t.border = colors.get_str("border") ?? ""
+    let sizes = in_table(v, "typography")
+    for name in ["body", "h1", "h2", "h3", "h4", "h5", "h6", "code"] {
+        if sizes.get_table(name) is .Some(l) {
+            t.looks.insert(name.clone(), Look { size: decimal(l, "size"), color: l.get_str("color") ?? "", before: l.get_str("space_before") ?? "", after: l.get_str("space_after") ?? "", line: decimal(l, "line_height"), new_page: l.get_bool("page_break_before") ?? false })
+        }
+    }
+    t.header = edge(in_table(v, "header"))
+    t.footer = edge(in_table(v, "footer"))
+    t.head_background = table.get_str("header_background") ?? ""
+    t.head_text = table.get_str("header_text") ?? ""
+    t.table_border = table.get_str("border") ?? ""
+    t.cell_padding = table.get_str("cell_padding") ?? ""
+    t.legal = in_table(v, "legal").get_bool("enabled") ?? false
+    t
+}
+
+priv fn decimal(v: toml.Value, name: str) -> f32 {
+    if v.get_float(name) is .Some(x) { return x.to_f32() }
+    if v.get_int(name) is .Some(n) { return n.to_f32() }
+    0.0
+}
+
+priv fn edge(v: toml.Value) -> Edge {
+    Edge { shown: v.get_bool("enabled") ?? false, left: v.get_str("left") ?? "", center: v.get_str("center") ?? "", right: v.get_str("right") ?? "" }
+}
+
+/// The templates that are in the program.
+pub fn templates() -> Vec<Template> {
+    let out: Vec<Template> = []
+    for source in BUILT_IN { if (try Template.parse(source)) is .Ok(t) { out.push(t.clone()) } }
+    out
+}
+
+/// `templates/<name>.toml` of the book, or one that is in the program.
+pub fn template_named(name: str, folder: str) -> Template needs { std.sys.Fs } fails { Trouble } {
+    if !name.contains("/") {
+        let own = "$folder/templates/$name.toml"
+        let mine: Option<str> = try std.sys.Fs.read_text(own)
+        if mine is .Some(source) { return Template.parse(source)? }
+    }
+    for t in templates() { if t.name == name { return t.clone() } }
+    fail Trouble { text: "Unknown template: $name" }
+}
+
+/// `x`, or `otherwise` when the template does not say it.
+pub fn or(x: str, otherwise: str) -> str { if x.is_empty() { otherwise.clone() } else { x.clone() } }
+
+/// The same template for a dark screen.
+pub fn Template.in_dark(t: Template) -> Template {
+    if t.dark { return t.clone() }
+    let d = t.clone()
+    d.dark = true
+    d.background = "#0e1116"
+    d.text = "#e6edf3"
+    d.muted = "#8b949e"
+    d.accent = "#161b22"
+    d.border = "#30363d"
+    d.primary = lighter(t.primary)
+    d.secondary = lighter(t.secondary)
+    d.head_background = "#161b22"
+    d.head_text = "#e6edf3"
+    d.table_border = "#30363d"
+    d
+}
+
+/// Red, green and blue of `#rrggbb`.
+pub fn rgb_of(hex: str) -> Option<(u8, u8, u8)> {
+    let h = hex.trim()
+    if h.len() != 7 || h.byte(0) != '#' { return .None }
+    let out: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let a = std.enc.hex_nibble(h.byte(1 + i * 2)) ?? 99
+        let b = std.enc.hex_nibble(h.byte(2 + i * 2)) ?? 99
+        if a == 99 || b == 99 { return .None }
+        out[i] = a.to_u64() * 16 + b.to_u64()
+    }
+    .Some((out[0].to_u8(), out[1].to_u8(), out[2].to_u8()))
+}
+
+pub fn hex_of(r: u8, g: u8, b: u8) -> str {
+    let out = "#"
+    for x in [r, g, b] { std.text.push_hex_u64(mut out, x.to_u64(), 2) }
+    out
+}
+
+priv fn lighter(hex: str) -> str {
+    let .Some(c) = rgb_of(hex) else { return hex.clone() }
+    hex_of(towards_white(c.0), towards_white(c.1), towards_white(c.2))
+}
+priv fn towards_white(x: u8) -> u8 { std.f64.round(x.to_f64() * 0.46 + 255.0 * 0.54).to_u8() }
+
+/// A length of a template or directive in millimetres. A number alone is millimetres.
+pub fn millimetres(value: str, otherwise: f32) -> f32 {
+    let v = value.trim()
+    let n: u64 = 0
+    while n < v.len() && (is_digit(v.byte(n)) || v.byte(n) == '.' || v.byte(n) == '-' || v.byte(n) == ' ') { n += 1 }
+    let x = std.num.parse_f64(v[0..n].trim()) catch { _ => return otherwise }
+    let unit = std.text.lower(v[n..].trim())
+    let times: f64 = match unit { "" | "mm" => 1.0, "cm" => 10.0, "in" => 25.4, "pt" => 25.4 / 72.0, "px" => 25.4 / 96.0, _ => return otherwise }
+    (x * times).to_f32()
+}

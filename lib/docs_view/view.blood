@@ -1,0 +1,239 @@
+/// How the reader looks.
+namespace docs_view
+
+priv fn text_style<M>(mut v: ui.View<M>, size: f32, face: u8, color: ui.Color) -> ui.StyleId { v.style(ui.Style { color: .Some(color), font: ui.Font { size_pt: size, face, explicit_face: true } }) }
+
+/// The text, cut with dots when it is wider than the room.
+priv fn fitted<M>(mut v: ui.View<M>, text: str, font: ui.Font, w: f32) -> str {
+    if v.measure_text(text, font) <= w { return text.clone() }
+    let (low, high): (u64, u64) = (0, text.len())
+    while high - low > 1 {
+        let half = (low + high) / 2
+        if v.measure_text("${text[0..text.floor_char_boundary(half)]}…", font) <= w { low = half } else { high = half }
+    }
+    "${text[0..text.floor_char_boundary(low)]}…"
+}
+
+/// A button with words. `on` is one that is chosen.
+priv fn press<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, word: str, label: str, k: Skin, on: bool, w: ui.Sizing, move msg: M) {
+    let style = v.style(ui.Style { bg: .Some(if on { k.accent } else { k.soft }), hover_bg: .Some(if on { k.accent } else { k.line }), color: .Some(if on { k.on_accent } else { k.text }), radius: 7.0, font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Center }, pad: ui.Insets.xy(11.0, 0.0) })
+    v.button_box(key, word, w, .Fixed(28.0), style, move msg)
+    v.describe_label(label)
+}
+
+/// A line of a list that can be pressed.
+priv fn line<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, word: str, k: Skin, on: bool, deep: f32, w: f32, size: f32, soft: bool, move msg: M) {
+    let font = ui.Font { size_pt: size, face: if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, explicit_face: true, align: .Left }
+    let style = v.style(ui.Style { bg: .Some(if on { k.soft } else { ui.Color.clear() }), hover_bg: .Some(k.soft), color: .Some(if on { k.link } else if soft { k.muted } else { k.text }), radius: 6.0, font, pad: ui.Insets { left: 10.0 + deep, right: 8.0, top: 0.0, bottom: 0.0 } })
+    let shown = fitted(mut v, word, font, w - 20.0 - deep)
+    v.button_box(key, shown, .Fixed(w), .Fixed(size * 2.1), style, move msg)
+    v.describe_label(word)
+}
+
+/// Draws the reader in the room that `turn` was told. `send` makes a message of the program of each event.
+pub fn draw<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (move Event) -> M) {
+    let k = r.skin
+    v.key(.Escape, ui.Mods {}, send(.Close))
+    if r.book is .Some(_) {
+        for (key, e) in [(ui.KeyIn.Down, Event.Scroll(60.0)), (.Up, .Scroll(-60.0)), (.PageDown, .Leap(0.9)), (.Space, .Leap(0.9)), (.PageUp, .Leap(-0.9)), (.Home, .Ends { last: false }), (.End, .Ends { last: true }), (.Right, .Step { ahead: true }), (.Left, .Step { ahead: false })] { v.key(key, ui.Mods {}, send(e.clone())) }
+        for (c, e) in [(61u32, Event.Zoom(1)), (43, .Zoom(1)), (45, .Zoom(-1)), (48, .Zoom(0)), (91, .Back), (114, .Reload)] { v.key(.Char(c), ui.Mods { cmd: true }, send(e.clone())); v.key(.Char(c), ui.Mods { ctrl: true }, send(e.clone())) }
+    }
+    let ground = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
+    v.stack("reader", ui.Box { w: .Fixed(r.room.w), h: .Fixed(r.room.h), style: ground }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            bar(r, mut v, send)
+            if r.book is .Some(b) {
+                v.row("body", ui.Box { w: .Fill, h: .Fixed(r.sheet().h) }) { mut v =>
+                    if r.left() > 0.0 { beside(r, b, mut v, send) }
+                    sheet(r, b, mut v, send)
+                    if r.right() > 0.0 { on_page(r, b, mut v, send) }
+                }
+            } else { shelf(r, mut v, send) }
+        }
+        if r.large is .Some(n) { large(r, n, mut v, send) }
+    }
+}
+
+priv fn bar<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (move Event) -> M) {
+    let k = r.skin
+    let ground = v.style(ui.Style { bg: .Some(k.side) })
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed(BAR - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: ground }) { mut v =>
+        let title = "Books"
+        if r.book is .Some(b) {
+            if r.shelves { press(mut v, "shelf", "Books", "All books", k, false, .Hug, send(.Shelf)) }
+            press(mut v, "side", "☰", "Show or hide the contents", k, false, .Fixed(36.0), send(.Side))
+            if r.can_go_back() { press(mut v, "back", "←", "Back", k, false, .Fixed(36.0), send(.Back)) }
+            title = if b.subtitle.is_empty() { b.title.clone() } else { "${b.title}  ·  ${b.subtitle}" }
+        }
+        let font = ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
+        let shown = fitted(mut v, title, font, std.num.max(r.room.w - 430.0, 60.0))
+        v.text("title", shown, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, k.text))
+        v.spacer("room", .Fill, .Hug)
+        if !r.opening.is_empty() { v.text("opening", "Opening…", text_style(mut v, 13.0, ui.FACE_REGULAR, k.muted)) }
+        if r.book is .Some(_) {
+            press(mut v, "smaller", "−", "Smaller text", k, false, .Fixed(32.0), send(.Zoom(-1)))
+            press(mut v, "normal", "${(r.zoomed() * 100.0 + 0.5).to_u64()}%", "Normal text size", k, false, .Fixed(58.0), send(.Zoom(0)))
+            press(mut v, "larger", "+", "Larger text", k, false, .Fixed(32.0), send(.Zoom(1)))
+        }
+        press(mut v, "reload", "Reload", "Read it again from the disk", k, false, .Hug, send(.Reload))
+        if r.themes { press(mut v, "dark", if k.dark { "Light" } else { "Dark" }, if k.dark { "Light colours" } else { "Dark colours" }, k, false, .Hug, send(.Dark)) }
+    }
+    v.rect("under", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(k.line) }) })
+}
+
+priv fn input<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, hint: str, value: str, k: Skin, w: ui.Sizing, send: |move str| -> M) {
+    let style = v.style(ui.Style { bg: .Some(k.paper), border: .Some(k.line), border_w: 1.0, radius: 7.0, color: .Some(if value.is_empty() { k.muted } else { k.text }), font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR, explicit_face: true }, pad: ui.Insets.xy(10.0, 0.0) })
+    v.field(key, hint, value, ui.FieldSpec { w, h: .Fixed(30.0), style }, send)
+}
+
+/// The sidebar: a field to search in, and the pages, or what was found.
+priv fn beside<M: std.Clone + std.Storable>(r: Reader, b: docbook.Book, mut v: ui.View<M>, send: (move Event) -> M) {
+    let k = r.skin
+    let w = r.left()
+    let ground = v.style(ui.Style { bg: .Some(k.side) })
+    v.col("beside", ui.Box { w: .Fixed(w), h: .Fill, style: ground }) { mut v =>
+        v.col("search", ui.Box { w: .Fill, h: .Fixed(50.0), pad: ui.Insets.xy(12.0, 10.0) }) { mut v => input(mut v, "find", "Search this book", r.find, k, .Fill) { move t => send(.Find(move t)) } }
+        v.scroll(if r.find.is_empty() { "nav" } else { "found" }, ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 20.0 } }) { mut v =>
+            if r.find.trim().len() > 1 {
+                v.text("count", if r.hits.len() == 0 { "Nothing found" } else if r.hits.len() == 1 { "1 place" } else { "${r.hits.len()} places" }, text_style(mut v, 12.0, ui.FACE_REGULAR, k.muted))
+                for i in 0..r.hits.len() {
+                    let h = r.hits[i]
+                    line(mut v, "hit $i", h.title, k, false, 0.0, w - 16.0, 13.0, false, send(.Go { page: h.page, id: h.id.clone() }))
+                    line(mut v, "hit line $i", h.line, k, false, 0.0, w - 16.0, 11.5, true, send(.Go { page: h.page, id: h.id.clone() }))
+                }
+            } else { entries(r, b.nav, "", 0, mut v, send) }
+        }
+    }
+    v.rect("beside edge", ui.Box { w: .Fixed(0.0), h: .Fill })
+}
+
+priv fn entries<M: std.Clone + std.Storable>(r: Reader, nav: Vec<docgen.Nav>, above: str, deep: u64, mut v: ui.View<M>, send: (move Event) -> M) {
+    let w = r.left() - 16.0
+    for i in 0..nav.len() {
+        let n = nav[i]
+        let key = "$above/$i"
+        let step = deep.to_f32() * 14.0
+        if n.page is .Some(p) { line(mut v, "page $key", n.label, r.skin, p == r.page, step + 12.0, w, 13.0, false, send(.Go { page: p, id: "" })) } else {
+            let shut = r.is_shut(key)
+            line(mut v, "group $key", "${if shut { "▸" } else { "▾" }} ${n.label}", r.skin, false, step - 4.0, w, 13.0, true, send(.Group(key.clone())))
+            if !shut { entries(r, n.inner, key, deep + 1, mut v, send) }
+        }
+    }
+}
+
+priv fn on_page<M: std.Clone + std.Storable>(r: Reader, b: docbook.Book, mut v: ui.View<M>, send: (move Event) -> M) {
+    let here = r.here()
+    let p = b.pages[r.page]
+    v.scroll("on page", ui.Box { w: .Fixed(r.right()), h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 12.0, top: 34.0, bottom: 20.0 } }) { mut v =>
+        v.col("on page title", ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, bottom: 6.0 } }) { mut v => v.text("words", "On this page", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, r.skin.muted)) }
+        for i in 0..p.heads.len() {
+            let h = p.heads[i]
+            if h.level > 3 || i == 0 { continue }
+            line(mut v, "head $i", h.words, r.skin, h.id == here && !h.id.is_empty(), if h.level > 2 { 12.0 } else { 0.0 }, r.right() - 20.0, 12.0, true, send(.Go { page: r.page, id: h.id.clone() }))
+        }
+    }
+}
+
+/// The page itself. Only what is in sight is painted.
+priv fn sheet<M: std.Clone + std.Storable>(r: Reader, b: docbook.Book, mut v: ui.View<M>, send: (move Event) -> M) {
+    let k = r.skin
+    let size = r.sheet()
+    let (x, _) = r.column()
+    let up = ABOVE - r.scroll
+    let cut = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
+    let seen: Vec<u64> = []
+    for i in 0..r.laid.marks.len() { let a = r.laid.marks[i].at(); if a.y + up < size.h && a.y + a.h + up > 0.0 { seen.push(i) } }
+    v.stack("sheet", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: cut }) { mut v =>
+        let all = ui.Box { w: .Fill, h: .Fill }
+        v.stack("grounds", all) { mut v =>
+            for i in seen { match r.laid.marks[i] {
+                .Ground { at, ink, radius, edge } => {
+                    let there = ui.Rect.new(x + at.x, at.y + up, at.w, at.h)
+                    let _ = v.paint_rect(if edge { ui.PaintRect { at: there, fill: k.paper, radius, border_w: 1.2, border_color: k.ink(ink) } } else { ui.PaintRect { at: there, fill: k.ink(ink), radius } })
+                },
+                .Image { at, picture } => if r.image(picture) is .None { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at.x, at.y + up, at.w, at.h), fill: k.soft, radius: 6.0 }) },
+                _ => {},
+            } }
+        }
+        for i in seen { if r.laid.marks[i] is .Image { at, picture } { if r.image(picture) is .Some(id) {
+            // It hangs from its lower edge: what is above the sheet is cut.
+            v.col("image $i", ui.Box { w: .Fill, h: .Fixed(at.y + at.h + up), justify: .End, pad: ui.Insets { left: x + at.x } }) { mut v => v.image("i", ui.Size { w: at.w, h: at.h }, id) }
+        } } }
+        v.stack("words", all) { mut v =>
+            for i in seen { if r.laid.marks[i] is .Words { at, text, size, face, ink } { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x + at.x, at.y + up, at.w, at.h), color: k.ink(ink), font: ui.Font { size_pt: size, face, explicit_face: true } }) } }
+            let most = r.most()
+            if most > 0.0 {
+                let long = std.num.max(size.h * size.h / (most + size.h), 30.0)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(size.w - 8.0, (size.h - long) * r.scroll / most, 5.0, long), fill: k.line, radius: 2.5 })
+            }
+        }
+        // For who does not see it, and for tests: what the painted words say, and what can be pressed.
+        for i in seen { match r.laid.marks[i] {
+            .Said { at, text, heading } => place(mut v, "said $i", at, x, up, size.h, text, heading, .None),
+            .Press { at, act, label } => { let m = send(.Press(act.clone())); place(mut v, "press $i", at, x, up, size.h, label, false, .Some(move m)) },
+            _ => {},
+        } }
+    }
+    wheel(mut v, send)
+    v.describe_label(b.pages[r.page].title)
+}
+
+/// The sheet scrolls by itself: `ui` does not know how high the page is.
+priv fn wheel<M: std.Clone + std.Storable>(mut v: ui.View<M>, send: (move Event) -> M) {
+    v.on_input { move e =>
+        let by: f32 = if e.kind is .Wheel { dy, .. } { dy } else { 0.0 }
+        if by == 0.0 { ui.Reply.Pass } else { let m = send(.Scroll(by)); ui.Reply.Send(m) }
+    }
+}
+
+/// An empty box at a place on the sheet, cut at its top.
+priv fn place<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, at: ui.Rect, x: f32, up: f32, most: f32, label: str, heading: bool, press: Option<M>) {
+    let top = std.num.max(at.y + up, 0.0)
+    let low = std.num.min(at.y + at.h + up, most)
+    if low - top < 1.0 { return }
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x + at.x, top } }) { mut v =>
+        v.col("it", ui.Box { w: .Fixed(std.num.max(at.w, 1.0)), h: .Fixed(low - top) }) { mut v =>
+            if press is .Some(m) { v.on_click(m.clone()) }
+            v.describe_label(label)
+            if heading { v.describe_heading() }
+        }
+    }
+}
+
+priv fn large<M: std.Clone + std.Storable>(r: Reader, n: u64, mut v: ui.View<M>, send: (move Event) -> M) {
+    let ground = v.style(ui.Style { bg: .Some(ui.Color { a: 0.97, ..r.skin.paper }) })
+    let size = r.large_size(n)
+    v.col("large", ui.Box { w: .Fixed(r.room.w), h: .Fixed(r.room.h), align: .Center, justify: .Center, style: ground }) { mut v =>
+        v.on_click(send(.Close))
+        v.describe_label("Close the picture")
+        if r.image(n) is .Some(id) { v.image("picture", size, id) }
+    }
+}
+
+/// All books, by collection.
+priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (move Event) -> M) {
+    let k = r.skin
+    let w = std.num.min(r.room.w - 48.0, 860.0)
+    let small = text_style(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+    v.scroll("shelf scroll", ui.Box { w: .Fill, h: .Fixed(r.sheet().h), pad: ui.Insets { left: std.num.max((r.room.w - w) / 2.0, 24.0), right: 24.0, top: 24.0, bottom: 24.0 } }) { mut v => v.col("shelf list", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
+        if !r.trouble.is_empty() { v.text_box("trouble", r.trouble, .Fixed(w), .Hug, text_style(mut v, 13.5, ui.FACE_REGULAR, k.ink(.Kind(.Caution)))) }
+        input(mut v, "filter", "Find a book", r.filter, k, .Fixed(w)) { move t => send(.Filter(move t)) }
+        v.spacer("gap", .Hug, .Fixed(8.0))
+        let .Some(all) = r.shelf else { v.text("looking", "Looking for books…", small); return }
+        let words = std.text.split_whitespace(std.text.lower(r.filter))
+        let (group, count) = ("", 0u64)
+        for i in 0..all.len() {
+            let s = all[i]
+            let low = std.text.lower("${s.name} ${s.group}")
+            if !(for t in words { if !low.contains(t) { break false } } else { true }) { continue }
+            if s.group != group {
+                group = s.group.clone()
+                v.spacer("above $i", .Hug, .Fixed(10.0))
+                v.text("group $i", group, text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
+            }
+            count += 1
+            line(mut v, "book $i", if s.packed { "${s.name}   ·  ebook" } else { s.name.clone() }, k, false, 0.0, w, 14.0, false, send(.Open(s.path.clone())))
+        }
+        if count == 0 { v.text("none", if all.len() == 0 { "There are no books here." } else { "No book has these words in its name." }, small) }
+    } }
+}

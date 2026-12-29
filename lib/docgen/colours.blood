@@ -1,0 +1,84 @@
+/// Colours for code. `syntax` of Blood says what each word is.
+namespace docgen
+
+@derive(Copy, Eq)
+pub enum Colours { Light, Dark, Both }
+
+/// The colour of a kind of word on white, and on a dark page: those of the themes InspiredGitHub and Ocean.
+pub fn tone_colour(tone: syntax.Tone, dark: bool) -> str {
+    let (light, night) = match tone {
+        .Keyword => ("#a71d5d", "#b48ead"),
+        .StringLit => ("#183691", "#a3be8c"),
+        .Comment => ("#969896", "#65737e"),
+        .Number | .Constant => ("#0086b3", "#d08770"),
+        .Type => ("#0086b3", "#ebcb8b"),
+        .Function => ("#795da3", "#8fa1b3"),
+        .Property => ("#63a35c", "#bf616a"),
+        .Addition => ("#55a532", "#a3be8c"),
+        .Deletion => ("#bd2c00", "#bf616a"),
+        .Info => ("#795da3", "#96b5b4"),
+        _ => ("#323232", "#c0c5ce"),
+    }
+    if dark { night } else { light }
+}
+
+/// The language of a fence that `syntax` knows, or nothing.
+pub fn code_language(info: str) -> str {
+    let words = std.text.split_whitespace(info.replace(",", " "))
+    if words.len() == 0 { return "" }
+    let name = std.text.lower(words[0])
+    let known = match name {
+        "hflow" | "hdag" | "hview" => "rust",
+        "pyflow" | "pydag" => "python",
+        "jsflow" | "jsdag" | "typescript" => "js",
+        "tomlflow" | "otoml" | "oschema" => "toml",
+        "zsh" => "sh",
+        _ => name.clone(),
+    }
+    if syntax.lang_from_name(known) is .Plain { "" } else { known }
+}
+
+/// The lines of code in pieces, each with its kind.
+pub struct Piece { pub text: str, pub tone: syntax.Tone }
+
+pub fn code_lines(code: str, language: str) -> Vec<Vec<Piece>> {
+    let out: Vec<Vec<Piece>> = []
+    let lexer = syntax.start(language)
+    let spans: Vec<syntax.Span> = []
+    for l in lines_of(code) {
+        let line = l.to_owned()
+        let pieces: Vec<Piece> = []
+        if language.is_empty() { pieces.push(Piece { text: line.replace("\t", "    "), tone: .Plain }); out.push(pieces); continue }
+        spans.clear()
+        syntax.lex_line(mut lexer, line, mut spans)
+        for s in spans {
+            let part: str = line[s.start..s.end].clone()
+            let text = part.replace("\t", "    ")
+            let n = pieces.len()
+            // A blank takes the colour of what stands before it.
+            if n > 0 && (s.tone is .Space || pieces[n - 1].tone == s.tone) { pieces[n - 1].text.push(text) } else { pieces.push(Piece { text, tone: if s.tone is .Space { .Plain } else { s.tone } }) }
+        }
+        out.push(pieces)
+    }
+    out
+}
+
+pub fn push_code(mut out: std.bytes.Bytes, code: str, info: str, colours: Colours) {
+    let language = code_language(info)
+    if language.is_empty() { push_esc(mut out, code); return }
+    let first = true
+    for line in code_lines(code, language) {
+        if !first { out.push_byte('\n') }
+        first = false
+        for p in line {
+            match colours {
+                .Both => { out.push_str("<span class=\"hl\" style=\"--l:"); out.push_str(tone_colour(p.tone, false)); out.push_str(";--d:"); out.push_str(tone_colour(p.tone, true)) },
+                .Light => { out.push_str("<span style=\"color:"); out.push_str(tone_colour(p.tone, false)) },
+                .Dark => { out.push_str("<span style=\"color:"); out.push_str(tone_colour(p.tone, true)) },
+            }
+            out.push_str("\">")
+            push_esc(mut out, p.text)
+            out.push_str("</span>")
+        }
+    }
+}

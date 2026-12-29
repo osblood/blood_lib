@@ -1,0 +1,173 @@
+/// The types and methods of one domain as cards, for `!!oschemas`. In parts, each about as high as a page.
+namespace docgen
+
+priv const CARD_W: f32 = 352.0
+priv const WHOLE_W: f32 = 720.0
+priv const PART_H: f32 = 860.0
+priv const MONO_STYLE: str = " font-family=\"Liberation Mono, DejaVu Sans Mono, Consolas, monospace\""
+
+/// A card that is laid out: how high, and its drawing from (0, 0).
+priv struct Laid { h: f32, body: str, w: f32 }
+
+/// Reads `root = ..` and `domain = ..`, and draws that domain.
+pub fn draw_schema(text: str) -> Vec<str> needs { std.sys.Fs } {
+    let read: Option<toml.Value> = try toml.parse(text)
+    let .Some(v) = read else { return [] }
+    let wanted = v.get_str("domain") ?? ""
+    let loaded: Option<oschema.Schema> = try oschema.load_draft(v.get_str("root") ?? "", "service", [])
+    let .Some(s) = loaded else { return [] }
+    for d in s.domains { if domain_is(d.name, wanted) || s.domains.len() == 1 { return drawn_domain(s, d, wanted) } }
+    []
+}
+
+priv fn domain_is(name: str, folder: str) -> bool { name == slug(folder, "domain") || name == folder }
+
+priv fn drawn_domain(s: oschema.Schema, d: oschema.Domain, shown: str) -> Vec<str> {
+    let types = d.defs.filter { x => !x.made && x.origin.is_empty() }
+    types.sort_by { a, b => if a.root != b.root { if a.root { .Less } else { .Greater } } else if a.file != b.file { std.text.cmp(a.file, b.file) } else { a.line.cmp(b.line) } }
+    let cards: Vec<Laid> = []
+    for t in types { for c in type_cards(s, t) { cards.push(c.clone()) } }
+    let own = d.methods.filter { m => !m.made }
+    let methods: Vec<Laid> = []
+    let at: u64 = 0
+    while at < own.len() {
+        let end = std.num.min(at + 34, own.len())
+        methods.push(methods_card(s, or(d.title, "Methods"), own, at, end))
+        at = end
+    }
+    let parts: Vec<(str, str, f32)> = []
+    in_columns(cards, "Types", mut parts)
+    in_columns(methods, "Methods", mut parts)
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let (what, body, h) = parts[i].clone()
+        let p = Pen {}
+        p.box(0.5, 0.5, WHOLE_W - 1.0, 42.0, 5.0, SURFACE, LINE)
+        p.words(14.0, 27.0, 15.0, INK, " font-weight=\"700\"", "Domain: $shown — $what")
+        p.words(WHOLE_W - 14.0, 26.0, 11.0, MUTED, " text-anchor=\"end\"", "Part ${i + 1} of ${parts.len()}")
+        p.out.push_str(body)
+        out.push(p.svg(WHOLE_W, h, 1.0))
+    }
+    out
+}
+
+/// Puts cards under each other in two columns, and begins a new part when both are full.
+priv fn in_columns(cards: Vec<Laid>, what: str, mut parts: Vec<(str, str, f32)>) {
+    let left: f32 = 56.0
+    let right: f32 = 56.0
+    let body = ""
+    for c in cards {
+        let y = if c.w > CARD_W { std.num.max(left, right) } else { std.num.min(left, right) }
+        if y > 56.0 && y + c.h > PART_H {
+            parts.push((what.clone(), body, std.num.max(left, right)))
+            body = ""
+            left = 56.0
+            right = 56.0
+            y = 56.0
+        }
+        let on_left = left <= right || c.w > CARD_W
+        body.push("<g transform=\"translate(${if on_left { "0" } else { n2(WHOLE_W - CARD_W) }} ${n2(y)})\">${c.body}</g>")
+        if c.w > CARD_W { left = y + c.h + 12.0; right = left } else if on_left { left = y + c.h + 12.0 } else { right = y + c.h + 12.0 }
+    }
+    if !body.is_empty() { parts.push((what.clone(), body, std.num.max(left, right))) }
+}
+
+priv fn type_cards(s: oschema.Schema, t: oschema.Def) -> Vec<Laid> {
+    let about = told_of_type(t.doc)
+    match s.nodes[t.ty] {
+        .Object { fields } => {
+            let shown = fields.filter { f => !t.root || !oschema.BASE_FIELDS.contains(f.name) }
+            let out: Vec<Laid> = []
+            let at: u64 = 0
+            while at < shown.len() || out.len() == 0 {
+                let end = std.num.min(at + 40, shown.len())
+                let rows: Vec<(str, str)> = []
+                for i in at..end { rows.push(("${shown[i].name}${if shown[i].optional { "?" } else { "" }}", type_text(s, shown[i].ty))) }
+                out.push(card(if at == 0 { t.name.clone() } else { "${t.name}, continued" }, if t.root { "ROOT" } else { "STRUCT" }, if t.root { 2 } else { 5 }, if at == 0 { about } else { "" }, rows))
+                at = end
+                if shown.len() == 0 { break }
+            }
+            out
+        },
+        .Union { .. } => [card(t.name, "ENUM", 1, about, [("", type_text(s, t.ty))])],
+        _ => [card(t.name, "ALIAS", 4, about, [("", type_text(s, t.ty))])],
+    }
+}
+
+/// How many letters of 10.5 points stand on a line of a card.
+priv const LETTERS: u64 = 51
+
+/// Type texts in lines: broken behind a `|` or a comma.
+priv fn broken(text: str, first: u64, room: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let have = first
+    for w in std.text.split_whitespace(text) {
+        let n = std.text.char_count(w) + 1
+        if have + n > room && !line.is_empty() { out.push(line); line = ""; have = 0 }
+        if !line.is_empty() { line.push(" ") }
+        let long = n > room
+        line.push(if long { "${w[0..w.floor_char_boundary(room - 2)]}…" } else { w.clone() })
+        have += n
+    }
+    out.push(line)
+    out
+}
+
+priv fn card(name: str, kind: str, tone: u64, about: str, rows: Vec<(str, str)>) -> Laid {
+    let inner = Pen {}
+    let y: f32 = 34.0
+    if !about.is_empty() {
+        let lines = in_lines(about, 10.5, CARD_W - 24.0)
+        for i in 0..std.num.min(lines.len(), 3) { y += 15.0; inner.words(11.0, y, 10.5, MUTED, "", if i == 2 && lines.len() > 3 { "${lines[i]}…" } else { lines[i].clone() }) }
+        y += 4.0
+    }
+    for (field, ty) in rows {
+        let begin = if field.is_empty() { 0 } else { std.text.char_count(field) + 2 }
+        let lines = broken(ty, begin, LETTERS)
+        for i in 0..std.num.min(lines.len(), 12) {
+            y += 16.0
+            let x: f32 = 11.0 + if i == 0 { begin.to_f32() * 6.35 } else { 12.0 }
+            if i == 0 && !field.is_empty() { inner.words(11.0, y, 10.5, INK, "$MONO_STYLE font-weight=\"700\"", field) }
+            inner.words(x, y, 10.5, accent(0), MONO_STYLE, if i == 11 && lines.len() > 12 { "…" } else { lines[i].clone() })
+        }
+    }
+    let h = y + 14.0
+    let p = Pen {}
+    p.box(0.5, 0.5, CARD_W - 1.0, h, 5.0, CARD, LINE)
+    p.box(0.0, 0.0, CARD_W, 3.5, 1.5, accent(tone), "none")
+    p.words(11.0, 23.0, 13.0, INK, " font-weight=\"700\"", name)
+    p.words(CARD_W - 10.0, 22.0, 9.5, accent(tone), " font-weight=\"700\" text-anchor=\"end\"", kind)
+    p.rule((8.0, 32.0), (CARD_W - 8.0, 32.0), LINE, 0.8)
+    p.out.push_bytes(inner.out)
+    Laid { h: h + 1.0, body: p.out.to_str() ?? "", w: CARD_W }
+}
+
+priv fn methods_card(s: oschema.Schema, title: str, all: Vec<oschema.Method>, from: u64, to: u64) -> Laid {
+    let inner = Pen {}
+    let y: f32 = 38.0
+    for i in from..to {
+        let m = all[i]
+        let gives = if m.result is .Some(t) { " -> ${type_text(s, t)}" } else { "" }
+        let params: Vec<str> = ["${p.name}${if p.optional { "?" } else { "" }}: ${type_text(s, p.ty)}" for p in m.params]
+        let begin = std.text.char_count(m.name)
+        let lines = broken("(${std.text.join(params, ", ")})$gives", begin, 108)
+        for k in 0..std.num.min(lines.len(), 3) {
+            y += 16.0
+            if k == 0 { inner.words(11.0, y, 10.5, INK, "$MONO_STYLE font-weight=\"700\"", m.name) }
+            inner.words(11.0 + if k == 0 { begin.to_f32() * 6.35 } else { 12.0 }, y, 10.5, accent(0), MONO_STYLE, lines[k])
+        }
+        let about = told(m.doc)
+        if !about.is_empty() { y += 13.5; inner.words(23.0, y, 9.5, MUTED, "", in_lines(about, 9.5, WHOLE_W - 40.0)[0]) }
+        y += 2.0
+    }
+    let p = Pen {}
+    let h = y + 12.0
+    p.box(0.5, 0.5, WHOLE_W - 1.0, h, 5.0, CARD, LINE)
+    p.box(0.0, 0.0, WHOLE_W, 3.5, 1.5, accent(0), "none")
+    p.words(11.0, 23.0, 13.0, INK, " font-weight=\"700\"", title)
+    p.words(WHOLE_W - 10.0, 22.0, 9.5, accent(0), " font-weight=\"700\" text-anchor=\"end\"", "SERVICE")
+    p.rule((8.0, 32.0), (WHOLE_W - 8.0, 32.0), LINE, 0.8)
+    p.out.push_bytes(inner.out)
+    Laid { h: h + 1.0, body: p.out.to_str() ?? "", w: WHOLE_W }
+}

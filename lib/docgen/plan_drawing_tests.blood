@@ -1,0 +1,27 @@
+/// Plans, drawn.
+namespace docgen
+
+priv fn planned(text: str) -> Vec<PlanTask> { let title = ""; let parts: Vec<str> = []; (tasks_of(text.split("\n"), mut title, mut parts) catch { _ => .None }) ?? [] }
+
+test "the days of a plan follow from what comes after what" {
+    let t = planned("gantt\ndateFormat YYYY-MM-DD\nA :done, a, 2026-03-02, 1d\nB :after a, until c\nC :c, 2026-03-10, 2026-03-12\nD :crit, 2w\nE :milestone, after a c, 0d")
+    assert t.len() == 5 && t[0].tags[0] == "done" && t[0].id == "a"
+    let day = t[0].begin
+    assert day_words(day, true) == "2026-03-02" && t[1].begin == day + 1.0 && t[1].end == day + 8.0
+    assert t[2].end == day + 10.0 && t[3].begin == day + 10.0 && t[3].end == day + 24.0 && t[4].begin == day + 10.0
+    // One that waits for a task below it.
+    let w = planned("gantt\nA :a, after b, 1d\nB :b, 2026-03-02, 2d")
+    assert w[0].begin == day + 2.0
+    // Monday 2 March and seven working days more: over one weekend.
+    assert planned("gantt\nexcludes weekends\nA :a, 2026-03-02, 8d")[0].end == day + 10.0
+    // What cannot be read is no drawing: the text is shown.
+    assert planned("gantt\ndateFormat DD.MM\nA :a, 2026-03-02, 8d").len() == 0 && planned("gantt\nA :after x, 3d").len() == 0
+}
+
+test "a plan and a line of time are drawn" {
+    let g = draw_plan("gantt\n title Plan\n section One\n A <b> :a, 2026-03-02, 3d\n B :milestone, after a, 0d") ?? ""
+    assert g.contains(">Plan<") && g.contains("A &lt;b&gt;") && g.contains(">3d<") && g.contains(">One<") && g.contains("<path")
+    let t = draw_plan("timeline\n title T\n section S\n 2022 : Idea\n      : First\n 2023 : Seed") ?? ""
+    assert t.contains(">2022<") && t.contains(">First<") && t.contains(">Seed<") && t.contains(">S<")
+    assert draw_plan("journey\n x") is .None
+}

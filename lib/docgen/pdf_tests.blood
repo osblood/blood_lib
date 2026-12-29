@@ -1,0 +1,46 @@
+namespace docgen
+
+pub fn small_book(content: str) -> Book fails { Trouble } {
+    let part = Part { path: "/b/01_one.md", folders: [], content: content.clone() }
+    let s = Settings { title: "Small", author: "Ann" }
+    s.toc = true
+    let t = Template.parse("name = \"x\"\n[page]\nsize = \"A5\"\n[header]\nenabled = true\nright = \"{{page.number}}\"\n")?
+    let whole = whole_book([part.clone()], false, 6, 3)
+    Book { folder: "/b", settings: s, template: t, parts: [part], whole, stem: "small" }
+}
+
+test "a book becomes a PDF with its text, a table of contents, links and notes" {
+    provide { std.sys.MemFs, assets.Inside } {
+        let long = std.text.repeat("Some words that fill the page. ", 200)
+        let made = pdf_book(small_book("# One\n\nSee [there](#two) and a note[^a].\n\n1. first\n2. second\n\n| A | B |\n|---|--:|\n| left | right |\n\n```rust\nfn main() {}\n```\n\n$long\n\n## Two\n\nThe end ✅ ok.\n\n[^a]: What it says.\n")?)
+        assert made.lost.len() == 0
+        let bytes = made.all[0].1.clone()
+        let doc = pdf.parse_doc(bytes)?
+        let seen = pdf.check_doc(bytes, mut doc)?
+        // The words fill at least three pages of A5, and the table of contents one.
+        assert seen.pages >= 4 && seen.pages <= 8
+        let raw = std.text.from_utf8_lossy(bytes)
+        assert raw.contains("/Outlines") && raw.contains("/Annots") && raw.contains("/Title <FEFF0054")
+    }
+}
+
+test "a link or a picture that leads nowhere is told" {
+    provide { std.sys.MemFs, assets.Inside } {
+        let made = pdf_book(small_book("# One\n\n[x](gone.md) ![p](no.png)\n")?)
+        assert made.lost.len() == 2
+    }
+}
+
+test "an SVG becomes forms and words at their place" {
+    provide { std.sys.MemFs, assets.Inside } {
+        let p = Paper {}
+        let made = read_svg("<svg viewBox='0 0 100 50' width='200'><style>.a{fill:#ff0000} @media (x){.a{fill:#00ff00}}</style><defs><marker id='m' orient='auto' markerWidth='4' markerHeight='4' refX='2' refY='2'><path d='M0 0L4 2L0 4z'/></marker></defs><g transform='translate(10 0)'><rect class='a' x='0' y='0' width='20' height='10'/></g><line x1='0' y1='0' x2='10' y2='0' stroke='black' marker-end='url(#m)'/><text x='50' y='20' text-anchor='middle'>ab <tspan fill='blue'>cd</tspan></text></svg>", mut p)
+        let .Some(d) = made else { assert false; return }
+        assert d.w == 200.0 && d.h == 100.0 && d.marks.len() == 5
+        assert d.marks[0] is .Fill { path, ink, .. } && ink.red == 255 && ink.green == 0 && path[0].0[0].0 == 20.0
+        assert d.marks[1] is .Stroke { width, .. } && width == 2.0
+        assert d.marks[2] is .Fill { .. }
+        assert d.marks[3] is .Words { text, m, .. } && text == "ab " && m.e > 60.0 && m.e < 100.0
+        assert d.marks[4] is .Words { text: other, ink: blue, .. } && other == "cd" && blue.blue == 255
+    }
+}

@@ -1,0 +1,9 @@
+namespace assets
+
+test "every file in the pack comes out whole" {
+    provide { Inside } {
+        for f in FILES { assert bytes(f.path).len() == f.size }
+        assert text("web/shell.html").contains("__PAGES__")
+        assert bytes("no such file").is_empty()
+    }
+}

@@ -1,0 +1,94 @@
+/// The calls to hero_forge_api_server that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace forge_report
+
+/// Persisted group; members = explicit members + forge_teams (zero-activity still shown).
+@derive(rpcbin.Wire, std.Json)
+pub struct Group {
+    /// key + filename; saving existing replaces
+    pub name: str,
+    /// ?=name
+    pub title: std.Option<str> = .None,
+    pub description: std.Option<str> = .None,
+    /// logins; []=forge_teams only
+    pub members: std.Vec<str> = [],
+    /// "org/team" (must exist)
+    pub forge_teams: std.Option<std.Vec<str>> = .None,
+}
+
+/// Calendar UTC days (YYYY-MM-DD); >31d renders weekly.
+@derive(rpcbin.Wire, std.Json)
+pub struct Period {
+    /// YYYY-MM-DD; ?=count back `days` from `end`
+    pub start: std.Option<str> = .None,
+    /// YYYY-MM-DD; ?=today
+    pub end: std.Option<str> = .None,
+    /// ?=14 (used when start=None)
+    pub days: std.Option<i64> = .None,
+}
+
+/// Layout: 00_overview.md, 05_repositories.md (all+book), 10_groups/NN_<group>.md, 20_people/NN_<login>.md, <page>__<chart>.svg.
+@derive(rpcbin.Wire, std.Json)
+pub struct ReportBundle {
+    pub snapshot: str = "",
+    /// YYYY-MM-DD UTC
+    pub start: str = "",
+    /// YYYY-MM-DD UTC
+    pub end: str = "",
+    pub files: std.Vec<ReportFile> = [],
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ReportDepth {
+    Page,
+    Book,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ReportFile {
+    /// rel to report dir
+    pub path: str,
+    /// markdown|svg|toml|html
+    pub kind: str = "",
+    pub content: str = "",
+}
+
+/// forge.report — report rendering and ebook output types
+@derive(rpcbin.Wire, std.Json)
+pub struct ReportRequest {
+    /// ?=newest covering period (or newest if period=None)
+    pub snapshot: std.Option<str> = .None,
+    /// ?=snapshot period; must lie inside snapshot
+    pub period: std.Option<Period> = .None,
+    pub r#scope: ReportScope,
+    /// page=self only; book=self + children
+    pub depth: ReportDepth,
+    /// ?=default for scope
+    pub title: std.Option<str> = .None,
+    /// top paragraph on team overview
+    pub overview: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ReportScope {
+    pub kind: ScopeKind,
+    /// group name (group_list) or login; ?=unused for kind=all
+    pub name: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ScopeKind {
+    All,
+    Group,
+    User,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "report")
+pub shareable service ReportCalls {
+    fn report_md(req: ReportRequest) -> ReportBundle fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_forge_api_server`: a test holds ours against it.
+pub const IDS: [(str, str, str); 1] = [("report", "report_md", "e4d0d2be9ff5d130")]

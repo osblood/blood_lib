@@ -1,0 +1,21 @@
+/// The slow work beside the window: finding books, and reading one.
+namespace docs_view
+
+/// Where books are looked for, and what macros need to know.
+pub struct Places { pub code: str = "", pub made: Vec<str> = [], pub home: str = "" }
+
+/// Answers each `Ask.Shelf` and `Ask.Book` until `asks` is closed. Run it in a task of its own.
+pub fn serve(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, p: Places) needs { std.sys.Fs, std.sys.Clock, docgen.Elsewhere } {
+    while (try asks.recv()) is .Ok(ask) {
+        match ask {
+            .Shelf => { let _ = answers.send(.Shelf(docbook.sources(p.code, p.made))) },
+            .Book(path) => {
+                let got: std.Result<docbook.Book, docgen.Trouble> = try docbook.open(path, docgen.Wishes { code: p.code.clone(), home: p.home.clone(), names_must_differ: false, now: now() })
+                let _ = answers.send(match got { .Ok(book) => Answer.Book { path: path.clone(), book: book.clone() }, .Err(e) => .Trouble { path: path.clone(), text: e.text.clone() } })
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }

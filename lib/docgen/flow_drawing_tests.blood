@@ -1,0 +1,44 @@
+/// Flows, drawn and read.
+namespace docgen
+
+priv const SMALL: str = "O:\nname = \"a\"\ntitle = \"The A\"\ndescription = \"What it does.\"\n\n[[inputs]]\nname = \"job\"\n\n[[steps]]\nid = \"get_it\"\nkind = \"call\"\ncall = \"x/y/z\"\nargs = { sid = \"in.job.sid\" }\n\n[[steps]]\nid = \"pick\"\nkind = \"branch\"\narms = [{ name = \"yes\", expr = \"get_it.ok\" }, { name = \"no\" }]\n\n[[steps]]\nid = \"say\"\nkind = \"transform\"\nexpr = \"'get_it' + str(get_it.name)\"\nwhen = [\"pick.yes\"]\n\n[[steps]]\nid = \"undo\"\nkind = \"call\"\ncall = \"x/y/u\"\nphase = \"fail\"\nafter = [\"say\"]\n"
+
+test "the lines of a flow follow from what its steps read" {
+    let .Some(chart) = flow_chart(SMALL) else { assert false; return }
+    assert chart.contains("n0 --> n1\n") && chart.contains("n1 -->|\"yes\"| n2\n") && chart.contains("first --> n0") && chart.contains("n2 --> last") && chart.contains("last -.->|\"on failure\"| n3")
+    // The long way round says the same, and a word in quotes is no step.
+    assert !chart.contains("n0 --> n2") && !chart.contains("n2 --> n3")
+    assert chart.contains("Get it<br/>CALL x.y.z") && chart.contains("in: job")
+    assert std.text.join([n.0.clone() for n in names_in("a.b.c + f(d?.e, 'g') + \"h.i\"")], " ") == "a d"
+    provide { std.sys.MemFs } { assert draw("tomlflow", SMALL, template_named("clean-eu", "")?, false)[0].contains("Get it") }
+    assert flow_chart("x = 1\n") is .None && flow_chart("name = ") is .None
+    assert is_drawing("tomlflow") && !is_drawing("tomlflow source") && !is_drawing("")
+}
+
+test "terms in the words of a flow are a list" {
+    assert described("One.\n\n  kyc   its own\n        rule\n  ai  models\n\nTwo\n  more") == "One.\n\n- **kyc** — its own rule\n- **ai** — models\n\nTwo\n  more"
+}
+
+/// Says what it was asked.
+priv layer Elsewhere.Echo: Elsewhere { fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { if wanted == "tomlflow" { SMALL } else { "$wanted of $was" } }
+    fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } { fail Trouble { text: "not here" } }
+}
+
+test "a page of a flow has its drawing and the forms that are asked for" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.write_text("/b/a.hflow", "flow a {}\n")?
+        let around = Around { code: "/code" }
+        provide { Elsewhere.Echo } {
+            let page = expand_macros("!!flow path:a.hflow forms:hflow,pyflow\n", "/b/x.md", mut around)?.pages[0].content.clone()
+            assert page.starts_with("# The A\n\nWhat it does.\n") && page.contains("\n```tomlflow\nO:\n") && page.contains("## hflow (source)") && page.contains("## pyflow\n\n```pyflow\npyflow of hflow\n")
+            let code = expand_macros("!!flow path:a.hflow show:code files:no\n", "/b/x.md", mut around)?.pages[0].content.clone()
+            assert !code.contains("tomlflow") && code.contains("flow a {}") && !code.contains("File:")
+            assert (try expand_macros("!!flow path:a.hflow show:x\n", "/b/x.md", mut around)) is .Err(_)
+        }
+        provide { Elsewhere.Nobody } {
+            let r = expand_macros("!!flow path:a.hflow\n", "/b/x.md", mut around)?
+            assert r.warnings.len() == 1 && r.pages[0].content.contains("flow a {}")
+        }
+    }
+}

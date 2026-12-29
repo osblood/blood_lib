@@ -1,0 +1,303 @@
+/// A book from its folder of Markdown, with all that its macros bring. It has the pages that an ebook of it has.
+namespace docbook
+
+/// Reads a folder or a file. Its macros are done here, so it may ask other services.
+pub fn open_source(path: str, wishes: docgen.Wishes) -> Book needs { std.sys.Fs, docgen.Elsewhere } fails { docgen.Trouble } { of_book(docgen.open_book(path, wishes)?) }
+
+priv struct Making {
+    book: docgen.Book
+    links: docgen.Map2
+    /// On which page each heading is.
+    page_of: Vec<u64>
+    themed: bool
+    pictures: Vec<Picture> = []
+    known: Map<str, u64> = Map.new()
+    warnings: Vec<str> = []
+    /// The heading that was read last.
+    at: u64 = 0
+    /// What `<!-- mdbooklet:image .. -->` says of the next picture.
+    asked: Option<Vec<(str, str)>> = .None
+    gallery: Option<(u64, f32, bool)> = .None
+    held: Vec<Figure> = []
+    here: Page = Page { title: "", id: "" }
+}
+
+pub fn of_book(b: docgen.Book) -> Book needs { std.sys.Fs } {
+    let tree = docgen.read_markdown(docgen.slides_as_pictures(b.whole.content, true))
+    let heads = docgen.heads_of(tree.blocks)
+    for i in 0..heads.len() { heads[i].id = "sec-$i" }
+    let p = docgen.paging_of(b, tree.blocks, heads)
+    let first = p.cover + p.before
+    let page_of: Vec<u64> = []
+    let k: u64 = 0
+    for i in 0..heads.len() {
+        while k + 1 < p.begins.len() && p.begins[k + 1] <= i { k += 1 }
+        page_of.push(first + k)
+    }
+    let m = Making { book: b.clone(), links: docgen.Map2 { heads: heads.clone(), pages: p.places.clone() }, page_of: page_of.clone(), themed: !b.template.dark }
+    let pages: Vec<Page> = []
+    if p.cover == 1 { m.here = Page { title: b.settings.title.clone(), id: "page-0" }; let parts = m.parts(docgen.read_markdown(b.cover).blocks); pages.push(m.done(parts, [])) }
+    // The blocks of each page. One with the heading of a page in it begins that page.
+    let groups: Vec<Vec<docgen.Block>> = []
+    for _ in 0..std.num.max(p.before + p.begins.len(), 1) { groups.push([]) }
+    let seen: u64 = 0
+    let now: u64 = 0
+    for x in tree.blocks {
+        let n = docgen.heads_of([x.clone()]).len()
+        if n > 0 && p.begins.len() > 0 { now = std.num.max(now, page_of[seen] - p.cover) }
+        seen += n
+        groups[now].push(x.clone())
+    }
+    m.at = 0
+    let nav: Vec<(u64, Vec<str>, str)> = []
+    let settings = b.settings
+    for g in 0..groups.len() {
+        let nr = p.cover + g
+        let none: Vec<str> = []
+        let (title, label, folders) = if g < p.before || p.begins.len() == 0 { (settings.title.clone(), settings.title.clone(), none) } else {
+            let (label, folders) = p.label(b, heads, g - p.before)
+            (heads[p.begins[g - p.before]].words.clone(), label, folders)
+        }
+        m.here = Page { title, id: "page-$nr" }
+        nav.push((nr, folders, label))
+        let parts = m.parts(groups[g])
+        pages.push(m.done(parts, tree.notes))
+    }
+    let out = Book { title: settings.title.clone(), subtitle: settings.subtitle.clone(), author: settings.author.clone(), path: b.folder.clone(), pages, nav: docgen.nav_of(nav), warnings: b.warnings.clone() }
+    for w in m.warnings { if !out.warnings.contains(w) { out.warnings.push(w.clone()) } }
+    for r in docgen.roles_of(b.template) { out.light.push(("--mdbk-d-${r.name}", r.light.clone())); out.dark.push(("--mdbk-d-${r.name}", r.dark.clone())) }
+    out.pictures = std.mem.take(mut m.pictures)
+    out
+}
+
+/// The page that is made, with the notes that it refers to.
+priv fn Making.done(mut m: Making, parts: Vec<Part>, notes: Vec<docgen.Note>) -> Page needs { std.sys.Fs } {
+    let page = std.mem.replace(mut m.here, Page { title: "", id: "" })
+    page.parts = parts.clone()
+    let names: Vec<(str, u64)> = []
+    notes_in(page.parts, mut names)
+    let i: u64 = 0
+    // A note can refer to another one.
+    while i < names.len() {
+        for n in notes { if n.name == names[i].0 {
+            let about = m.parts(n.blocks)
+            notes_in(about, mut names)
+            page.notes.push(Note { name: n.name.clone(), number: names[i].1, parts: about })
+        } }
+        i += 1
+    }
+    page
+}
+
+/// The notes to which these parts refer, each once, with the number that stands in the text.
+priv fn notes_in(parts: Vec<Part>, mut out: Vec<(str, u64)>) {
+    for p in parts {
+        match p {
+            .Heading { runs, .. } | .Text { runs } => notes_of(runs, mut out),
+            .Quote { parts } | .Callout { parts, .. } | .Folded { parts, .. } => notes_in(parts, mut out),
+            .List { items, .. } => for i in items { notes_in(i.parts, mut out) },
+            .Table { head, rows, .. } => { for c in head { notes_of(c, mut out) }; for r in rows { for c in r { notes_of(c, mut out) } } },
+            .Terms { terms } => for t in terms { notes_of(t.runs, mut out); notes_in(t.about, mut out) },
+            _ => {},
+        }
+    }
+}
+priv fn notes_of(runs: Vec<Run>, mut out: Vec<(str, u64)>) {
+    for r in runs {
+        if r.to is .Some(.Note(name)) {
+            let known = for (n, _) in out { if n == name { break true } } else { false }
+            if !known { out.push((name.clone(), std.num.parse_u64(r.text.trim()) ?? (out.len() + 1))) }
+        }
+    }
+}
+
+priv fn Making.parts(mut m: Making, blocks: Vec<docgen.Block>) -> Vec<Part> needs { std.sys.Fs } {
+    let out: Vec<Part> = []
+    for b in blocks { m.part(b, mut out) }
+    out
+}
+
+priv fn Making.part(mut m: Making, b: docgen.Block, mut out: Vec<Part>) needs { std.sys.Fs } {
+    match b {
+        .Heading { level, kids } => {
+            let id = if m.at < m.links.heads.len() { m.links.heads[m.at].id.clone() } else { "" }
+            let runs = m.runs(kids)
+            m.at += 1
+            let nth = m.here.heads.len()
+            m.here.heads.push(Head { level, id, words: plain(runs).trim() })
+            out.push(.Heading { level, nth, runs })
+        },
+        .Para { kids, .. } => {
+            // A line of only pictures is figures.
+            let only = kids.len() > 0
+            for k in kids { if !(k is .Picture { .. } | .Soft | .Hard) && !(k is .Text(t) && t.trim().is_empty()) { only = false } }
+            if !only { let runs = m.runs(kids); if !plain(runs).trim().is_empty() || runs.len() > 0 { out.push(.Text { runs }) }; return }
+            for k in kids { if k is .Picture { src, title, alt } { m.figure(src, if title.is_empty() { alt } else { title }, mut out) } }
+        },
+        .Quote { blocks } => out.push(quoted(m.parts(blocks))),
+        .List { start, items } => {
+            let all: Vec<Item> = []
+            for i in items { all.push(Item { task: match i.task { .None => .None, .Open => .Open, .Done => .Done }, parts: m.parts(i.blocks) }) }
+            out.push(.List { start, items: all })
+        },
+        .Code { info, text } => m.code(info, text, mut out),
+        .Html { text } => m.raw(text, mut out),
+        .Rule => out.push(.Rule),
+        .Table { sides, head, rows } => {
+            let lines: Vec<Vec<Vec<Run>>> = []
+            for r in rows { lines.push([m.runs(c) for c in r]) }
+            out.push(.Table { sides: [match s { .Center => Side.Center, .Right => .Right, _ => .Left } for s in sides], head: [m.runs(c) for c in head], rows: lines })
+        },
+        .Terms { terms } => {
+            let all: Vec<Term> = []
+            for t in terms { all.push(Term { runs: m.runs(t.kids), about: m.parts(t.about) }) }
+            out.push(.Terms { terms: all })
+        },
+    }
+}
+
+priv fn width_of(a: Vec<(str, str)>, normal: f32) -> f32 {
+    let w = (docgen.attribute(a, "width") ?? "").trim()
+    if w.ends_with("%") { let n = std.num.parse_f64(w[0..w.len() - 1]) catch { _ => return normal }; return std.num.clamp(n.to_f32() / 100.0, 0.05, 1.0) }
+    let mm = docgen.millimetres(w, -1.0)
+    // The text of a page is about 160 mm wide.
+    if w.is_empty() || mm <= 0.0 { normal } else { std.num.clamp(mm / 160.0, 0.05, 1.0) }
+}
+priv fn side_of(name: str) -> Side { match name { "left" => .Left, "right" => .Right, _ => .Center } }
+
+/// One picture by itself, with what was asked for it. In a gallery it waits for the others.
+priv fn Making.figure(mut m: Making, src: str, words: str, mut out: Vec<Part>) needs { std.sys.Fs } {
+    let styled = m.asked is .Some(_)
+    let a = m.asked.take() ?? []
+    let .Some(n) = m.picture(src, words) else { out.push(.Text { runs: [Run { text: if words.is_empty() { "Picture: $src" } else { words.clone() }, italic: true, to: if docgen.is_external(src) { .Some(.Web(src.clone())) } else { .None } }] }); return }
+    let s = m.book.settings
+    let caption = docgen.attribute(a, "caption") ?? (docgen.attribute(a, "caption_text") ?? "true")
+    let shown = if caption == "false" { "" } else if caption == "true" { if s.image_caption || styled { words.clone() } else { "" } } else { caption }
+    let f = Figure { picture: n, caption: shown, width: width_of(a, 0.0), side: side_of(docgen.attribute(a, "align") ?? s.image_align) }
+    if m.gallery is .Some((_, _, with)) { if !with { f.caption = "" }; m.held.push(f) } else { out.push(.Picture { figure: f }) }
+}
+
+/// The number of a picture in the book. The same one is kept once.
+priv fn Making.picture(mut m: Making, src: str, words: str) -> Option<u64> needs { std.sys.Fs } {
+    if m.known.lookup(src) is .Some(n) { return .Some(n) }
+    let .Some(bytes) = docgen.picture_bytes(m.book.folder, docgen.percent_free(src)) else {
+        if !docgen.is_external(src) { m.warnings.push("picture that is not there: $src") }
+        return .None
+    }
+    m.pictures.push(if docgen.mime_of(bytes) == "image/svg+xml" { Picture { name: words.clone(), svg: std.text.from_utf8_lossy(bytes) } } else { Picture { name: words.clone(), bytes } })
+    m.known.insert(src.clone(), m.pictures.len() - 1)
+    .Some(m.pictures.len() - 1)
+}
+
+priv fn Making.code(mut m: Making, info: str, text: str, mut out: Vec<Part>) needs { std.sys.Fs } {
+    if docgen.is_drawing(info) {
+        let kind = std.text.split_whitespace(info)[0].clone()
+        let made = docgen.draw(kind, text, m.book.template, m.themed)
+        if made.len() > 0 {
+            let a = m.asked.take() ?? []
+            let caption = docgen.attribute(a, "caption") ?? ""
+            for i in 0..made.len() {
+                m.pictures.push(Picture { name: if caption.is_empty() { "$kind diagram" } else { caption.clone() }, svg: made[i].clone() })
+                out.push(.Picture { figure: Figure { picture: m.pictures.len() - 1, caption: if i + 1 == made.len() { caption.clone() } else { "" }, width: width_of(a, 0.0), side: side_of(docgen.attribute(a, "align") ?? "") } })
+            }
+            if m.book.settings.show_source { out.push(.Folded { title: "Diagram source ($kind)", parts: [.Code { language: "", text: text.clone() }] }) }
+            return
+        }
+        m.warnings.push("a $kind that cannot be drawn is shown as text")
+    }
+    out.push(.Code { language: info.clone(), text: text.clone() })
+}
+
+/// A directive of ours, or HTML that stands in the page.
+priv fn Making.raw(mut m: Making, text: str, mut out: Vec<Part>) needs { std.sys.Fs } {
+    let ours = false
+    for line in docgen.lines_of(text) {
+        let .Some((name, args)) = docgen.directive(line) else { continue }
+        ours = true
+        let a = docgen.attributes(args)
+        match name {
+            "space" => if docgen.space_points(args) is .Some(points) { out.push(.Space { points }) },
+            "toc" => out.push(.Contents),
+            "image" | "mermaid" => m.asked = .Some(a),
+            "gallery" => m.gallery = .Some((std.num.clamp(std.num.parse_u64(docgen.attribute(a, "columns") ?? "3") ?? 3, 1, 6), width_of(a, 0.0), (docgen.attribute(a, "caption") ?? "false") == "true")),
+            "end-gallery" => if m.gallery.take() is .Some((columns, _, _)) { let figures = std.mem.take(mut m.held); if figures.len() > 0 { out.push(.Gallery { columns, figures }) } },
+            "signature" => {
+                let lines: Vec<str> = []
+                for k in ["name", "role", "company", "date"] { if docgen.attribute(a, k) is .Some(v) { lines.push(v) } }
+                out.push(.Signature { lines })
+            },
+            "slide" => {
+                let src = docgen.attribute(a, "src") ?? ""
+                let there = docgen.picture_bytes(m.book.folder, docgen.percent_free(src))
+                if there is .None { m.warnings.push("slide that is not there: $src") }
+                out.push(.Slide { caption: docgen.attribute(a, "caption") ?? docgen.stem_of(src), lines: if there is .Some(b) { lines_of_html(std.text.from_utf8_lossy(b)) } else { [] } })
+            },
+            // How paper is filled does not matter here.
+            _ => {},
+        }
+    }
+    if ours || !m.book.settings.embeds { return }
+    let all = parts_of_html(text, mut m.pictures)
+    for p in all { out.push(p.clone()) }
+}
+
+priv fn Making.runs(mut m: Making, kids: Vec<docgen.Inline>) -> Vec<Run> needs { std.sys.Fs } {
+    let out: Vec<Run> = []
+    m.inline(kids, Run {}, mut out)
+    out
+}
+
+priv fn Making.inline(mut m: Making, kids: Vec<docgen.Inline>, look: Run, mut out: Vec<Run>) needs { std.sys.Fs } {
+    for k in kids {
+        match k {
+            .Text(s) => { let r = look.clone(); r.text = s.clone(); add(r, mut out) },
+            .Code(s) => { let r = look.clone(); r.text = s.clone(); r.code = true; add(r, mut out) },
+            .Html(s) => if std.text.lower(s).starts_with("<br") { add(Run { text: "\n" }, mut out) },
+            .Soft => { let r = look.clone(); r.text = " "; add(r, mut out) },
+            .Hard => add(Run { text: "\n" }, mut out),
+            .Styled { style, kids: inner } => {
+                let r = look.clone()
+                match style { .Em => r.italic = true, .Strong => r.bold = true, .Del => r.struck = true, .Sup => r.raised = true }
+                m.inline(inner, r, mut out)
+            },
+            .Link { to, kids: inner, .. } => { let r = look.clone(); r.to = .Some(m.target(to)); m.inline(inner, r, mut out) },
+            .Picture { src, alt, .. } => {
+                let r = look.clone()
+                if m.picture(src, alt) is .Some(n) { r.picture = .Some(n); out.push(r) } else { r.text = alt.clone(); r.italic = true; add(r, mut out) }
+            },
+            .Note { note, name, .. } => { let r = look.clone(); r.text = "$note"; r.raised = true; r.to = .Some(.Note(name.clone())); out.push(r) },
+        }
+    }
+}
+
+priv fn alike(a: Run, b: Run) -> bool { a.bold == b.bold && a.italic == b.italic && a.code == b.code && a.struck == b.struck && a.raised == b.raised && a.to is .None && b.to is .None && a.picture is .None && b.picture is .None }
+
+/// Pieces that look the same become one.
+priv fn add(r: Run, mut out: Vec<Run>) {
+    if r.text.is_empty() { return }
+    let n = out.len()
+    if n > 0 && alike(out[n - 1], r) { out[n - 1].text.push(r.text) } else { out.push(r.clone()) }
+}
+
+/// Only addresses that a reader can trust are followed.
+priv fn web(to: str) -> Target {
+    let low = std.text.lower(to.trim())
+    for ok in ["http://", "https://", "mailto:", "tel:", "hero://"] { if low.starts_with(ok) { return .Web(to.trim().clone()) } }
+    .Lost(to.clone())
+}
+
+priv fn Making.target(mut m: Making, to: str) -> Target {
+    let at = if m.at > 0 { m.at - 1 } else { 0 }
+    match m.links.goes(to, at) {
+        .To(id) => m.leads(id, to),
+        .AsItIs => if to.starts_with("#") { m.leads(to[1..].clone(), to) } else { web(to) },
+        .Nowhere => { m.warnings.push("link that leads nowhere: $to"); .Lost(to.clone()) },
+    }
+}
+
+/// `sec-12` or `page-3`.
+priv fn Making.leads(m: Making, id: str, to: str) -> Target {
+    if id.starts_with("page-") { return .Page { page: std.num.parse_u64(id[5..]) ?? 0, id: "" } }
+    for i in 0..m.links.heads.len() { if m.links.heads[i].id == id { return .Page { page: m.page_of[i], id: id.clone() } } }
+    .Lost(to.clone())
+}

@@ -1,0 +1,212 @@
+/// What is in a book, whatever it came from. Nothing in here is HTML or Markdown any more.
+namespace docbook
+
+/// Where a link leads.
+pub enum Target {
+    /// A page of this book, and the heading in it, or empty for its top.
+    Page { page: u64, id: str }
+    /// An address outside the book.
+    Web(str)
+    /// A footnote of this page, by its name.
+    Note(str)
+    /// Something that is not in the book.
+    Lost(str)
+}
+
+/// A piece of text with one look.
+pub struct Run {
+    pub text: str = ""
+    pub bold: bool = false
+    pub italic: bool = false
+    pub code: bool = false
+    pub struck: bool = false
+    pub raised: bool = false
+    pub to: Option<Target> = .None
+    /// A picture in the line: its number in `Book.pictures`.
+    pub picture: Option<u64> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Task { None, Open, Done }
+
+@derive(Copy, Eq)
+pub enum Side { Left, Center, Right }
+
+@derive(Copy, Eq)
+pub enum Kind { Note, Tip, Important, Warning, Caution }
+
+pub struct Item { pub task: Task = .None, pub parts: Vec<Part> = [] }
+pub struct Term { pub runs: Vec<Run> = [], pub about: Vec<Part> = [] }
+
+/// A picture that stands by itself. `width` is a part of the room, or 0 for its own size.
+pub struct Figure { pub picture: u64, pub caption: str = "", pub width: f32 = 0.0, pub side: Side = .Center }
+
+pub enum Part {
+    /// `nth` is its place in `Page.heads`.
+    Heading { level: u64, nth: u64, runs: Vec<Run> }
+    Text { runs: Vec<Run> }
+    Quote { parts: Vec<Part> }
+    Callout { kind: Kind, parts: Vec<Part> }
+    /// `start` of one with numbers.
+    List { start: Option<u64>, items: Vec<Item> }
+    /// `language` is what stands behind the fence.
+    Code { language: str, text: str }
+    Rule
+    Space { points: f32 }
+    Table { sides: Vec<Side>, head: Vec<Vec<Run>>, rows: Vec<Vec<Vec<Run>>> }
+    Terms { terms: Vec<Term> }
+    Picture { figure: Figure }
+    Gallery { columns: u64, figures: Vec<Figure> }
+    /// A slide that is a page of HTML: its caption, and the words that are on it.
+    Slide { caption: str, lines: Vec<str> }
+    /// A line to sign on: name, role, company, date.
+    Signature { lines: Vec<str> }
+    /// The table of contents, at this place.
+    Contents
+    /// What opens when it is pressed: the source of a drawing, for one.
+    Folded { title: str, parts: Vec<Part> }
+}
+
+pub struct Head { pub level: u64, pub id: str, pub words: str }
+pub struct Note { pub name: str, pub number: u64, pub parts: Vec<Part> }
+
+pub struct Page {
+    pub title: str
+    /// Its heading has this name for links; also its number, as `page-3`.
+    pub id: str
+    pub heads: Vec<Head> = []
+    pub parts: Vec<Part> = []
+    /// The footnotes that the text of this page refers to.
+    pub notes: Vec<Note> = []
+}
+
+/// A picture as it came. An SVG may name colours, which the book has for light and for dark.
+pub struct Picture { pub name: str = "", pub bytes: Vec<u8> = [], pub svg: str = "" }
+
+pub struct Book {
+    pub title: str
+    pub subtitle: str = ""
+    pub author: str = ""
+    /// The folder or the file that it came from.
+    pub path: str = ""
+    /// Read from a file that was made, and not from its source.
+    pub packed: bool = false
+    pub pages: Vec<Page> = []
+    /// The sidebar. The cover is not in it.
+    pub nav: Vec<docgen.Nav> = []
+    pub pictures: Vec<Picture> = []
+    /// `--name` and its colour.
+    pub light: Vec<(str, str)> = []
+    pub dark: Vec<(str, str)> = []
+    /// What is not right with the source: links that lead nowhere, macros that could not be done.
+    pub warnings: Vec<str> = []
+}
+
+/// Only the words of a line.
+pub fn plain(runs: Vec<Run>) -> str {
+    let out = ""
+    for r in runs { out.push(r.text) }
+    out
+}
+
+/// All words of parts, a line for each thing: to search in, and to copy.
+pub fn words_in(parts: Vec<Part>, mut out: Vec<str>) {
+    for p in parts {
+        match p {
+            .Heading { runs, .. } | .Text { runs } => out.push(plain(runs)),
+            .Quote { parts } | .Callout { parts, .. } => words_in(parts, mut out),
+            .Folded { title, parts } => { out.push(title.clone()); words_in(parts, mut out) },
+            .List { items, .. } => for i in items { words_in(i.parts, mut out) },
+            .Code { text, .. } => for l in text.split("\n") { out.push(l.clone()) },
+            .Table { head, rows, .. } => {
+                out.push(std.text.join([plain(c) for c in head], "  "))
+                for r in rows { out.push(std.text.join([plain(c) for c in r], "  ")) }
+            },
+            .Terms { terms } => for t in terms { out.push(plain(t.runs)); words_in(t.about, mut out) },
+            .Picture { figure } => if !figure.caption.is_empty() { out.push(figure.caption.clone()) },
+            .Gallery { figures, .. } => for f in figures { if !f.caption.is_empty() { out.push(f.caption.clone()) } },
+            .Slide { caption, lines } => { out.push(caption.clone()); for l in lines { out.push(l.clone()) } },
+            .Signature { lines } => for l in lines { out.push(l.clone()) },
+            .Rule | .Space { .. } | .Contents => {},
+        }
+    }
+}
+
+/// A place where words were found.
+pub struct Hit { pub page: u64, pub title: str, pub id: str, pub line: str, pub score: u64 }
+
+/// Where all of these words stand in one line, the best first. Words in a title count most.
+pub fn Book.find(b: Book, asked: str, most: u64) -> Vec<Hit> {
+    let words = std.text.split_whitespace(std.text.lower(asked))
+    let out: Vec<Hit> = []
+    if words.len() == 0 { return out }
+    for n in 0..b.pages.len() {
+        let page = b.pages[n]
+        let id = ""
+        let taken: u64 = 0
+        for p in page.parts {
+            if p is .Heading { nth, .. } { id = page.heads[nth].id.clone() }
+            let lines: Vec<str> = []
+            words_in([p.clone()], mut lines)
+            for l in lines {
+                let low = std.text.lower(l)
+                let all = for w in words { if !low.contains(w) { break false } } else { true }
+                if !all { continue }
+                let score: u64 = if p is .Heading { level, .. } { 100 - level * 10 } else { 10 }
+                if low.contains(std.text.join(words, " ")) { score += 5 }
+                // A page with the words everywhere does not hide all others.
+                if taken >= 5 && score < 20 { continue }
+                taken += 1
+                out.push(Hit { page: n, title: page.title.clone(), id: id.clone(), line: around(l, words[0]), score })
+            }
+        }
+    }
+    out.sort_by({ a, b => if a.score != b.score { b.score.cmp(a.score) } else { a.page.cmp(b.page) } })
+    if out.len() > most { out.truncate(most) }
+    out
+}
+
+/// The part of a long line where the word stands.
+priv fn around(line: str, word: str) -> str {
+    let flat = std.text.join(std.text.split_whitespace(line), " ")
+    if flat.len() <= 160 { return flat }
+    let at = std.text.lower(flat).find(word) ?? 0
+    let a = flat.floor_char_boundary(if at > 60 { at - 60 } else { 0 })
+    let b = flat.floor_char_boundary(std.num.min(a + 160, flat.len()))
+    "${if a > 0 { "…" } else { "" }}${flat[a..b].trim()}${if b < flat.len() { "…" } else { "" }}"
+}
+
+/// The page and the heading of an address in this book: `page-3`, `sec-12`, or the name of a heading.
+pub fn Book.place(b: Book, id: str) -> Option<(u64, str)> {
+    for n in 0..b.pages.len() { if b.pages[n].id == id { return .Some((n, "")) } }
+    for n in 0..b.pages.len() { for h in b.pages[n].heads { if h.id == id { return .Some((n, id.clone())) } } }
+    .None
+}
+
+/// A quote that begins with `[!NOTE]` is a callout.
+priv fn quoted(parts: Vec<Part>) -> Part {
+    if parts.len() > 0 && parts[0] is .Text { runs } {
+        if runs.len() > 0 {
+            for (mark, kind) in [("[!NOTE]", Kind.Note), ("[!TIP]", Kind.Tip), ("[!IMPORTANT]", Kind.Important), ("[!WARNING]", Kind.Warning), ("[!CAUTION]", Kind.Caution)] {
+                // The mark may lie in more than one piece.
+                let all = plain(runs)
+                if !std.text.upper(all.trim()).starts_with(mark) { continue }
+                let left = (all.find("]") ?? 0) + 1
+                let kept: Vec<Run> = []
+                for r in runs {
+                    let own = r.clone()
+                    let cut = std.num.min(left, own.text.len())
+                    own.text = own.text[cut..].clone()
+                    left -= cut
+                    if kept.len() == 0 { own.text = std.text.trim_start(own.text).clone() }
+                    if !own.text.is_empty() || own.picture is .Some(_) { kept.push(own) }
+                }
+                let rest: Vec<Part> = []
+                if kept.len() > 0 { rest.push(.Text { runs: kept }) }
+                for i in 1..parts.len() { rest.push(parts[i].clone()) }
+                return .Callout { kind, parts: rest }
+            }
+        }
+    }
+    .Quote { parts: parts.clone() }
+}

@@ -1,0 +1,535 @@
+/// A page as marks with a place: words, grounds, lines, pictures, and what can be pressed. Made once for a width;
+/// drawing then only takes what is in sight.
+namespace docs_view
+
+/// How wide text is: as the window says, or for tests every character half its height.
+@derive(Copy)
+pub enum Ruler { Even, Window }
+
+/// The faces that are not part of `ui`: slanted, and slanted and bold.
+pub const SLANTED: u8 = ui.FACE_USER + 0u8
+pub const SLANTED_BOLD: u8 = ui.FACE_USER + 1u8
+
+@derive(Eq)
+pub enum Act {
+    Page { page: u64, id: str }
+    Web(str)
+    /// To a footnote below, or a place on this page.
+    Down(str)
+    /// Opens or closes what is folded.
+    Fold(u64)
+    /// Shows a picture large.
+    Look(u64)
+    Copy(str)
+}
+
+pub enum Mark {
+    Words { at: ui.Rect, text: str, size: f32, face: u8, ink: Ink }
+    Ground { at: ui.Rect, ink: Ink, radius: f32, edge: bool }
+    Image { at: ui.Rect, picture: u64 }
+    Press { at: ui.Rect, act: Act, label: str }
+    /// What is read aloud of a paragraph: its words lie apart on the screen.
+    Said { at: ui.Rect, text: str, heading: bool }
+}
+
+pub fn Mark.at(m: Mark) -> ui.Rect { match m { .Words { at, .. } | .Ground { at, .. } | .Image { at, .. } | .Press { at, .. } | .Said { at, .. } => at } }
+
+pub struct Laid {
+    pub marks: Vec<Mark> = []
+    pub high: f32 = 0.0
+    /// Where each heading and each note is.
+    pub places: Vec<(str, f32)> = []
+}
+
+/// Widths of words that were measured before. It lives as long as the reader.
+/// What is not known yet stands in `missing`: a page that was laid out meanwhile is not right.
+pub struct Widths { priv known: Map<str, f32> = Map.new(), pub missing: Vec<ui_debug.Measure> = [] }
+pub fn Widths.new() -> Widths { Widths {} }
+priv fn name_of(text: str, size: f32, face: u8) -> str { "$face $size $text" }
+/// The answers, in the order of `missing`.
+pub fn Widths.learn(mut w: Widths, found: Vec<f32>) {
+    if w.known.len() > 60000 { w.known = Map.new() }
+    let asked = std.mem.replace(mut w.missing, [])
+    for i in 0..std.num.min(asked.len(), found.len()) { w.known.insert(name_of(asked[i].text, asked[i].size, asked[i].face), found[i]) }
+}
+
+priv struct Setter {
+    page: u64
+    folds: Vec<u64>
+    ruler: Ruler
+    widths: Widths
+    asked: Set<str> = Set.new()
+    /// All sizes times this.
+    z: f32
+    out: Laid = Laid {}
+    y: f32 = 0.0
+    /// Counts what can be folded, so each has a number.
+    fold: u64 = 0
+    /// In a quote words are softer.
+    soft: bool = false
+}
+
+/// A piece without a blank in it. `run` is where it comes from, `gap` a blank before it, `next` that a line begins with it.
+priv struct Atom { text: str, run: u64, gap: bool, next: bool = false, w: f32 = 0.0, blank: f32 = 0.0 }
+
+/// How a paragraph looks.
+@derive(Copy)
+priv struct Look { size: f32, pitch: f32, bold: bool = false, ink: Ink = .Text, side: docbook.Side = .Left }
+
+/// `w` is the room for the text; the page begins at 0.
+pub fn lay(b: docbook.Book, page: u64, w: f32, z: f32, folds: Vec<u64>, ruler: Ruler, mut widths: Widths) -> Laid {
+    let s = Setter { page, folds: folds.clone(), ruler, widths: std.mem.replace(mut widths, Widths {}), z }
+    if page < b.pages.len() {
+        let p = b.pages[page]
+        s.parts(b, p.parts, 0.0, w)
+        s.notes(b, p.notes, w)
+        s.ways(b, w)
+    }
+    widths = std.mem.replace(mut s.widths, Widths {})
+    s.out.high = s.y + 60.0
+    std.mem.replace(mut s.out, Laid {})
+}
+
+priv fn Setter.measure(mut s: Setter, text: str, size: f32, face: u8) -> f32 {
+    if text.is_empty() { return 0.0 }
+    match s.ruler {
+        .Even => std.text.grapheme_count(text).to_f32() * size * 0.5
+        .Window => {
+            let key = name_of(text, size, face)
+            if s.widths.known.lookup(key) is .Some(w) { return w }
+            // Once is enough: until the answer comes it is half as wide as high, for each character.
+            let guess = std.text.grapheme_count(text).to_f32() * size * 0.5
+            if !s.asked.contains(key) { s.asked.insert(key); s.widths.missing.push(ui_debug.Measure { text: text.clone(), size, face }) }
+            guess
+        }
+    }
+}
+
+priv fn Setter.body(s: Setter) -> Look { Look { size: 15.0 * s.z, pitch: 24.0 * s.z, ink: if s.soft { .Muted } else { .Text } } }
+
+priv fn face_of(r: docbook.Run, bold: bool) -> u8 {
+    if r.code { return ui.FACE_MONO }
+    let thick = r.bold || bold
+    if r.italic { if thick { SLANTED_BOLD } else { SLANTED } } else if thick { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+}
+priv fn size_in(r: docbook.Run, l: Look) -> f32 { if r.raised { l.size * 0.72 } else if r.code { l.size * 0.9 } else { l.size } }
+
+/// The words of a paragraph, in the order in which they stand.
+priv fn Setter.atoms(mut s: Setter, b: docbook.Book, runs: Vec<docbook.Run>, l: Look) -> Vec<Atom> {
+    let out: Vec<Atom> = []
+    let (gap, next) = (false, false)
+    for n in 0..runs.len() {
+        let r = runs[n]
+        if r.picture is .Some(p) {
+            let (w, h) = b.size_of(p) ?? (16.0, 16.0)
+            // In a line it is not higher than the line, unless it is a little larger by itself.
+            let high = std.num.min(h, l.pitch * 1.1)
+            out.push(Atom { text: "", run: n, gap, next, w: w * high / std.num.max(h, 1.0) })
+            gap = false; next = false
+            continue
+        }
+        let (size, face) = (size_in(r, l), face_of(r, l.bold))
+        let own = if r.code { s.measure("M", size, face) } else { 0.0 }
+        let from: u64 = 0
+        for i in 0..r.text.len() + 1 {
+            let c = if i < r.text.len() { r.text.byte(i) } else { ' ' }
+            if c != ' ' && c != '\n' && c != '\t' { continue }
+            if i > from {
+                let word = r.text[from..i].clone()
+                let w = s.measure(word, size, face)
+                out.push(Atom { text: word, run: n, gap, next, w, blank: if from > 0 { own } else { 0.0 } })
+                gap = false; next = false
+            }
+            if i < r.text.len() { if c == '\n' { next = true } else { gap = true } }
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// Sets a paragraph between `x` and `x + w`. Gives how many lines it took.
+priv fn Setter.flow(mut s: Setter, b: docbook.Book, runs: Vec<docbook.Run>, x: f32, w: f32, l: Look) -> u64 {
+    let all = s.atoms(b, runs, l)
+    let blank = s.measure(" ", l.size, ui.FACE_REGULAR)
+    if blank <= 0.0 { blank = l.size * 0.28 }
+    let top = s.y
+    let line: Vec<Atom> = []
+    let (used, lines): (f32, u64) = (0.0, 0)
+    let i: u64 = 0
+    while i < all.len() {
+        // What stands together without a blank stays together.
+        let j = i + 1
+        let wide = all[i].w
+        while j < all.len() && !all[j].gap && !all[j].next { wide += all[j].w; j += 1 }
+        let before = if all[i].gap && line.len() > 0 { if all[i].blank > 0.0 { all[i].blank } else { blank } } else { 0.0 }
+        if line.len() > 0 && (all[i].next || used + before + wide > w) { s.set_line(b, runs, line, x, w, used, blank, l); lines += 1; line = []; used = 0.0; before = 0.0 }
+        if wide <= w { for k in i..j { line.push(all[k].clone()) }; used += before + wide } else {
+            // Longer than a line by itself, as an address can be: cut where it is full.
+            for k in i..j {
+                let a = all[k]
+                if a.text.is_empty() { line.push(a.clone()); used += a.w; continue }
+                let r = runs[a.run]
+                let (size, face) = (size_in(r, l), face_of(r, l.bold))
+                let from: u64 = 0
+                let first = true
+                while from < a.text.len() {
+                    let to = from
+                    let part: f32 = 0.0
+                    while to < a.text.len() {
+                        let next = a.text.floor_char_boundary(std.num.min(to + 1, a.text.len()))
+                        let step = to + 1
+                        while next <= to { step += 1; next = a.text.floor_char_boundary(std.num.min(step, a.text.len())) }
+                        let one = s.measure(a.text[to..next].clone(), size, face)
+                        if used + part + one > w && (part > 0.0 || line.len() > 0) { break }
+                        part += one
+                        to = next
+                    }
+                    if to > from { line.push(Atom { text: a.text[from..to].clone(), run: a.run, gap: first && a.gap && line.len() > 0, w: part }); used += part; first = false }
+                    if to < a.text.len() { s.set_line(b, runs, line, x, w, used, blank, l); lines += 1; line = []; used = 0.0 }
+                    from = to
+                }
+            }
+        }
+        i = j
+    }
+    if line.len() > 0 { s.set_line(b, runs, line, x, w, used, blank, l); lines += 1 }
+    if lines > 0 { s.out.marks.push(.Said { at: ui.Rect.new(x, top, w, s.y - top), text: docbook.plain(runs), heading: false }) }
+    lines
+}
+
+/// Puts one line down. Words of one run are one piece of text.
+priv fn Setter.set_line(mut s: Setter, b: docbook.Book, runs: Vec<docbook.Run>, line: Vec<Atom>, x: f32, w: f32, used: f32, blank: f32, l: Look) {
+    let at = x + match l.side { .Left => 0.0, .Center => std.num.max((w - used) / 2.0, 0.0), .Right => std.num.max(w - used, 0.0) }
+    let i: u64 = 0
+    while i < line.len() {
+        let r = runs[line[i].run]
+        if line[i].gap && i > 0 { at += blank }
+        let left = at
+        if r.picture is .Some(p) {
+            let (pw, ph) = b.size_of(p) ?? (16.0, 16.0)
+            let high = line[i].w * ph / std.num.max(pw, 1.0)
+            s.out.marks.push(.Image { at: ui.Rect.new(at, s.y + (l.pitch - high) / 2.0, line[i].w, high), picture: p })
+            at += line[i].w
+            i += 1
+        } else {
+            let text = line[i].text.clone()
+            at += line[i].w
+            i += 1
+            while i < line.len() && line[i].run == line[i - 1].run {
+                if line[i].gap { text.push(" "); at += if line[i].blank > 0.0 { line[i].blank } else { blank } }
+                text.push(line[i].text)
+                at += line[i].w
+                i += 1
+            }
+            let (size, face) = (size_in(r, l), face_of(r, l.bold))
+            // Letters stand on one line, whatever their size.
+            let drop = if r.raised { 0.0 - l.size * 0.05 } else { (l.pitch - size * 1.2) / 2.0 }
+            if r.code { s.out.marks.push(.Ground { at: ui.Rect.new(left - 1.5 * s.z, s.y + (l.pitch - l.size * 1.35) / 2.0, at - left + 3.0 * s.z, l.size * 1.35), ink: .Soft, radius: 4.0, edge: false }) }
+            let ink: Ink = if r.to is .Some(.Lost(_)) { .Muted } else if r.to is .Some(_) { .Link } else { l.ink }
+            // Room to the right: a text that is a hair wider than it was measured is not cut.
+            s.out.marks.push(.Words { at: ui.Rect.new(left, s.y + drop, at - left + 40.0, size * 1.2), text, size, face, ink })
+            if r.struck { s.out.marks.push(.Ground { at: ui.Rect.new(left, s.y + l.pitch / 2.0, at - left, 1.0), ink, radius: 0.0, edge: false }) }
+        }
+        if r.to is .Some(t) {
+            let place = ui.Rect.new(left, s.y, at - left, l.pitch)
+            match t {
+                .Page { page, id } => s.link(place, .Page { page, id: id.clone() }, r),
+                .Web(to) => s.link(place, .Web(to.clone()), r),
+                .Note(name) => s.link(place, .Down("fn-$name"), r),
+                .Lost(_) => {},
+            }
+        }
+    }
+    s.y += l.pitch
+}
+
+priv fn Setter.link(mut s: Setter, at: ui.Rect, act: Act, r: docbook.Run) {
+    if !r.raised { s.out.marks.push(.Ground { at: ui.Rect.new(at.x, at.y + at.h * 0.5 + 8.0 * s.z, at.w, 1.0), ink: .Link, radius: 0.0, edge: false }) }
+    s.out.marks.push(.Press { at, act: act.clone(), label: if r.raised { "Note ${r.text}" } else { r.text.clone() } })
+}
+
+priv fn Setter.line_of(mut s: Setter, b: docbook.Book, text: str, x: f32, w: f32, l: Look) -> u64 { s.flow(b, [docbook.Run { text: text.clone() }], x, w, l) }
+
+priv fn Setter.parts(mut s: Setter, b: docbook.Book, parts: Vec<docbook.Part>, x: f32, w: f32) {
+    for n in 0..parts.len() { s.part(b, parts[n], x, w, n == 0) }
+}
+
+priv fn Setter.part(mut s: Setter, b: docbook.Book, p: docbook.Part, x: f32, w: f32, first: bool) {
+    let z = s.z
+    match p {
+        .Heading { level, nth, runs } => {
+            let size = z * match level { 1 => 30.0f32, 2 => 23.0, 3 => 18.5, 4 => 16.0, _ => 15.0 }
+            if !first { s.y += z * match level { 1 => 26.0f32, 2 => 24.0, 3 => 16.0, _ => 10.0 } }
+            let id = if nth < b.pages[s.page].heads.len() { b.pages[s.page].heads[nth].id.clone() } else { "" }
+            s.out.places.push((id, s.y))
+            let from = s.out.marks.len()
+            let _ = s.flow(b, runs, x, w, Look { size, pitch: size * 1.3, bold: true, ink: if level > 4 { .Muted } else { .Text } })
+            for i in from..s.out.marks.len() { if s.out.marks[i] is .Said { at, text, .. } { let (at, text) = (at, text.clone()); s.out.marks[i] = .Said { at, text, heading: true } } }
+            if level == 2 { s.y += 4.0 * z; s.out.marks.push(.Ground { at: ui.Rect.new(x, s.y, w, 1.0), ink: .Line, radius: 0.0, edge: false }) }
+            s.y += z * if level < 3 { 12.0 } else { 7.0 }
+        },
+        .Text { runs } => { let _ = s.flow(b, runs, x, w, s.body()); s.y += 11.0 * z },
+        .Quote { parts } => {
+            let top = s.y
+            let was = s.soft
+            s.soft = true
+            s.parts(b, parts, x + 18.0 * z, w - 18.0 * z)
+            s.soft = was
+            s.out.marks.push(.Ground { at: ui.Rect.new(x, top, 3.0, s.y - top - 9.0 * z), ink: .Line, radius: 1.5, edge: false })
+            s.y += 4.0 * z
+        },
+        .Callout { kind, parts } => {
+            let slot = s.ground()
+            let top = s.y
+            s.y += 11.0 * z
+            let name = match kind { .Note => "Note", .Tip => "Tip", .Important => "Important", .Warning => "Warning", .Caution => "Caution" }
+            let _ = s.line_of(b, name, x + 18.0 * z, w - 32.0 * z, Look { size: 14.0 * z, pitch: 21.0 * z, bold: true, ink: .Kind(kind) })
+            s.y += 3.0 * z
+            s.parts(b, parts, x + 18.0 * z, w - 32.0 * z)
+            let high = s.y - top
+            s.out.marks[slot] = .Ground { at: ui.Rect.new(x, top, w, high), ink: .Tint(kind), radius: 6.0, edge: false }
+            s.out.marks.push(.Ground { at: ui.Rect.new(x, top, 4.0, high), ink: .Kind(kind), radius: 2.0, edge: false })
+            s.y += 14.0 * z
+        },
+        .List { start, items } => {
+            let nr = start ?? 0
+            // Numbers of two or three figures need more room.
+            let room = z * if start is .Some(_) { 14.0 + 9.0 * "${nr + items.len()}".len().to_f32() } else { 22.0 }
+            for i in items {
+                let (top, l) = (s.y, s.body())
+                if i.task != .None {
+                    let box = ui.Rect.new(x + 2.0 * z, top + 5.0 * z, 14.0 * z, 14.0 * z)
+                    s.out.marks.push(.Ground { at: box, ink: if i.task == .Done { .Accent } else { .Line }, radius: 3.0, edge: i.task == .Open })
+                    if i.task == .Done { s.out.marks.push(.Words { at: ui.Rect.new(box.x + 2.0 * z, box.y, 20.0 * z, box.h), text: "✓", size: 11.0 * z, face: ui.FACE_BOLD, ink: .Soft }) }
+                    s.out.marks.push(.Said { at: box, text: if i.task == .Done { "Done" } else { "To do" }, heading: false })
+                } else if start is .Some(_) {
+                    s.out.marks.push(.Words { at: ui.Rect.new(x + 2.0 * z, top + (l.pitch - l.size * 1.2) / 2.0, room + 20.0, l.size * 1.2), text: "$nr.", size: l.size, face: ui.FACE_REGULAR, ink: .Muted })
+                } else { s.out.marks.push(.Ground { at: ui.Rect.new(x + 7.0 * z, top + l.pitch / 2.0 - 2.5 * z, 5.0 * z, 5.0 * z), ink: .Muted, radius: 2.5 * z, edge: false }) }
+                nr += 1
+                s.parts(b, i.parts, x + room, w - room)
+                if i.parts.len() == 0 { s.y += l.pitch }
+                // Items stand closer than paragraphs.
+                s.y = std.num.max(s.y - 6.0 * z, top + l.pitch)
+            }
+            s.y += 8.0 * z
+        },
+        .Code { language, text } => s.code(language, text, x, w),
+        .Rule => { s.y += 10.0 * z; s.out.marks.push(.Ground { at: ui.Rect.new(x, s.y, w, 1.0), ink: .Line, radius: 0.0, edge: false }); s.y += 18.0 * z },
+        .Space { points } => s.y += std.num.clamp(points, 0.0, 600.0) * z,
+        .Table { sides, head, rows } => s.table(b, sides, head, rows, x, w),
+        .Terms { terms } => for t in terms {
+            let _ = s.flow(b, t.runs, x, w, Look { bold: true, ..s.body() })
+            s.parts(b, t.about, x + 24.0 * z, w - 24.0 * z)
+        },
+        .Picture { figure } => { s.figure(b, figure, x, w, 1.0); s.y += 16.0 * z },
+        .Gallery { columns, figures } => {
+            let gap = 14.0 * z
+            let one = (w - gap * (columns.to_f32() - 1.0)) / columns.to_f32()
+            let i: u64 = 0
+            while i < figures.len() {
+                let (top, low) = (s.y, s.y)
+                for k in 0..columns { if i + k < figures.len() { s.y = top; s.figure(b, figures[i + k], x + (one + gap) * k.to_f32(), one, 0.0); low = std.num.max(low, s.y) } }
+                s.y = low + gap
+                i += columns
+            }
+        },
+        .Slide { caption, lines } => {
+            let slot = s.ground()
+            let top = s.y
+            s.y += 16.0 * z
+            let (left, room) = (x + 20.0 * z, w - 40.0 * z)
+            let _ = s.line_of(b, "SLIDE", left, room, Look { size: 11.0 * z, pitch: 16.0 * z, bold: true, ink: .Muted })
+            if !caption.is_empty() { let _ = s.line_of(b, caption, left, room, Look { size: 17.0 * z, pitch: 25.0 * z, bold: true }) }
+            for l in lines { let _ = s.line_of(b, l, left, room, Look { size: 14.0 * z, pitch: 21.0 * z }) }
+            s.y += 14.0 * z
+            s.out.marks[slot] = .Ground { at: ui.Rect.new(x, top, w, s.y - top), ink: .Line, radius: 8.0, edge: true }
+            s.y += 16.0 * z
+        },
+        .Signature { lines } => {
+            s.y += 44.0 * z
+            let wide = std.num.min(280.0 * z, w)
+            s.out.marks.push(.Ground { at: ui.Rect.new(x, s.y, wide, 1.0), ink: .Text, radius: 0.0, edge: false })
+            s.y += 6.0 * z
+            for l in lines { let _ = s.line_of(b, l, x, w, Look { size: 14.0 * z, pitch: 20.0 * z }) }
+            s.y += 14.0 * z
+        },
+        .Contents => {
+            for n in 0..b.pages.len() {
+                if b.pages[n].heads.len() == 0 { continue }
+                for h in b.pages[n].heads {
+                    if h.level > 2 { continue }
+                    let deep = (h.level - 1).to_f32() * 20.0 * z
+                    let _ = s.flow(b, [docbook.Run { text: h.words.clone(), to: .Some(.Page { page: n, id: h.id.clone() }) }], x + deep, w - deep, s.body())
+                }
+            }
+            s.y += 11.0 * z
+        },
+        .Folded { title, parts } => {
+            let me = s.fold
+            s.fold += 1
+            let open = s.folds.contains(me)
+            let top = s.y
+            let _ = s.line_of(b, "${if open { "▾" } else { "▸" }}  $title", x, w, Look { size: 14.0 * z, pitch: 24.0 * z, ink: .Muted })
+            s.out.marks.push(.Press { at: ui.Rect.new(x, top, w, s.y - top), act: .Fold(me), label: title.clone() })
+            s.y += 4.0 * z
+            if open { s.parts(b, parts, x + 16.0 * z, w - 16.0 * z) } else { s.fold += folds_in(parts) }
+        },
+    }
+}
+
+/// How many things in here can be folded: the numbers of those after it stay the same.
+priv fn folds_in(parts: Vec<docbook.Part>) -> u64 {
+    let n: u64 = 0
+    for p in parts { match p { .Folded { parts, .. } => n += 1 + folds_in(parts), .Quote { parts } | .Callout { parts, .. } => n += folds_in(parts), .List { items, .. } => for i in items { n += folds_in(i.parts) }, _ => {} } }
+    n
+}
+
+/// Keeps a place for a ground whose height is known later: what lies on it is painted after it.
+priv fn Setter.ground(mut s: Setter) -> u64 { s.out.marks.push(.Ground { at: ui.Rect.new(0.0, 0.0, 0.0, 0.0), ink: .Soft, radius: 0.0, edge: false }); s.out.marks.len() - 1 }
+
+/// `most` is 1 when a picture without a width keeps its own size, and 0 when it fills the room.
+priv fn Setter.figure(mut s: Setter, b: docbook.Book, f: docbook.Figure, x: f32, w: f32, most: f32) {
+    let (pw, ph) = b.size_of(f.picture) ?? (0.0, 0.0)
+    if pw <= 0.0 || ph <= 0.0 { let _ = s.line_of(b, "A picture that cannot be read: ${b.pictures[f.picture].name}", x, w, Look { ink: .Muted, ..s.body() }); return }
+    let wide = if most == 0.0 { w } else if f.width > 0.0 { w * f.width } else { std.num.min(pw * s.z, w) }
+    let left = x + match f.side { .Left => 0.0, .Center => (w - wide) / 2.0, .Right => w - wide }
+    let at = ui.Rect.new(left, s.y, wide, wide * ph / pw)
+    s.out.marks.push(.Image { at, picture: f.picture })
+    let name = if f.caption.is_empty() { b.pictures[f.picture].name.clone() } else { f.caption.clone() }
+    s.out.marks.push(.Press { at, act: .Look(f.picture), label: if name.is_empty() { "Picture" } else { "Picture: $name" } })
+    s.y += at.h + 7.0 * s.z
+    if !f.caption.is_empty() { let _ = s.line_of(b, f.caption, x, w, Look { size: 13.0 * s.z, pitch: 19.0 * s.z, ink: .Muted, side: if most == 0.0 { .Center } else { f.side } }) }
+}
+
+priv fn Setter.code(mut s: Setter, language: str, text: str, x: f32, w: f32) {
+    let z = s.z
+    let (size, pitch, pad) = (13.0 * z, 19.5 * z, 14.0 * z)
+    let one = std.num.max(s.measure("MMMMMMMMMMMMMMMMMMMM", size, ui.FACE_MONO) / 20.0, 1.0)
+    let most = std.num.max((std.f32.floor((w - pad * 2.0) / one)).to_u64(), 8)
+    let slot = s.ground()
+    let top = s.y
+    s.y += pad * 0.85
+    // In the corner of the first line is "Copy".
+    let corner = std.num.min((60.0 / one).to_u64() + 1, most / 2)
+    let room = most - corner
+    for line in docgen.code_lines(text, docgen.code_language(language)) {
+        // A line that is too long goes on in the next one.
+        let at: u64 = 0
+        for p in line {
+            let left = p.text.clone()
+            while !left.is_empty() {
+                let count = std.text.grapheme_count(left)
+                if at >= room { at = 0; s.y += pitch; room = most }
+                let take = std.num.min(count, room - at)
+                let end = if take == count { left.len() } else { cut_at(left, take) }
+                let piece = left[0..end].clone()
+                if !piece.trim().is_empty() { s.out.marks.push(.Words { at: ui.Rect.new(x + pad + one * at.to_f32(), s.y + (pitch - size * 1.2) / 2.0, one * take.to_f32() + 40.0, size * 1.2), text: piece, size, face: ui.FACE_MONO, ink: .Tone(p.tone) }) }
+                at += take
+                left = left[end..].clone()
+            }
+        }
+        s.y += pitch
+        room = most
+    }
+    s.y += pad * 0.85
+    let at = ui.Rect.new(x, top, w, s.y - top)
+    s.out.marks[slot] = .Ground { at, ink: .Soft, radius: 8.0, edge: false }
+    s.out.marks.push(.Said { at, text: text.clone(), heading: false })
+    let copy = ui.Rect.new(x + w - 48.0, top + 6.0, 40.0, 18.0)
+    s.out.marks.push(.Words { at: ui.Rect.new(copy.x + 6.0, copy.y + 2.0, 60.0, 14.0), text: "Copy", size: 11.5, face: ui.FACE_MEDIUM, ink: .Muted })
+    s.out.marks.push(.Press { at: copy, act: .Copy(text.clone()), label: "Copy this code" })
+    s.y += 14.0 * z
+}
+
+/// Where the first `n` characters end.
+priv fn cut_at(s: str, n: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        // A byte that begins a character.
+        if (s.byte(i) & 0xC0) != 0x80 { if seen == n { return i }; seen += 1 }
+    }
+    s.len()
+}
+
+/// Columns are as wide as their longest cell when there is room, and else share it by what they need.
+priv fn Setter.table(mut s: Setter, b: docbook.Book, sides: Vec<docbook.Side>, head: Vec<Vec<docbook.Run>>, rows: Vec<Vec<Vec<docbook.Run>>>, x: f32, w: f32) {
+    let z = s.z
+    let count = head.len()
+    for r in rows { count = std.num.max(count, r.len()) }
+    if count == 0 { return }
+    let normal = Look { size: 14.0 * z, pitch: 21.0 * z }
+    let top_look = Look { bold: true, ..normal }
+    let pad = 10.0 * z
+    let whole: Vec<f32> = Vec.filled(count, 0.0f32)
+    let least: Vec<f32> = Vec.filled(count, 0.0f32)
+    for n in 0..rows.len() + 1 {
+        let cells = if n == 0 { head } else { rows[n - 1] }
+        for c in 0..cells.len() {
+            let (all, long): (f32, f32) = (0.0, 0.0)
+            for a in s.atoms(b, cells[c], if n == 0 { top_look } else { normal }) { all += a.w + if a.gap { normal.size * 0.28 } else { 0.0 }; long = std.num.max(long, a.w) }
+            whole[c] = std.num.max(whole[c], all + pad * 2.0 + 2.0)
+            least[c] = std.num.max(least[c], std.num.min(long, 220.0 * z) + pad * 2.0 + 2.0)
+        }
+    }
+    let (sum, low): (f32, f32) = (0.0, 0.0)
+    for c in 0..count { sum += whole[c]; low += least[c] }
+    let wide: Vec<f32> = Vec.filled(count, 0.0f32)
+    for c in 0..count {
+        wide[c] = if sum <= w { whole[c] + (w - sum) * whole[c] / std.num.max(sum, 1.0) } else if low <= w { least[c] + (w - low) * (whole[c] - least[c]) / std.num.max(sum - low, 1.0) } else { w * least[c] / std.num.max(low, 1.0) }
+    }
+    for n in 0..rows.len() + 1 {
+        let cells = if n == 0 { head } else { rows[n - 1] }
+        if n == 0 && cells.len() == 0 { continue }
+        let slot = if n == 0 { s.ground() } else { 0 }
+        let top = s.y
+        let (at, end) = (x, s.y + normal.pitch)
+        for c in 0..cells.len() {
+            s.y = top + 7.0 * z
+            let look = if n == 0 { top_look } else { normal }
+            look.side = if c < sides.len() { sides[c] } else { .Left }
+            let _ = s.flow(b, cells[c], at + pad, std.num.max(wide[c] - pad * 2.0, 12.0), look)
+            end = std.num.max(end, s.y + 7.0 * z)
+            at += wide[c]
+        }
+        s.y = end
+        if n == 0 { s.out.marks[slot] = .Ground { at: ui.Rect.new(x, top, w, end - top), ink: .Soft, radius: 5.0, edge: false } }
+        s.out.marks.push(.Ground { at: ui.Rect.new(x, end, w, 1.0), ink: .Line, radius: 0.0, edge: false })
+        s.y += 1.0
+    }
+    s.y += 18.0 * z
+}
+
+priv fn Setter.notes(mut s: Setter, b: docbook.Book, notes: Vec<docbook.Note>, w: f32) {
+    if notes.len() == 0 { return }
+    s.y += 20.0 * s.z
+    s.out.marks.push(.Ground { at: ui.Rect.new(0.0, s.y, w * 0.3, 1.0), ink: .Line, radius: 0.0, edge: false })
+    s.y += 14.0 * s.z
+    let was = s.z
+    s.z = was * 0.88
+    for n in notes {
+        s.out.places.push(("fn-${n.name}", s.y))
+        let l = s.body()
+        s.out.marks.push(.Words { at: ui.Rect.new(0.0, s.y + (l.pitch - l.size * 1.2) / 2.0, 40.0, l.size * 1.2), text: "${n.number}.", size: l.size, face: ui.FACE_REGULAR, ink: .Muted })
+        s.parts(b, n.parts, 26.0 * was, w - 26.0 * was)
+    }
+    s.z = was
+}
+
+/// To the page before and the one after, under the text.
+priv fn Setter.ways(mut s: Setter, b: docbook.Book, w: f32) {
+    if b.pages.len() < 2 { return }
+    s.y += 28.0 * s.z
+    s.out.marks.push(.Ground { at: ui.Rect.new(0.0, s.y, w, 1.0), ink: .Line, radius: 0.0, edge: false })
+    s.y += 14.0 * s.z
+    let (top, low, half) = (s.y, s.y, w / 2.0 - 10.0)
+    for (there, page, x, side, word) in [(s.page > 0, if s.page > 0 { s.page - 1 } else { 0 }, 0.0f32, docbook.Side.Left, "← Previous"), (s.page + 1 < b.pages.len(), s.page + 1, w / 2.0 + 10.0, .Right, "Next →")] {
+        if !there { continue }
+        s.y = top
+        let title = b.pages[page].title.clone()
+        let _ = s.line_of(b, word, x, half, Look { size: 12.0 * s.z, pitch: 18.0 * s.z, ink: .Muted, side })
+        let _ = s.line_of(b, title, x, half, Look { size: 15.0 * s.z, pitch: 22.0 * s.z, bold: true, ink: .Link, side })
+        s.out.marks.push(.Press { at: ui.Rect.new(x, top, half, s.y - top), act: .Page { page, id: "" }, label: if side == .Left { "Previous page: $title" } else { "Next page: $title" } })
+        low = std.num.max(low, s.y)
+    }
+    s.y = low
+}

@@ -1,0 +1,188 @@
+/// HTML as a tree: enough of it to read what is in a book. Nothing is run, and nothing is fetched.
+namespace docbook
+
+/// An element, or a text when `tag` is empty. An `svg` keeps its source as its text.
+pub struct Node { pub tag: str = "", pub text: str = "", pub attrs: Vec<(str, str)> = [], pub kids: Vec<u64> = [] }
+
+/// The first node is the root.
+pub struct Doc { pub nodes: Vec<Node> = [] }
+
+const VOID: [str; 14] = ["br", "img", "input", "hr", "meta", "link", "source", "wbr", "col", "area", "base", "embed", "param", "track"]
+
+priv fn is_name(c: u8) -> bool { docgen.is_alnum(c) || c == '-' || c == '_' || c == ':' }
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+/// Finds `</tag` from `at`, in any case.
+priv fn end_of(s: str, tag: str, at: u64) -> u64 {
+    let i = at
+    while true {
+        let x = s.find_from("</", i) catch { _ => return s.len() }
+        if x + 2 + tag.len() <= s.len() && std.text.lower(s[x + 2..s.floor_char_boundary(x + 2 + tag.len())]) == tag { return x }
+        i = x + 2
+    }
+    s.len()
+}
+
+pub fn Doc.parse(s: str) -> Doc {
+    let d = Doc { nodes: [Node { tag: "root" }] }
+    let open: Vec<u64> = [0]
+    let i: u64 = 0
+    while i < s.len() {
+        let at = s.find_from("<", i) ?? s.len()
+        if at > i { d.push(open[open.len() - 1], Node { text: decoded(s[i..at].clone()) }) }
+        if at >= s.len() { break }
+        let after = if at + 1 < s.len() { s.byte(at + 1) } else { 0u8 }
+        if after == '!' || after == '?' {
+            let note = s[at..std.num.min(at + 4, s.len())].len() == 4 && s.byte(at + 2) == '-'
+            i = if note { (s.find_from("-->", at + 4) ?? s.len()) + 3 } else { (s.find_from(">", at) ?? s.len()) + 1 }
+            continue
+        }
+        if after == '/' {
+            let end = s.find_from(">", at) ?? s.len()
+            let tag = std.text.lower(s[at + 2..end]).trim()
+            // One that closes nothing is left out; one that closes something further up closes all in between.
+            let k = open.len()
+            while k > 1 && d.nodes[open[k - 1]].tag != tag { k -= 1 }
+            if k > 1 { open.truncate(k - 1) }
+            i = end + 1
+            continue
+        }
+        if !docgen.is_alnum(after) { d.push(open[open.len() - 1], Node { text: "<" }); i = at + 1; continue }
+        let n = at + 1
+        while n < s.len() && is_name(s.byte(n)) { n += 1 }
+        let node = Node { tag: std.text.lower(s[at + 1..n]) }
+        let shut = false
+        while n < s.len() && s.byte(n) != '>' {
+            let c = s.byte(n)
+            if c == '/' || is_blank(c) { shut = c == '/'; n += 1; continue }
+            let from = n
+            while n < s.len() && !is_blank(s.byte(n)) && s.byte(n) != '=' && s.byte(n) != '>' && s.byte(n) != '/' { n += 1 }
+            if n == from { n += 1; continue }
+            let name = std.text.lower(s[from..n])
+            while n < s.len() && is_blank(s.byte(n)) { n += 1 }
+            if n >= s.len() || s.byte(n) != '=' { node.attrs.push((name, "")); continue }
+            n += 1
+            while n < s.len() && is_blank(s.byte(n)) { n += 1 }
+            if n >= s.len() { break }
+            let quote = s.byte(n)
+            let end = n
+            if quote == '"' || quote == '\'' { n += 1; end = s.find_from(if quote == '"' { "\"" } else { "'" }, n) ?? s.len() } else { while end < s.len() && !is_blank(s.byte(end)) && s.byte(end) != '>' { end += 1 } }
+            node.attrs.push((name, decoded(s[n..end].clone())))
+            n = if quote == '"' || quote == '\'' { std.num.min(end + 1, s.len()) } else { end }
+        }
+        i = std.num.min(n + 1, s.len())
+        let tag = node.tag.clone()
+        if tag == "svg" {
+            // One in another belongs to it.
+            let deep: u64 = 1
+            let end = i
+            while deep > 0 && !shut {
+                let close = end_of(s, "svg", end)
+                let inner = s.find_from("<svg", end) ?? s.len()
+                if close >= s.len() { end = s.len(); break }
+                if inner < close { deep += 1; end = inner + 4 } else { deep -= 1; end = close + 6 }
+            }
+            i = std.num.min(end, s.len())
+            node.text = s[at..i].clone()
+            d.push(open[open.len() - 1], node)
+            continue
+        }
+        if tag == "script" || tag == "style" { let end = end_of(s, tag, i); i = std.num.min((s.find_from(">", end) ?? s.len()) + 1, s.len()); continue }
+        let top = d.nodes[open[open.len() - 1]].tag.clone()
+        if open.len() > 1 && top == tag && docgen.is_one_of(tag, ["li", "p", "td", "th", "tr", "dt", "dd", "option"]) { open.truncate(open.len() - 1) }
+        let me = d.push(open[open.len() - 1], node)
+        if !shut && !docgen.is_one_of(tag, VOID) && open.len() < 200 { open.push(me) }
+    }
+    d
+}
+
+priv fn Doc.push(mut d: Doc, up: u64, n: Node) -> u64 {
+    d.nodes.push(n.clone())
+    let me = d.nodes.len() - 1
+    d.nodes[up].kids.push(me)
+    me
+}
+
+pub fn Doc.attr(d: Doc, n: u64, name: str) -> str {
+    for (k, v) in d.nodes[n].attrs { if k == name { return v.clone() } }
+    ""
+}
+pub fn Doc.has(d: Doc, n: u64, class: str) -> bool { std.text.split_whitespace(d.attr(n, "class")).contains(class) }
+
+/// All text below, as it is written.
+pub fn Doc.text(d: Doc, n: u64) -> str { let out = ""; d.push_text(n, mut out); out }
+priv fn Doc.push_text(d: Doc, n: u64, mut out: str) {
+    let x = d.nodes[n]
+    if x.tag == "svg" { return }
+    if x.tag == "br" { out.push("\n") }
+    if x.tag.is_empty() { out.push(x.text) }
+    for k in x.kids { d.push_text(k, mut out) }
+}
+
+/// Everything below that this is true for, from the top down; what is in one of them is not looked at.
+pub fn Doc.all(d: Doc, n: u64, tag: str, class: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in d.nodes[n].kids {
+        if (tag.is_empty() || d.nodes[k].tag == tag) && !d.nodes[k].tag.is_empty() && (class.is_empty() || d.has(k, class)) { out.push(k) } else { for x in d.all(k, tag, class) { out.push(x) } }
+    }
+    out
+}
+
+const SIGNS: [(str, str); 30] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", "\u{a0}"), ("copy", "©"), ("reg", "®"), ("trade", "™"), ("hellip", "…"),
+    ("mdash", "—"), ("ndash", "–"), ("larr", "←"), ("rarr", "→"), ("uarr", "↑"), ("darr", "↓"), ("bull", "•"), ("middot", "·"), ("times", "×"), ("deg", "°"),
+    ("laquo", "«"), ("raquo", "»"), ("lsquo", "‘"), ("rsquo", "’"), ("ldquo", "“"), ("rdquo", "”"), ("euro", "€"), ("pound", "£"), ("sect", "§"), ("plusmn", "±"),
+]
+
+/// `&amp;` and its kind as the signs that they are.
+pub fn decoded(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let at = s.find_from("&", i) ?? s.len()
+        out.push_str(s[i..at])
+        if at == s.len() { break }
+        let end = s.find_from(";", at) ?? s.len()
+        i = at + 1
+        if end < s.len() && end - at <= 10 {
+            let name = s[at + 1..end].clone()
+            if name.starts_with("#") {
+                let n: Option<u64> = if name.len() > 2 && (name.byte(1) == 'x' || name.byte(1) == 'X') { hex(name[2..]) } else { try std.num.parse_u64(name[1..]) }
+                if n is .Some(c) { if c > 0 && c < 0x110000 && !(c >= 0xD800 && c < 0xE000) { out.push_str(std.text.from_scalar(c.to_u32())); i = end + 1; continue } }
+            }
+            let sign = ""
+            for (k, v) in SIGNS { if k == name { sign = v.clone() } }
+            if !sign.is_empty() { out.push_str(sign); i = end + 1; continue }
+        }
+        out.push_str("&")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn hex(s: str) -> Option<u64> {
+    if s.len() > 6 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() { n = n * 16 + (std.enc.hex_nibble(s.byte(i)) ?? 0).to_u64() }
+    .Some(n)
+}
+
+/// The words of a page, a line for each block that has any.
+pub fn lines_of_html(html: str) -> Vec<str> {
+    let d = Doc.parse(html)
+    let now = ""
+    let out: Vec<str> = []
+    walk(d, 0, mut now, mut out)
+    flush(mut now, mut out)
+    out
+}
+priv fn flush(mut now: str, mut out: Vec<str>) { let line = std.text.join(std.text.split_whitespace(now), " "); if !line.is_empty() { out.push(line) }; now = "" }
+priv fn walk(d: Doc, n: u64, mut now: str, mut out: Vec<str>) {
+    let x = d.nodes[n]
+    if docgen.is_one_of(x.tag, ["head", "svg", "title"]) { return }
+    if x.tag.is_empty() { now.push(x.text); return }
+    let line = !docgen.is_one_of(x.tag, ["span", "b", "strong", "i", "em", "a", "code", "small", "sub", "sup", "u", "mark"])
+    if line { flush(mut now, mut out) }
+    for k in x.kids { walk(d, k, mut now, mut out) }
+    if line { flush(mut now, mut out) }
+}

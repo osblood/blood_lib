@@ -1,0 +1,188 @@
+/// A slide, an HTML page of its own, inside the page of a book. Its style counts only inside its own frame.
+namespace docgen
+
+/// A screen of 1920 wide in the column of a book.
+priv const SLIDE_SCALE: f64 = 0.36
+priv const PICTURE_ENDS: [str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"]
+
+/// A slide that is a picture becomes one. `printed`: also a slide of HTML that names a picture for paper, `fallback=`.
+pub fn slides_as_pictures(content: str, printed: bool) -> str {
+    if !content.contains("mdbooklet:slide") { return content.clone() }
+    let f = Fences {}
+    let out: Vec<str> = []
+    for line in content.split("\n") {
+        let shown = line.clone()
+        if !f.hides(line) {
+            if directive(line) is .Some(d) {
+                if d.0 == "slide" {
+                    let a = attributes(d.1)
+                    let src = attribute(a, "src") ?? ""
+                    let other = attribute(a, "fallback") ?? ""
+                    let pick = if is_one_of(std.text.lower(ext_of(src)), PICTURE_ENDS) { src } else if printed { other } else { "" }
+                    if !pick.is_empty() {
+                        let more = ""
+                        for (k, to) in [("width", "width"), ("align", "align"), ("caption", "caption_text")] { if attribute(a, k) is .Some(v) { more.push(" $to=\"$v\"") } }
+                        let alt = (attribute(a, "caption") ?? "Slide").replace("[", "\\[").replace("]", "\\]")
+                        shown = "<!-- mdbooklet:image$more -->\n\n![$alt](<$pick>)"
+                    }
+                }
+            }
+        }
+        out.push(shown)
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn scale_of(width: str) -> f64 {
+    let w = width.trim()
+    if w.ends_with("%") { let n = std.num.parse_f64(w[0..w.len() - 1]) catch { _ => return SLIDE_SCALE }; return std.num.clamp(SLIDE_SCALE * n / 100.0, 0.02, 1.0) }
+    if w.ends_with("px") { let n = std.num.parse_f64(w[0..w.len() - 2]) catch { _ => return SLIDE_SCALE }; return std.num.clamp(n / 1920.0, 0.02, 1.0) }
+    SLIDE_SCALE
+}
+
+priv fn n4(x: f64) -> str { std.text.fmt_f64_fixed(x, 4) }
+
+/// The slide in a frame. Nothing when the page holds nothing. `pictures` are put in by who calls.
+pub fn slide_figure(html: str, args: Vec<(str, str)>, nth: u64) -> Option<str> {
+    let scope = "hero-slide-embed-$nth"
+    let css: Vec<str> = []
+    for s in between_all(html, "style") { css.push(scoped(without_notes(s), scope)) }
+    let bodies = between_all(html, "body")
+    let body = if bodies.len() > 0 { bodies[0].clone() } else { bare_body(html) }
+    if body.trim().is_empty() { return .None }
+    let k = scale_of(attribute(args, "width") ?? "")
+    let align = match attribute(args, "align") ?? "" { "left" => "left", "right" => "right", _ => "center" }
+    let frame = "hero-slide-frame-$nth"
+    let caption = attribute(args, "caption") ?? ""
+    let under = if caption.trim().is_empty() { "" } else { "<figcaption class=\"mdbooklet-slide-caption\" style=\"font-size:0.9em;opacity:0.75;margin-top:0.4em\">${esc(caption)}</figcaption>" }
+    .Some("<figure class=\"mdbooklet-slide\" style=\"text-align:$align;margin:1.2em 0\"><style>.$frame{--hero-slide-scale:${n4(k)}}@media (max-width:860px){.$frame{--hero-slide-scale:${n4(k * 0.78)}}}@media (max-width:560px){.$frame{--hero-slide-scale:${n4(k * 0.53)}}}$FRAME_CSS\n${std.text.join(css, "\n")}</style><div class=\"hero-slide-frame $frame\"><div class=\"hero-slide-scale\"><div class=\"hero-slide-embed $scope\">$body</div></div></div>$under</figure>")
+}
+
+priv const FRAME_CSS: str = ".hero-slide-frame{display:inline-block;vertical-align:top;position:relative;overflow:hidden;max-width:100%;border:1px solid rgba(128,128,128,0.35);border-radius:6px;width:calc(1920px * var(--hero-slide-scale));height:calc(1080px * var(--hero-slide-scale))}.hero-slide-scale{width:1920px;height:1080px;transform:scale(var(--hero-slide-scale));transform-origin:top left}.hero-slide-embed{width:1920px;height:1080px;overflow:hidden;position:relative;box-sizing:border-box}"
+
+/// What stands between `<tag ..>` and `</tag>`, each time.
+priv fn between_all(html: str, tag: str) -> Vec<str> {
+    let low = std.text.lower(html)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < low.len() {
+        let at = low.find_from("<$tag", i) catch { _ => break }
+        let next = at + tag.len() + 1
+        if next >= low.len() || is_alnum(low.byte(next)) || low.byte(next) == '-' { i = next; continue }
+        let open = low.find_from(">", next) catch { _ => break }
+        let end = low.find_from("</$tag", open) catch { _ => break }
+        out.push(html[open + 1..end].clone())
+        i = end + 1
+    }
+    out
+}
+
+/// A page without `<body>`: all but its head, its style and its shell.
+priv fn bare_body(html: str) -> str {
+    let out = html.clone()
+    for tag in ["head", "style"] { for x in between_all(out, tag) { out = out.replace(x, "") } }
+    let kept = ""
+    let i: u64 = 0
+    while i < out.len() {
+        let at = out.find_from("<", i) ?? out.len()
+        kept.push(out[i..at])
+        if at == out.len() { break }
+        let end = out.find_from(">", at) ?? (out.len() - 1)
+        let word = std.text.lower(out[at..end + 1])
+        let shell = false
+        for t in ["<!doctype", "<html", "</html", "<head>", "<head ", "</head", "<style", "</style"] { if word.starts_with(t) { shell = true } }
+        if !shell { kept.push(out[at..end + 1]) }
+        i = end + 1
+    }
+    kept
+}
+
+priv fn without_notes(css: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < css.len() {
+        let at = css.find_from("/*", i) ?? css.len()
+        out.push(css[i..at])
+        if at == css.len() { break }
+        i = (css.find_from("*/", at + 2) ?? (css.len() - 2)) + 2
+    }
+    out
+}
+
+/// Where the text ends that begins at `i`, up to one of `ends` that is not in quotes or brackets.
+priv fn up_to(s: str, i: u64, ends: str) -> u64 {
+    let at = i
+    let deep: i64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        if c == '"' || c == '\'' { at += 1; while at < s.len() && s.byte(at) != c { at += if s.byte(at) == '\\' { 2u64 } else { 1 } }; at += 1; continue }
+        if deep <= 0 && ends.contains(s[at..at + 1]) { return at }
+        if c == '(' || c == '[' { deep += 1 } else if c == ')' || c == ']' { deep -= 1 }
+        at = s.floor_char_boundary(at + 1)
+        if at < s.len() && s.byte(at) >= 0x80 { while at < s.len() && s.byte(at) >= 0x80 { at += 1 } }
+    }
+    s.len()
+}
+
+/// The rules of a style sheet, each only inside `.scope`.
+pub fn scoped(css: str, scope: str) -> str {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < css.len() {
+        let open = up_to(css, i, "{;")
+        let head = css[i..open].trim()
+        if open >= css.len() { break }
+        if css.byte(open) == ';' { if !head.is_empty() { out.push("$head;") }; i = open + 1; continue }
+        // The end of the block: as many closing braces as opening ones.
+        let end = open + 1
+        let deep: u64 = 1
+        while end < css.len() {
+            end = up_to(css, end, "{}")
+            if end >= css.len() { break }
+            if css.byte(end) == '{' { deep += 1 } else { deep -= 1 }
+            if deep == 0 { break }
+            end += 1
+        }
+        let body = css[open + 1..std.num.min(end, css.len())].clone()
+        i = end + 1
+        let low = std.text.lower(head)
+        if low.starts_with("@") {
+            let plain = low.contains("keyframes") || low.starts_with("@font-face") || low.starts_with("@page")
+            out.push("$head{${if plain { body } else { scoped(body, scope) }}}")
+            continue
+        }
+        let all: Vec<str> = []
+        let k: u64 = 0
+        while k < head.len() {
+            let e = up_to(head, k, ",")
+            let one = head[k..e].trim()
+            if !one.is_empty() { let s = scoped_selector(one, scope); if !all.contains(s) { all.push(s) } }
+            k = e + 1
+        }
+        if all.len() > 0 { out.push("${std.text.join(all, ",")}{$body}") }
+    }
+    std.text.join(out, "\n")
+}
+
+/// `.a b` is `.scope .a b`. The page itself, `:root`, `html` and `body`, is the frame; `[data-bs-theme=..]` stays before it.
+priv fn scoped_selector(sel: str, scope: str) -> str {
+    let rest: str = sel.trim().clone()
+    let before = ""
+    let peeled = false
+    while !rest.is_empty() {
+        let e = up_to(rest, 0, " \t\n\r>+~")
+        let word = rest[0..e].clone()
+        let marks: Option<str> = .None
+        for base in [":root", "html", "body"] {
+            if word.starts_with(base) && (word.len() == base.len() || !(is_alnum(word.byte(base.len())) || word.byte(base.len()) == '-' || word.byte(base.len()) == '_')) { marks = .Some(word[base.len()..].clone()); break }
+        }
+        if marks is .None && (word.starts_with("[data-bs-theme") || word.starts_with("[data-theme")) { marks = .Some(word.clone()) }
+        let .Some(m) = marks else { break }
+        peeled = true
+        before.push(m)
+        rest = rest[e..].trim().clone()
+        if rest.starts_with(">") || rest.starts_with("+") || rest.starts_with("~") { break }
+    }
+    if !peeled { return ".$scope $rest" }
+    "${if before.is_empty() { "" } else { "$before " }}.$scope${if rest.is_empty() { "" } else { " $rest" }}"
+}

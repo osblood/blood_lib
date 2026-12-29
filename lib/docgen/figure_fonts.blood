@@ -1,0 +1,262 @@
+/// The fonts that figures are drawn in, and putting them in an SVG so that it looks the same everywhere.
+namespace docgen
+
+pub struct FigureFont { pub key: str, pub name: str, pub fallback: str, pub use_for: str, pub faces: str }
+
+/// The font for characters that a font does not have.
+priv const SPARE: str = "dejavusans"
+priv const SPARE_NAME: str = "Hero Fallback"
+pub const FIRST_FONT: str = "poppins"
+priv const SANS: str = "Helvetica, Arial, sans-serif"
+priv const SIX: str = "regular semibold bold italic semibolditalic bolditalic"
+priv const FOUR: str = "regular bold italic bolditalic"
+
+priv fn font_of(key: str, name: str, fallback: str, use_for: str, faces: str) -> FigureFont { FigureFont { key: key.clone(), name: name.clone(), fallback: fallback.clone(), use_for: use_for.clone(), faces: faces.clone() } }
+
+pub fn figure_fonts() -> Vec<FigureFont> {
+    [
+        font_of("inter", "Inter", SANS, "business, tech, SaaS, pitch decks; clean and modern", SIX),
+        font_of("roboto", "Roboto", SANS, "business, data, professional", SIX),
+        font_of("montserrat", "Montserrat", SANS, "titles, marketing, creative; geometric, 5% wider than Inter", SIX),
+        font_of("opensans", "Open Sans", SANS, "body text, information-heavy slides", SIX),
+        font_of("lato", "Lato", SANS, "business, education; warm humanist (no semibold: uses bold)", FOUR),
+        font_of("poppins", "Poppins", SANS, "creative, branding, modern; rounded geometric", SIX),
+        font_of("merriweather", "Merriweather", "Georgia, serif", "storytelling, editorial, academic; serif", SIX),
+        font_of("gelasio", "Gelasio", "Georgia, serif", "open stand-in for Georgia (same widths); editorial, formal", SIX),
+        font_of("selawik", "Selawik", "'Segoe UI', Helvetica, Arial, sans-serif", "open stand-in for Segoe UI (same widths); tech, corporate (no italic)", "regular semibold bold"),
+        font_of("dejavusans", "DejaVu Sans", "Verdana, sans-serif", "open stand-in for Verdana; wide, data-heavy", FOUR),
+        font_of("liberationsans", "Liberation Sans", "Arial, Helvetica, sans-serif", "same widths as Arial / Helvetica", FOUR),
+        font_of("liberationserif", "Liberation Serif", "'Times New Roman', Times, serif", "same widths as Times", FOUR),
+        font_of("liberationmono", "Liberation Mono", "'Courier New', Courier, monospace", "same widths as Courier", FOUR),
+    ]
+}
+
+/// The fonts that an SVG may name, but for those that `family_of` knows.
+priv const FIGURE_NAMES: [(str, str); 8] = [("poppins", "poppins"), ("roboto", "roboto"), ("montserrat", "montserrat"), ("open sans", "opensans"), ("lato", "lato"), ("merriweather", "merriweather"), ("gelasio", "gelasio"), ("dejavu sans", "dejavusans")]
+
+pub fn figure_font(key: str) -> FigureFont fails { Trouble } {
+    let k = std.text.lower(key.trim())
+    let all = figure_fonts()
+    for f in all { if f.key == k { return f.clone() } }
+    fail Trouble { text: "unknown font \"$k\"; supported: ${std.text.join([f.key.clone() for f in all], ", ")}" }
+}
+
+pub fn FigureFont.file(f: FigureFont, face: str) -> str { "svg_fonts/${f.key}/$face.ttf" }
+
+/// The face nearest to a weight.
+pub fn FigureFont.face(f: FigureFont, weight: u64, italic: bool) -> str {
+    let all = f.faces.split(" ")
+    let slanted = italic && all.contains("italic")
+    let best = "regular"
+    let far: u64 = 10_000
+    // The heavier one first: that is taken when two are as near.
+    for (name, w) in [("bold", 700u64), ("semibold", 600), ("regular", 400)] {
+        let full = if !slanted { name.clone() } else if name == "regular" { "italic" } else { "${name}italic" }
+        let d = if w > weight { w - weight } else { weight - w }
+        if all.contains(full) && d < far { far = d; best = full }
+    }
+    best
+}
+
+/// How far a letter of plain text goes on average, by size.
+pub fn FigureFont.char_width(f: FigureFont, weight: u64) -> f64 needs { assets.Inside } {
+    let .Some(font) = pdf_writer.Font.open(assets.bytes(f.file(f.face(weight, false)))) else { return 0.55 }
+    let (sum, n) = (0.0f64, 0u64)
+    for c in "Concentration or commons: the machine drafts, the community decides. 90% of tasks run locally on one US$$2,000 module for 50+ people. Own your home, not rent from a distant data centre.".chars() {
+        let g = font.glyph(c)
+        if g != 0 { sum += font.advance(g).to_f64(); n += 1 }
+    }
+    if n == 0 { 0.55 } else { sum / n.to_f64() / 1000.0 }
+}
+
+/// The file names that a system looks for, with the face of each.
+pub fn FigureFont.files(f: FigureFont) -> Vec<(str, str)> {
+    let stem = f.name.replace(" ", "")
+    let out: Vec<(str, str)> = []
+    for face in f.faces.split(" ") {
+        let style = match face { "regular" => "Regular", "semibold" => "SemiBold", "bold" => "Bold", "italic" => "Italic", "semibolditalic" => "SemiBoldItalic", _ => "BoldItalic" }
+        out.push(("$stem-$style.ttf", f.file(face)))
+    }
+    out
+}
+
+/// What an SVG says of its texts: the characters for each weight and slant, and the font of each text.
+priv struct Used { weight: u64, italic: bool, chars: Vec<u32> }
+priv struct Said { uses: Vec<Used> = [], texts: Vec<(str, str)> = [] }
+priv struct OpenTag { name: str, weight: u64, italic: bool, family: str }
+
+priv fn weight_from(value: str, up: u64) -> u64 { match value.trim() { "" => up, "bold" => 700, "normal" => 400, _ => std.num.parse_u64(value.trim()) ?? up } }
+
+priv fn svg_texts(svg: str) -> Said fails { Trouble } { try { read_texts(svg)? } catch { _ => fail Trouble { text: "not well-formed XML" } } }
+
+priv fn read_texts(svg: str) -> Said fails { xml.Error } {
+    let out = Said {}
+    let open: Vec<OpenTag> = [OpenTag { name: "", weight: 400, italic: false, family: "" }]
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(svg))
+    s.finish()
+    while s.next()? is .Token { token } {
+        let b = s.buffer()
+        match token.kind {
+            .StartTag => {
+                let up = open[open.len() - 1].clone()
+                up.name = std.text.from_utf8_lossy(token.local(b))
+                let all = token.attrs(b)
+                while all.next(b) is .Some(a) {
+                    let v = a.value(b)
+                    match std.text.from_utf8_lossy(a.local(b)) { "font-weight" => up.weight = weight_from(v, up.weight), "font-style" => up.italic = v == "italic", "font-family" => up.family = v, _ => {} }
+                }
+                open.push(up)
+            },
+            .EndTag => { if open.len() > 1 { let _: Option<OpenTag> = try open.pop() } },
+            .Text | .Cdata => {
+                let o = open[open.len() - 1].clone()
+                if o.name != "text" && o.name != "tspan" { continue }
+                let text = if token.kind is .Text { xml.decode(token.content(b)) } else { std.text.from_utf8_lossy(token.content(b)) }
+                if !text.trim().is_empty() { out.texts.push((text.clone(), o.family.clone())) }
+                let at: Option<u64> = .None
+                for i in 0..out.uses.len() { if out.uses[i].weight == o.weight && out.uses[i].italic == o.italic { at = .Some(i) } }
+                let n = if at is .Some(i) { i } else { out.uses.push(Used { weight: o.weight, italic: o.italic, chars: [] }); out.uses.len() - 1 }
+                for c in text.chars() { let x: u32 = c; if x >= 32 && !out.uses[n].chars.contains(x) { out.uses[n].chars.push(x) } }
+            },
+            _ => {},
+        }
+    }
+    out.uses.sort_by { a, b => (a.weight + if a.italic { 10_000 } else { 0 }).cmp(b.weight + if b.italic { 10_000 } else { 0 }) }
+    out
+}
+
+/// The SVG without the fonts that `embed_font` put in.
+pub fn without_fonts(svg: str) -> str {
+    let out = svg.clone()
+    let from: u64 = 0
+    while (try out.find_from("<defs><style>@font-face", from)).ok() is .Some(at) {
+        let end = out.find_from("</style></defs>", at) ?? (return out)
+        if out[at + 14..end].contains("<") { from = at + 1; continue }
+        out = "${out[..at]}${out[end + 15..]}"
+        from = at
+    }
+    out
+}
+
+/// Every `font-family`, as an attribute or in a style, becomes this one.
+priv fn with_family(svg: str, family: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    while (try svg.find_from("font-family", done)).ok() is .Some(at) {
+        let i = at + 11
+        out.push_str(svg[done..i])
+        while i < svg.len() && std.text.is_ascii_space(svg.byte(i)) { i += 1 }
+        done = i
+        if i >= svg.len() { break }
+        let mark = svg.byte(i)
+        i += 1
+        while i < svg.len() && std.text.is_ascii_space(svg.byte(i)) { i += 1 }
+        if mark == '=' && i < svg.len() && (svg.byte(i) == '"' || svg.byte(i) == '\'') {
+            let q = svg.byte(i)
+            i += 1
+            while i < svg.len() && svg.byte(i) != q { i += 1 }
+            out.push_str("=\"$family\"")
+            done = std.num.min(i + 1, svg.len())
+        } else if mark == ':' {
+            while i < svg.len() && svg.byte(i) != ';' && svg.byte(i) != '"' && svg.byte(i) != '<' && svg.byte(i) != '}' { i += 1 }
+            out.push_str(":$family")
+            done = i
+        }
+    }
+    out.push_str(svg[done..])
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn rule_of(name: str, u: Used, font: pdf_writer.Font, chars: Vec<u32>) -> str {
+    let .Some(bytes) = font.web(chars) else { return "" }
+    "@font-face{font-family:'$name';font-weight:${u.weight};font-style:${if u.italic { "italic" } else { "normal" }};src:${data_url(bytes)} format('woff2')}"
+}
+priv fn data_url(bytes: Vec<u8>) -> str { "url(${data_uri(bytes, "font/woff2")})" }
+
+/// Puts the letters of this font that the SVG uses in it, and lets all its texts use them.
+pub fn embed_font(svg: str, f: FigureFont) -> str needs { assets.Inside } fails { Trouble } {
+    let family = "'${f.name}', '$SPARE_NAME', ${f.fallback}"
+    let s = with_family(without_fonts(svg), family)
+    let at = s.find("<svg") catch { _ => fail Trouble { text: "no <svg> element" } }
+    let end = s.find_from(">", at) catch { _ => fail Trouble { text: "no <svg> element" } }
+    let tag = s[at..end + 1].clone()
+    if !tag.contains("font-family") { tag = "<svg font-family=\"$family\"${tag[4..]}" }
+    let rules = ""
+    let spare = figure_font(SPARE)?
+    for u in svg_texts(s)?.uses {
+        let .Some(font) = pdf_writer.Font.open(assets.bytes(f.file(f.face(u.weight, u.italic)))) else { continue }
+        let own = u.chars.filter { c => font.glyph(c) != 0 }
+        let other = u.chars.filter { c => font.glyph(c) == 0 }
+        rules.push(rule_of(f.name, u, font, own))
+        if other.len() > 0 && f.key != SPARE && pdf_writer.Font.open(assets.bytes(spare.file(spare.face(u.weight, u.italic)))) is .Some(more) { rules.push(rule_of(SPARE_NAME, u, more, other)) }
+    }
+    "${s[..at]}$tag${if rules.is_empty() { "" } else { "<defs><style>$rules</style></defs>" }}${s[end + 1..]}"
+}
+
+/// What of an SVG would still be drawn in another font, or comes from outside. Nothing when all is well.
+pub fn font_problems(svg: str, f: FigureFont) -> Vec<str> fails { Trouble } {
+    let out: Vec<str> = []
+    let faces: Map<str, pdf_writer.Font> = Map.new()
+    let from: u64 = 0
+    while (try svg.find_from("@font-face{font-family:'", from)).ok() is .Some(at) {
+        let end = svg.find_from("}", at) ?? svg.len()
+        let rule = svg[at + 24..end].clone()
+        from = end
+        let name = rule[..rule.find("'") ?? 0].clone()
+        if name != f.name && name != SPARE_NAME { out.push("@font-face for \"$name\", expected \"${f.name}\"") }
+        let a = (rule.find("base64,") catch { _ => continue }) + 7
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(rule[a..rule.find_from(")", a) ?? rule.len()]), .Standard) catch { _ => fail Trouble { text: "embedded font is not base64" } }
+        let .Some(font) = pdf_writer.Font.from_web(bytes) else { fail Trouble { text: "embedded font is not a readable WOFF2" } }
+        faces.insert("$name ${after(rule, "font-weight:")} ${after(rule, "font-style:")}", font)
+    }
+    let said = svg_texts(svg)?
+    for u in said.uses {
+        let label = "${u.weight}${if u.italic { " italic" } else { "" }}"
+        let key = "${u.weight} ${if u.italic { "italic" } else { "normal" }}"
+        if !faces.contains("${f.name} $key") { out.push("no embedded face for $label"); continue }
+        let missing = ""
+        for c in u.chars {
+            let has = false
+            for name in [f.name.clone(), SPARE_NAME.clone()] { if faces.get_view("$name $key") is .Some(face) && face.glyph(c) != 0 { has = true } }
+            if !has && c != 32 && c != 160 { missing.push(std.text.from_scalar(c)) }
+        }
+        if !missing.is_empty() { out.push("$label: characters not in the embedded font: \"$missing\"") }
+    }
+    for (text, family) in said.texts { if !family.starts_with("'${f.name}'") { out.push("text \"${text[..text.floor_char_boundary(std.num.min(text.len(), 30))]}\" uses font-family \"$family\"") } }
+    let outside: Vec<str> = []
+    for (mark, stop) in [("url(", ")"), ("href=\"", "\"")] {
+        let at: u64 = 0
+        while (try svg.find_from(mark, at)).ok() is .Some(i) {
+            let a = i + mark.len()
+            let b = svg.find_from(stop, a) ?? svg.len()
+            let to = svg[a..b].clone().replace("\"", "").replace("'", "").clone()
+            if !to.starts_with("data:") && !to.starts_with("#") && outside.len() < 3 { outside.push(to) }
+            at = b
+        }
+    }
+    if outside.len() > 0 { out.push("references outside the file: ${std.text.join(outside, ", ")}") }
+    out
+}
+
+/// The value after a name in a style, up to the `;`.
+priv fn after(rule: str, name: str) -> str { let a = (rule.find(name) catch { _ => return "" }) + name.len(); rule[a..rule.find_from(";", a) ?? rule.len()].clone() }
+
+/// A picture (PNG) of an SVG on white, with all its texts in this font.
+pub fn picture_of(svg: str, f: FigureFont, scale: f32) -> Vec<u8> needs { assets.Inside } fails { Trouble } {
+    let family = "'${f.name}'"
+    let s = with_family(without_fonts(svg), family)
+    let at = s.find("<svg") catch { _ => fail Trouble { text: "no <svg> element" } }
+    let end = s.find_from(">", at) ?? s.len()
+    if !s[at..end].contains("font-family") { s = "${s[..at]}<svg font-family=\"$family\"${s[at + 4..]}" }
+    let paper = Paper {}
+    let .Some(d) = read_svg(std.bytes.of_str(s), mut paper) else { fail Trouble { text: "the SVG does not parse" } }
+    let ground: Mark = .Fill { path: [([(0.0, 0.0), (d.w, 0.0), (d.w, d.h), (0.0, d.h)], true)], ink: pdf_writer.Ink { red: 255, green: 255, blue: 255 }, alpha: 1.0, holes: false }
+    let marks: Vec<Mark> = [ground]
+    for m in d.marks { marks.push(m.clone()) }
+    let .Some(png) = (Drawing { w: d.w, h: d.h, marks }).png(paper, scale) else { fail Trouble { text: "the picture could not be made" } }
+    png
+}
+
+/// Whether this is a drawing that can be shown.
+pub fn is_svg(svg: str) -> bool needs { assets.Inside } { let paper = Paper {}; read_svg(std.bytes.of_str(svg), mut paper) is .Some(_) }

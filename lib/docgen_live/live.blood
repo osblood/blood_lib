@@ -1,0 +1,53 @@
+/// `docgen.Elsewhere` over the binary sockets of the services of this Hero.
+namespace docgen_live
+
+/// `who` is the name of the program that asks. A service that does not answer is a `Trouble`, and the book says so.
+pub layer Services(who: str): docgen.Elsewhere needs { std.sys.Net, std.sys.Env } {
+    fn convert(text: str, was: str, wanted: str) -> str fails { docgen.Trouble } {
+        let r = converted(who, text, was, wanted) catch { rpcbin.Fault { text, .. } => fail docgen.Trouble { text: "hero_reflex: $text" } }
+        if r.errors.len() > 0 { fail docgen.Trouble { text: "not a valid $was: ${std.text.join(r.errors, "; ")}" } }
+        if r.content.trim().is_empty() { fail docgen.Trouble { text: "hero_reflex returned an empty conversion" } }
+        r.content
+    }
+    fn forge_report(ask: docgen.ForgeAsk) -> Vec<(str, str)> fails { docgen.Trouble } {
+        let r = reported(who, ask) catch { rpcbin.Fault { text, .. } => fail docgen.Trouble { text: "hero_forge_api_server: $text" } }
+        [(f.path.clone(), f.content.clone()) for f in r.files]
+    }
+}
+
+/// A session at a service of this Hero. Close it with `leave`.
+pub fn open_at(who: str, name: str) -> rpcbin.Peer needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let ask = rpcbin.LocalSession { r#service: name.clone(), clients: [rpcbin.ClientVersion { r#service: who.clone(), commit: rpcbin.Bin { bytes: [] } }] }
+    let opened = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_open_local(ask)? }
+    rpcbin.Peer { r#service: name.clone(), path: rpcbin.socket_of(name), session: opened.rpc_session.bytes }
+}
+
+pub fn leave(peer: rpcbin.Peer) needs { std.sys.Net, std.sys.Env } {
+    let _ = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() }) ?? false }
+}
+
+priv fn form_of(name: str) -> reflex.DocFormat { match name { "hflow" => .Hflow, "jsflow" => .Jsflow, "pyflow" => .Pyflow, _ => .Tomlflow } }
+
+priv fn converted(who: str, text: str, was: str, wanted: str) -> reflex.FlowConvertResult needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let peer = open_at(who, "hero_reflex")?
+    defer { leave(peer) }
+    provide { reflex.DefineCalls.Remote(peer) } { reflex.DefineCalls.flow_convert(reflex.FlowConvertArgs { r#from: form_of(was), to: form_of(wanted), content: text.clone() })? }
+}
+
+priv fn said(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+/// What `report_md` is asked. Nothing said of the period: that of the newest snapshot.
+pub fn request_of(a: docgen.ForgeAsk) -> forge_report.ReportRequest {
+    let timed = a.days is .Some(_) || !a.start.is_empty() || !a.end.is_empty()
+    forge_report.ReportRequest {
+        snapshot: said(a.snapshot), title: said(a.title), overview: said(a.overview), depth: if a.book { .Book } else { .Page },
+        period: if timed { .Some(forge_report.Period { start: said(a.start), end: said(a.end), days: a.days }) } else { .None },
+        r#scope: forge_report.ReportScope { kind: match a.scope { "group" => .Group, "user" => .User, _ => .All }, name: said(a.name) },
+    }
+}
+
+priv fn reported(who: str, ask: docgen.ForgeAsk) -> forge_report.ReportBundle needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let peer = open_at(who, "hero_forge_api_server")?
+    defer { leave(peer) }
+    provide { forge_report.ReportCalls.Remote(peer) } { forge_report.ReportCalls.report_md(request_of(ask))? }
+}

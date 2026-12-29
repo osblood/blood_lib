@@ -1,0 +1,11 @@
+/// `docbook`: a book as pages that a program can show, from a folder of Markdown or from an ebook that was made. How: README.md.
+Package {
+    name: "docbook"
+    deps: [
+        Dep { name: "docgen", source: .Path { path: "../docgen" }, caps: [.Fs, .Clock], allow_ffi: true }
+        Dep { name: "docgen_assets", source: .Path { path: "../docgen_assets" }, allow_ffi: true }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}

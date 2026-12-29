@@ -1,0 +1,516 @@
+/// Lines `!!name key:value` that bring pages from elsewhere: another book, a contract, flows, apps, a report
+/// on the forge.
+namespace docgen
+
+/// A page that is in no file. `path` is where it would stand.
+pub struct Extra { pub path: str, pub content: str, pub had_heading: bool }
+
+pub struct Expanded {
+    pub host: str
+    /// The page of the macro has no heading of its own: its text went to the first page that was brought.
+    pub absorbed: bool = false
+    pub pages: Vec<Extra> = []
+    pub warnings: Vec<str> = []
+}
+
+/// Where the macros look: the root of the code, the home of `~`, and what was found there.
+pub struct Around { pub code: str = "", pub home: str = "", pub looked: bool = false, pub found: Vec<Collection> = [], pub busy: Vec<str> = [] }
+
+priv const BREAK: str = "<!-- mdbooklet:page-break -->"
+
+priv fn trouble(text: str) -> Trouble { Trouble { text: text.clone() } }
+
+/// `key:value key:'some words'`.
+pub fn macro_args(raw: str) -> Vec<(str, str)> fails { Trouble } {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    while true {
+        while i < raw.len() && (raw.byte(i) == ' ' || raw.byte(i) == '\t') { i += 1 }
+        if i >= raw.len() { break }
+        let colon = i
+        while colon < raw.len() && raw.byte(colon) != ':' && raw.byte(colon) != ' ' { colon += 1 }
+        let key: str = raw[i..colon].clone()
+        if colon >= raw.len() || raw.byte(colon) != ':' || key.is_empty() { fail trouble("expected key:value, found `$key`") }
+        let from = colon + 1
+        let end = from
+        if from < raw.len() && raw.byte(from) == '\'' {
+            from += 1
+            end = raw.find_from("'", from) catch { _ => fail trouble("unclosed quote in $key:") }
+            i = end + 1
+        } else {
+            while end < raw.len() && raw.byte(end) != ' ' && raw.byte(end) != '\t' { end += 1 }
+            i = end
+        }
+        if attribute(out, key) is .Some(_) { fail trouble("$key: given twice") }
+        out.push((key, raw[from..end].clone()))
+    }
+    out
+}
+
+pub struct Args { all: Vec<(str, str)> }
+pub fn Args.get(a: Args, name: str) -> str { attribute(a.all, name) ?? "" }
+pub fn Args.only(a: Args, names: [str]) fails { Trouble } {
+    for (k, _) in a.all { if !is_one_of(k, names) { fail trouble("unknown argument $k: (allowed: ${std.text.join(names.to_vec(), ", ")})") } }
+}
+pub fn Args.flag(a: Args, name: str, normal: bool) -> bool fails { Trouble } {
+    let .Some(v) = attribute(a.all, name) else { return normal }
+    match v { "true" | "yes" | "1" => true, "false" | "no" | "0" => false, _ => fail trouble("$name:$v is not a boolean (use true or false)") }
+}
+
+/// A line that is a macro: its name and what follows.
+priv fn macro_line(line: str) -> Option<(str, str)> {
+    if !line.starts_with("!!") || line.len() < 3 { return .None }
+    let n: u64 = 2
+    while n < line.len() && (line.byte(n) == '_' || is_digit(line.byte(n)) || (line.byte(n) >= 'a' && line.byte(n) <= 'z')) { n += 1 }
+    if n == 2 || is_digit(line.byte(2)) || line.byte(2) == '_' { return .None }
+    if n < line.len() && line.byte(n) != ' ' && line.byte(n) != '\t' { return .None }
+    .Some((line[2..n].clone(), line[n..].trim()))
+}
+
+/// The page without its macros, and the pages they bring.
+pub fn expand_macros(content: str, page: str, mut around: Around) -> Expanded needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    if !content.contains("!!") { return Expanded { host: content.clone() } }
+    let out = Expanded { host: "" }
+    let kept: Vec<str> = []
+    let f = Fences {}
+    let nr: u64 = 0
+    for line in lines_of(content) {
+        nr += 1
+        let read: Option<(str, str)> = if f.hides(line) { .None } else { macro_line(line) }
+        let .Some((name, raw)) = read else { kept.push(line.to_owned()); continue }
+        let at = "$page:$nr: !!$name"
+        let made = one_macro(name, raw, page, mut around, mut out.warnings) catch { e => fail trouble("$at: ${e.text}") }
+        let .Some(pages) = made else { out.warnings.push("$at: this macro is not made yet, and is left as it is written"); kept.push(line.to_owned()); continue }
+        kept.push("")
+        for p in pages {
+            let path = p.path.clone()
+            let n: u64 = 2
+            while true {
+                let twice = false
+                for q in out.pages { if q.path == path { twice = true } }
+                if !twice { break }
+                path = "${folder_of(p.path)}/${stem_of(p.path)}_$n.md"
+                n += 1
+            }
+            out.pages.push(Extra { path, content: p.content.clone(), had_heading: p.had_heading })
+        }
+    }
+    let host = std.text.join(kept, "\n")
+    if content.ends_with("\n") { host.push("\n") }
+    out.host = host
+    if out.pages.len() > 0 && count_headings(out.host) == 0 {
+        out.absorbed = true
+        let intro = out.host.trim()
+        if !intro.is_empty() {
+            let first = out.pages[0].content.clone()
+            let end = first.find("\n") ?? first.len()
+            let rest: str = first[std.num.min(end + 1, first.len())..].clone()
+            out.pages[0].content = "${first[0..end]}\n\n$intro\n$rest"
+        }
+    }
+    out
+}
+
+priv fn one_macro(name: str, raw: str, page: str, mut around: Around, mut warnings: Vec<str>) -> Option<Vec<Extra>> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    if !is_one_of(name, ["include", "oschemas", "oschema_api", "flow", "flows", "happ", "happs"]) && !is_one_of(name, FORGE) { return .None }
+    let args = Args { all: macro_args(raw)? }
+    match name {
+        "include" => .Some(include(args, page, mut around, mut warnings)?),
+        "oschemas" => .Some(schema_pages(args, page, around)?),
+        "oschema_api" => .Some(api_pages(args, page, around)?),
+        "flow" => .Some(flow_page(args, page, around, mut warnings)?),
+        "flows" => .Some(flow_pages(args, page, around, mut warnings)?),
+        "happ" => .Some(app_page(args, page, around)?),
+        "happs" => .Some(app_pages(args, page, around)?),
+        _ => .Some(forge_pages(name, args, page)?),
+    }
+}
+
+/// The file or folder of `path:` or `url:`. A repo of an `url:` must be on this machine: nothing is fetched.
+priv fn source_of(args: Args, page: str, around: Around) -> str needs { std.sys.Fs } fails { Trouble } {
+    let path = args.get("path")
+    let url = args.get("url")
+    if path.is_empty() == url.is_empty() { fail trouble(if path.is_empty() { "missing path: or url:" } else { "give path: or url:, not both" }) }
+    let found = if !path.is_empty() {
+        if path == "~" || path.starts_with("~/") { "${around.home}${path[1..]}" } else if path.starts_with("/") { path } else { std.path.normalize("${folder_of(page)}/$path") }
+    } else {
+        let (repo, inside) = repo_in_url(url)
+        if repo.is_empty() { fail trouble("cannot parse git url $url") }
+        if !is_folder("${around.code}/$repo") { fail trouble("the repo $repo is not on this machine: fetch it with `lab repo pull $repo`") }
+        if inside.is_empty() { "${around.code}/$repo" } else { "${around.code}/$repo/$inside" }
+    }
+    if !is_there(found) { fail trouble("$found does not exist") }
+    found
+}
+
+/// `https://forge/org/repo/src/branch/main/docs`: the repo, and the folder in it.
+pub fn repo_in_url(url: str) -> (str, str) {
+    let s = url.replace("ssh://", "").replace("https://", "").replace("http://", "").replace("git@", "").replace(":", "/")
+    let parts: Vec<str> = [p.clone() for p in s.split("/") if !p.is_empty()]
+    if parts.len() < 3 { return ("", "") }
+    let repo = parts[2].clone()
+    if repo.ends_with(".git") { repo = repo[0..repo.len() - 4].clone() }
+    let from: u64 = 3
+    if parts.len() > 3 && parts[3] == "src" { from = if parts.len() > 4 && is_one_of(parts[4], ["branch", "tag", "commit"]) { 6 } else { 5 } }
+    let rest: Vec<str> = []
+    for i in from..std.num.max(parts.len(), from) { rest.push(parts[i].clone()) }
+    (repo, std.text.join(rest, "/"))
+}
+
+// A page of another book.
+
+priv fn include(args: Args, host: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    args.only(["collection", "book", "page", "rename"])?
+    let raw = args.get("page")
+    if raw.ends_with(".md") { raw = raw[0..raw.len() - 3].clone() }
+    if raw.is_empty() { fail trouble("missing page:") }
+    let parts = raw.split(".")
+    if parts.len() > 3 || parts.contains("") { fail trouble("page:$raw is not page, book.page or collection.book.page") }
+    let wanted = parts[parts.len() - 1].trim()
+    let book = if parts.len() > 1 { parts[parts.len() - 2].trim() } else { args.get("book") }
+    let collection = if parts.len() > 2 { parts[0].trim() } else { args.get("collection") }
+    if book.is_empty() { fail trouble("missing book: (or write page:book.page)") }
+    let shelf = the_book(collection, book, mut around)?
+    let source = the_page(shelf, wanted)?
+    if around.busy.contains(source) { fail trouble("include cycle: ${std.text.join(around.busy, " → ")} → $source") }
+    around.busy.push(source.clone())
+    let text = std.sys.Fs.read_text(source) catch { _ => fail trouble("cannot read $source") }
+    let inner = expand_macros(from_there(text, source, shelf.path, mut warnings), source, mut around)?
+    let _: Option<str> = try around.busy.pop()
+    for w in inner.warnings { warnings.push(w.clone()) }
+    let out: Vec<Extra> = []
+    let here = folder_of(host)
+    if !inner.absorbed { out.push(Extra { path: "$here/${stem_of(host)}__${shelf.name}__${stem_of(source)}.md", content: level_one(inner.host, clean_label(stem_of(source))), had_heading: true }) }
+    for p in inner.pages { out.push(Extra { path: "$here/${below(p.path, folder_of(source))}", content: p.content.clone(), had_heading: p.had_heading }) }
+    for pair in args.get("rename").split(",") {
+        if pair.trim().is_empty() { continue }
+        let mid = pair.find("=") catch { _ => fail trouble("rename: `$pair` is not from=to") }
+        for i in 0..out.len() { out[i].content = renamed(out[i].content, pair[0..mid].trim(), pair[mid + 1..].trim()) }
+    }
+    out
+}
+
+/// Every `from` as `to`, but not in the target of a link or in a comment.
+pub fn renamed(text: str, r#from: str, to: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let link = text.find_from("](", i) ?? text.len()
+        let note = text.find_from("<!--", i) ?? text.len()
+        let at = std.num.min(link, note)
+        let plain: str = text[i..at].clone()
+        out.push(plain.replace(r#from, to))
+        if at == text.len() { break }
+        let end = if link < note { (text.find_from(")", at) ?? text.len() - 1) + 1 } else { (text.find_from("-->", at) ?? text.len() - 3) + 3 }
+        out.push(text[at..end])
+        i = end
+    }
+    out
+}
+
+priv fn the_book(collection: str, book: str, mut around: Around) -> Shelf needs { std.sys.Fs } fails { Trouble } {
+    if !around.looked { around.found = collections_below(around.code); around.looked = true }
+    let c = name_fix(collection)
+    let b = name_fix(book)
+    let hits: Vec<Shelf> = []
+    for x in around.found {
+        if !c.is_empty() && x.name != c { continue }
+        for s in books_in(x.path) ?? [] { if s.name == b { hits.push(s.clone()) } }
+    }
+    if hits.len() == 1 { return hits[0].clone() }
+    if hits.len() == 0 { fail trouble(if c.is_empty() { "no book `$b` in any docs collection" } else { "no book `$b` in collection `$c`" }) }
+    fail trouble("book `$b` is in ${hits.len()} places: ${std.text.join([h.path.clone() for h in hits], ", ")}; add collection: to choose")
+}
+
+priv fn the_page(book: Shelf, page: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let wanted = name_fix(page)
+    let files = pages_of(book.path)?
+    let hits: Vec<str> = files.filter { f => name_fix(stem_of(f)) == wanted }
+    if hits.len() == 0 { hits = files.filter { f => loose_key(stem_of(f)) == loose_key(wanted) } }
+    match hits.len() {
+        1 => hits[0].clone(),
+        0 => fail trouble("no page `$wanted` in book `${book.name}` (${book.path})"),
+        _ => fail trouble("page `$wanted` is ambiguous in book `${book.name}`: ${std.text.join(hits, ", ")}"),
+    }
+}
+
+/// Pictures of a page of another book, with their full path.
+priv fn from_there(text: str, source: str, book: str, mut warnings: Vec<str>) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let f = Fences {}
+    for line in lines_of(text) {
+        if f.hides(line) || (!line.contains("![") && !line.contains("src=")) { out.push(line.to_owned()); continue }
+        let made = line.to_owned()
+        for target in targets_in(made) {
+            if target.starts_with("/") || is_external(target) || target.starts_with("data:") { continue }
+            let direct = std.path.normalize("${folder_of(source)}/$target")
+            let found: Option<str> = if is_file(direct) { .Some(direct) } else { find_named(book, base_name(target)) }
+            if found is .Some(p) { made = made.replace(target, p) } else { warnings.push("$source: image `$target` not found in book $book") }
+        }
+        out.push(made)
+    }
+    let all = std.text.join(out, "\n")
+    if text.ends_with("\n") { all.push("\n") }
+    all
+}
+
+/// The targets of the pictures in a line.
+priv fn targets_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let picture = line.find_from("![", i) ?? line.len()
+        let tag = line.find_from("src=\"", i) ?? line.len()
+        if picture == line.len() && tag == line.len() { break }
+        let from = if picture < tag { (line.find_from("](", picture) ?? line.len() - 2) + 2 } else { tag + 5 }
+        let end = from
+        while end < line.len() && line.byte(end) != ')' && line.byte(end) != '"' && line.byte(end) != ' ' { end += 1 }
+        if end > from && !out.contains(line[from..end].clone()) { out.push(line[from..end].clone()) }
+        i = std.num.max(end, i + 1)
+    }
+    out
+}
+
+// The contract of a service.
+
+priv fn slug(s: str, normal: str) -> str {
+    let out = ""
+    for i in 0..s.len() { if is_alnum(s.byte(i)) { out.push(std.text.lower(s[i..i + 1])) } else if s.byte(i) < 128 && !out.ends_with("_") { out.push("_") } }
+    let done: str = std.text.trim_matches(out, "_").clone()
+    if done.is_empty() { normal.clone() } else { done }
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The folder in which the pages of a macro stand.
+priv fn chapter(page: str, name: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let folder = "${folder_of(page)}/${slug(name, "oschemas")}"
+    if is_there(folder) { fail trouble("$folder already exists on disk; choose another name: for the chapter") }
+    folder
+}
+
+/// Which domains, and in which order.
+priv fn chosen(args: Args, names: Vec<str>) -> Vec<str> fails { Trouble } {
+    let order: Vec<str> = [x.trim() for x in args.get("order").split(",") if !x.trim().is_empty()]
+    let only: Vec<str> = [x.trim() for x in args.get("domains").split(",") if !x.trim().is_empty()]
+    if only.len() > 0 {
+        if order.len() > 0 { fail trouble("give domains: or order:, not both") }
+        for o in only { if !names.contains(o) { fail trouble("domains: names `$o`, which has no schema files (have: ${std.text.join(names, ", ")})") } }
+        return only
+    }
+    let out: Vec<str> = order.filter { o => names.contains(o) }
+    for n in names { if !out.contains(n) { out.push(n.clone()) } }
+    out
+}
+
+priv fn fence_for(text: str) -> str {
+    let most: u64 = 2
+    let run: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '`' { run += 1; most = std.num.max(most, run) } else { run = 0 } }
+    let out = ""
+    for _ in 0..most + 1 { out.push("`") }
+    out
+}
+
+priv fn no_end(s: str) -> str { let n = s.len(); while n > 0 && (s.byte(n - 1) == '\n' || s.byte(n - 1) == '\r') { n -= 1 }; s[0..n].clone() }
+
+/// The files below a folder with one of these endings, by the alphabet, as paths.
+priv fn below_with(root: str, ends: [str], deep: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if is_file(root) { out.push(root.clone()); return out }
+    for f in all_below(root, true) {
+        if !is_one_of(ext_of(f), ends) || (!deep && folder_of(f) != root) { continue }
+        out.push(f.clone())
+    }
+    out.sort()
+    out
+}
+
+/// `!!oschemas`: a page for each domain, with its files.
+priv fn schema_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+    args.only(["path", "url", "name", "order", "domains", "files", "branch", "show"])?
+    let root = source_of(args, page, around)?
+    let name = or(args.get("name").trim(), "oschemas")
+    let show_files = args.flag("files", true)?
+    let svg = args.get("show").trim().is_empty()
+    let code = false
+    for w in args.get("show").split(",") {
+        match std.text.lower(w.trim()) { "svg" | "diagram" | "diagrams" => svg = true, "code" | "oschema" => code = true, "both" | "all" => { svg = true; code = true }, _ => {} }
+        if !is_one_of(std.text.lower(w.trim()), ["", "svg", "diagram", "diagrams", "code", "oschema", "both", "all"]) { fail trouble("show:$w — use svg, code or svg,code") }
+    }
+    let alone = is_file(root)
+    let root_name = base_name(root)
+    let names: Vec<str> = []
+    let files = below_with(root, ["oschema"], true)
+    if files.len() == 0 { fail trouble("no .oschema files under $root") }
+    let of: Vec<str> = []
+    for f in files {
+        let inside = below(f, root)
+        let mid = inside.find("/") ?? 0
+        let domain = if alone { base_name(folder_of(root)) } else if mid > 0 { inside[0..mid].clone() } else { root_name.clone() }
+        if !names.contains(domain) { names.push(domain.clone()) }
+        of.push(domain)
+    }
+    names.sort()
+    let order = chosen(args, names)?
+    let folder = chapter(page, name)?
+    let out: Vec<Extra> = [Extra { path: "$folder/00_${slug(name, "oschemas")}.md", content: "# $name\n\nGenerated from `$root_name/`: ${order.len()} domain(s), ${files.len()} schema file(s).\n", had_heading: false }]
+    for i in 0..order.len() {
+        let md = "$BREAK\n\n# Domain `${order[i]}`\n"
+        let mine: Vec<str> = []
+        for k in 0..files.len() { if of[k] == order[i] { mine.push(files[k].clone()) } }
+        let pictured = false
+        if svg {
+            let fence = "root = \"$root\"\nshown = \"$root_name\"\ndomain = \"${order[i]}\""
+            if draw_schema(fence).len() > 0 { md.push("\n```oschema_diagram\n$fence\n```\n"); pictured = true }
+        }
+        for f in mine {
+            if pictured && !code { break }
+            if mine.len() > 1 { md.push("\n## ${base_name(f)}\n") }
+            if show_files { md.push("\nFile: `$root_name/${if alone { base_name(f) } else { below(f, root) }}`\n") }
+            let text = no_end(std.sys.Fs.read_text(f) catch { _ => fail trouble("cannot read $f") })
+            let fence = fence_for(text)
+            md.push("\n${fence}oschema\n$text\n$fence\n")
+        }
+        out.push(Extra { path: "$folder/${two(i + 1)}_${slug(order[i], "domain")}.md", content: md, had_heading: true })
+    }
+    out
+}
+
+// Flows.
+
+priv const FLOWS: [str; 4] = ["hflow", "pyflow", "jsflow", "tomlflow"]
+
+priv struct Flow { stem: str, title: str, summary: str, form: str, markdown: str }
+
+/// What `show:`, `forms:`, `svgflow:` and `files:` ask for. No forms: the one that the file has.
+priv struct FlowShow { drawing: bool = true, code: bool = true, forms: Vec<str> = [], options: str = "", files: bool = true }
+
+priv fn shown_forms(args: Args) -> FlowShow fails { Trouble } {
+    let s = FlowShow { files: args.flag("files", true)?, options: args.get("svgflow").trim() }
+    if s.options.contains("\n") { fail trouble("svgflow: must be one line") }
+    let parts = args.get("show").split(",").filter { p => !p.trim().is_empty() }
+    if parts.len() > 0 {
+        s.drawing = false
+        s.code = false
+        for p in parts { match p.trim() { "svg" | "drawing" => s.drawing = true, "code" => s.code = true, "all" | "both" => { s.drawing = true; s.code = true }, _ => fail trouble("show:${p.trim()} — use svg, code or svg,code") } }
+    }
+    let list = args.get("forms").trim().clone()
+    if list == "all" { list = "hflow,pyflow,jsflow,tomlflow" }
+    if list != "source" { for f in list.split(",") {
+        let f = f.trim().clone()
+        if f.is_empty() || s.forms.contains(f) { continue }
+        if !is_one_of(f, FLOWS) { fail trouble("forms:$f — use source, all, or a list of hflow, pyflow, jsflow, tomlflow") }
+        s.forms.push(f)
+    } }
+    s
+}
+
+priv fn flow_page(args: Args, page: str, around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    args.only(["path", "url", "branch", "show", "forms", "svgflow", "files"])?
+    let file = source_of(args, page, around)?
+    if !is_file(file) { fail trouble("$file is not a file (use !!flows for a directory)") }
+    if !is_one_of(ext_of(file), FLOWS) { fail trouble("$file is not a flow file (.hflow, .pyflow, .jsflow, .tomlflow)") }
+    let f = one_flow(file, base_name(file), shown_forms(args)?, mut warnings)?
+    [Extra { path: "${folder_of(page)}/${stem_of(page)}__flow__${slug(stem_of(file), "flow")}.md", content: f.markdown, had_heading: true }]
+}
+
+priv fn flow_pages(args: Args, page: str, around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    args.only(["path", "url", "branch", "name", "show", "forms", "svgflow", "order", "recursive", "files"])?
+    let root = source_of(args, page, around)?
+    let name = or(args.get("name").trim(), "flows")
+    let files = below_with(root, FLOWS, args.flag("recursive", true)?)
+    if files.len() == 0 { fail trouble("no flow files (.hflow, .pyflow, .jsflow, .tomlflow) under $root") }
+    let base = if is_file(root) { folder_of(root) } else { root.clone() }
+    let stems: Vec<str> = []
+    for f in files { if !stems.contains(stem_of(f)) { stems.push(stem_of(f)) } }
+    let folder = chapter(page, name)?
+    let flows: Vec<Flow> = []
+    let show = shown_forms(args)?
+    for s in chosen(args, stems)? { for f in files { if stem_of(f) == s { flows.push(one_flow(f, "${base_name(base)}/${below(f, base)}", show, mut warnings)?) } } }
+    let intro = "# $name\n\nGenerated from `${base_name(base)}/`: ${flows.len()} flow(s).\n\n| Flow | Form | What it does |\n|---|---|---|\n"
+    for f in flows { intro.push("| ${in_cell(f.title)} | ${f.form} | ${in_cell(f.summary)} |\n") }
+    let out: Vec<Extra> = [Extra { path: "$folder/00_${slug(name, "flows")}.md", content: intro, had_heading: false }]
+    for i in 0..flows.len() { out.push(Extra { path: "$folder/${two(i + 1)}_${slug(flows[i].stem, "flow")}.md", content: "$BREAK\n\n${flows[i].markdown}", had_heading: true }) }
+    out
+}
+
+priv fn in_cell(s: str) -> str { std.text.join(std.text.split_whitespace(s), " ").replace("|", "\\|") }
+
+priv fn one_flow(file: str, shown: str, show: FlowShow, mut warnings: Vec<str>) -> Flow needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    let text = no_end(std.sys.Fs.read_text(file) catch { _ => fail trouble("cannot read $file") })
+    let form = ext_of(file)
+    let printed: Vec<str> = if !show.code { [] } else if show.forms.len() == 0 { [form.clone()] } else { show.forms.clone() }
+    let texts: Map<str, str> = Map.new()
+    texts.insert(form.clone(), text.clone())
+    let wanted = printed.clone()
+    if show.drawing { wanted.push("tomlflow") }
+    for f in wanted {
+        if texts.contains(f) { continue }
+        try { texts.insert(f.clone(), no_end(Elsewhere.convert(text, form, f)?)) } catch { Trouble { text } => { warnings.push("!!flow $shown: $text; only the source is shown"); break } }
+    }
+    let low = texts.lookup("tomlflow")
+    let (title, about) = if low is .Some(t) { flow_words(without_head(t), "tomlflow") } else { flow_words(text, form) }
+    if title.is_empty() { title = stem_of(file) }
+    let md = "# $title\n"
+    if !about.is_empty() { md.push("\n$about\n") }
+    if show.files { md.push("\nFile: `$shown`\n") }
+    if show.drawing && low is .Some(t) {
+        let fence = fence_for(t)
+        md.push("\n${fence}tomlflow\n${if show.options.is_empty() { "" } else { "# svgflow: ${show.options}\n" }}$t\n$fence\n")
+    }
+    let there = printed.filter { f => texts.contains(f) }
+    for f in there {
+        let code = texts.lookup(f) ?? ""
+        if there.len() > 1 || show.drawing { md.push("\n## $f${if f == form { " (source)" } else { "" }}\n") }
+        let fence = fence_for(code)
+        md.push("\n$fence${if f == "tomlflow" { "tomlflow source" } else { f.clone() }}\n$code\n$fence\n")
+    }
+    let first = about.find("\n") ?? about.len()
+    Flow { stem: stem_of(file), title, summary: about[0..first].trim(), form, markdown: md }
+}
+
+/// The words of a flow. Lines that are set in, each with a term and two spaces, become a list.
+priv fn described(text: str) -> str {
+    let out: Vec<str> = []
+    for block in text.split("\n\n") { out.push(if terms_of(block) is .Some(items) { std.text.join(items, "\n") } else { std.text.trim_end(block).clone() }) }
+    std.text.join(out, "\n\n").trim().clone()
+}
+
+priv fn terms_of(block: str) -> Option<Vec<str>> {
+    let items: Vec<str> = []
+    for l in block.split("\n") {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        if !l.starts_with(" ") && !l.starts_with("\t") { return .None }
+        let gap = t.find("  ") ?? t.len()
+        if gap < t.len() && !t[0..gap].contains(" ") { items.push("- **${t[0..gap]}** — ${t[gap..].trim()}") } else if items.len() == 0 { return .None } else { let n = items.len() - 1; items[n].push(" $t") }
+    }
+    if items.len() == 0 { .None } else { .Some(items) }
+}
+
+/// The name of a flow and what it does, as far as its first lines say so.
+priv fn flow_words(text: str, form: str) -> (str, str) {
+    if form == "tomlflow" {
+        let v: Option<toml.Value> = try toml.parse(text)
+        if v is .Some(t) { return (t.get_str("title") ?? (t.get_str("name") ?? ""), described(t.get_str("description") ?? "")) }
+        return ("", "")
+    }
+    let title = ""
+    let about: Vec<str> = []
+    for line in lines_of(text) {
+        let l = line.trim()
+        if l.starts_with("flow ") && title.is_empty() {
+            let rest = l[5..].trim()
+            let end: u64 = 0
+            let quote = rest.find("\"") ?? rest.len()
+            if quote < rest.len() { end = rest.find_from("\"", quote + 1) ?? rest.len(); title = rest[quote + 1..end].clone() } else {
+                while end < rest.len() && rest.byte(end) != ' ' && rest.byte(end) != '(' && rest.byte(end) != '{' && rest.byte(end) != ':' { end += 1 }
+                title = rest[0..end].clone()
+            }
+            break
+        }
+        if l.starts_with("#") { let words: str = l[1..].trim(); if !words.starts_with("!") { about.push(words) } } else if l.starts_with("//") { about.push(l[2..].trim()) } else if !l.is_empty() { break }
+    }
+    (title, std.text.join(about, "\n").trim())
+}

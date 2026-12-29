@@ -1,0 +1,55 @@
+/// The book as an EPUB 3 file, for readers of books.
+namespace docgen
+
+pub fn epub(book: Book) -> Files needs { std.sys.Fs } fails { Trouble } {
+    let s = book.settings
+    let tree = read_markdown(slides_as_pictures(book.whole.content, true))
+    let heads = heads_of(tree.blocks)
+    for i in 0..heads.len() { heads[i].id = anchor_of(i + 1, without_number(heads[i].words)) }
+    let pages: Vec<PageAt> = []
+    for p in places_of(book, tree.blocks) { pages.push(PageAt { stem: p.stem.clone(), first: p.first, end: p.end, goes_to: if p.first < heads.len() { heads[p.first].id.clone() } else { "" } }) }
+    let w = Writing.new(s, book.template, book.folder, Map2 { heads: heads.clone(), pages }, false)
+    w.beside = "img"
+    w.xml = true
+    w.tree(tree)
+    let title = esc(s.title)
+    let body = w.text()
+    let nav = ""
+    if heads.len() == 0 { nav = "<li><a href=\"document.xhtml\">$title</a></li>\n" } else { let at: u64 = 0; nav = list_of(heads, mut at, 1) }
+    let id = hex_text(std.crypto.sha256(std.bytes.of_str("${s.title}\n$body"))[0..16])
+    let when = std.time.format_rfc3339(std.time.Timestamp { ns: book.now * 1_000_000_000 })
+    let items = ""
+    for (name, bytes) in w.files { items.push("    <item id=\"${name.replace(".", "_")}\" href=\"img/$name\" media-type=\"${mime_of(bytes)}\"/>\n") }
+    let who = if s.author.is_empty() { "" } else { "    <dc:creator>${esc(s.author)}</dc:creator>\n" }
+    let drawn = if body.contains("<svg") { " properties=\"svg\"" } else { "" }
+    let opf = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package version=\"3.0\" xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"id\" xml:lang=\"en\">\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"id\">urn:uuid:${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..32]}</dc:identifier>\n    <dc:title>$title</dc:title>\n    <dc:language>en</dc:language>\n$who    <meta property=\"dcterms:modified\">$when</meta>\n  </metadata>\n  <manifest>\n    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n    <item id=\"style\" href=\"stylesheet.css\" media-type=\"text/css\"/>\n    <item id=\"document\" href=\"document.xhtml\" media-type=\"application/xhtml+xml\"$drawn/>\n$items  </manifest>\n  <spine>\n    <itemref idref=\"document\"/>\n  </spine>\n</package>\n"
+    let form = zip.Archive.new()
+    let deflate: zip.Method = .Deflated
+    pack(mut form, "mimetype", std.bytes.of_str("application/epub+zip"), .Stored)?
+    pack(mut form, "META-INF/container.xml", std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n"), deflate)?
+    pack(mut form, "OEBPS/content.opf", std.bytes.of_str(opf), deflate)?
+    pack(mut form, "OEBPS/nav.xhtml", std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"en\"><head><title>$title</title></head><body><nav epub:type=\"toc\" id=\"toc\"><h1>Contents</h1><ol>\n$nav</ol></nav></body></html>\n"), deflate)?
+    pack(mut form, "OEBPS/stylesheet.css", std.bytes.of_str(EPUB_CSS), deflate)?
+    pack(mut form, "OEBPS/document.xhtml", std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\"><head><title>$title</title><link rel=\"stylesheet\" type=\"text/css\" href=\"stylesheet.css\" /></head><body>\n$body</body></html>\n"), deflate)?
+    for (name, bytes) in w.files { pack(mut form, "OEBPS/img/$name", bytes, .Stored)? }
+    Files { lost: w.lost.clone(), all: [("${book.stem}.epub", form.to_bytes())] }
+}
+
+priv const EPUB_CSS: str = "body{font-family:serif;line-height:1.5}img,svg{max-width:100%;height:auto}figure{margin:1em 0;text-align:center}pre{white-space:pre-wrap;font-size:.85em}table{border-collapse:collapse}td,th{border:1px solid;padding:.3em}.visually-hidden{display:none}\n"
+
+pub fn pack(mut a: zip.Archive, path: str, bytes: Vec<u8>, how: zip.Method) fails { Trouble } {
+    a.put(path, bytes, how) catch { _ => fail Trouble { text: "cannot pack $path" } }
+}
+
+/// Headings as lists in lists. A level that is left out in the text is not made up.
+priv fn list_of(heads: Vec<Head>, mut at: u64, level: u64) -> str {
+    let out = ""
+    while at < heads.len() && heads[at].level >= level {
+        let mine = heads[at].level
+        out.push("<li><a href=\"document.xhtml#${heads[at].id}\">${esc(or(heads[at].words, "…"))}</a>")
+        at += 1
+        if at < heads.len() && heads[at].level > mine { out.push("\n<ol>\n${list_of(heads, mut at, mine + 1)}</ol>") }
+        out.push("</li>\n")
+    }
+    out
+}

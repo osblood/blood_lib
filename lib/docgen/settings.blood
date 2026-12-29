@@ -1,0 +1,104 @@
+/// `booklet.toml`: what a book is called, how it looks, and what is made of it.
+namespace docgen
+
+@derive(Copy, Eq)
+pub enum Format { Html, Docx, Pdf, Ebook, Epub, Markdown }
+
+pub const FORMATS: [Format; 6] = [.Html, .Docx, .Pdf, .Ebook, .Epub, .Markdown]
+
+pub fn Format.name(f: Format) -> str {
+    match f { .Html => "html", .Docx => "docx", .Pdf => "pdf", .Ebook => "ebook", .Epub => "epub", .Markdown => "markdown" }
+}
+
+pub fn Format.of(name: str) -> Option<Format> {
+    for f in FORMATS { if f.name() == std.text.lower(name) { return .Some(f) } }
+    .None
+}
+
+pub struct Settings {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub author: str = ""
+    pub date: str = ""
+    pub template: str = "clean-eu"
+    /// Empty: a PDF and an ebook.
+    pub formats: Vec<Format> = []
+    pub title_page: bool = false
+    /// Where the files go, relative to the book. Empty: nothing is said about it.
+    pub output: str = ""
+    pub heading_fix: bool = true
+    pub number_headings: bool = false
+    pub number_depth: u64 = 6
+    pub toc: bool = false
+    pub toc_depth: u64 = 3
+    pub toc_title: str = "Table of Contents"
+    pub image_width: str = "80%"
+    pub image_align: str = "center"
+    pub image_caption: bool = true
+    pub screen_width: u64 = 1600
+    /// The source of a drawing below it.
+    pub show_source: bool = false
+    pub h1_new_page: bool = true
+    pub signatures: bool = false
+    pub embeds: bool = false
+    pub new_tab: bool = true
+    pub embed_images: bool = true
+    pub chapter_words: u64 = 600
+    pub make_index: bool = true
+    pub repos: Vec<str> = []
+}
+
+priv fn in_table(of: toml.Value, name: str) -> toml.Value { of.get_table(name) ?? toml.Value.Table { entries: [] } }
+
+/// Reads the text of a booklet.toml.
+pub fn Settings.parse(source: str) -> Settings fails { Trouble } {
+    let v = toml.parse(source) catch { e => fail Trouble { text: "booklet.toml: ${toml_error(e)}" } }
+    let s = Settings {}
+    s.title = v.get_str("title") ?? ""
+    s.subtitle = v.get_str("subtitle") ?? ""
+    s.author = v.get_str("author") ?? ""
+    s.date = v.get_str("date") ?? ""
+    s.template = v.get_str("template") ?? "clean-eu"
+    for f in v.get_array("formats") ?? [] {
+        let .Str(name) = f else { fail Trouble { text: "booklet.toml: formats must be texts" } }
+        let .Some(format) = Format.of(name) else { fail Trouble { text: "booklet.toml: unknown format $name" } }
+        s.formats.push(format)
+    }
+    s.title_page = v.get_bool("title_page") ?? false
+    s.chapter_words = small(v, "chapter_words", 600)
+    s.make_index = v.get_bool("generate_index") ?? true
+    s.output = (in_table(v, "output").get_str("path") ?? "").trim()
+    s.heading_fix = in_table(v, "input").get_bool("headingfix") ?? true
+    let legal = in_table(v, "legal")
+    let headings = in_table(v, "headings")
+    s.number_headings = (headings.get_bool("auto_number") ?? false) || (legal.get_bool("number_headings") ?? false)
+    s.number_depth = small(headings, "number_depth", 6)
+    s.signatures = legal.get_bool("signature_blocks") ?? false
+    let toc = in_table(v, "toc")
+    s.toc = toc.get_bool("enabled") ?? false
+    s.toc_depth = small(toc, "depth", 3)
+    s.toc_title = toc.get_str("title") ?? "Table of Contents"
+    let images = in_table(v, "images")
+    s.image_width = images.get_str("default_width") ?? "80%"
+    s.image_align = images.get_str("default_align") ?? "center"
+    s.image_caption = images.get_bool("caption") ?? true
+    s.screen_width = small(in_table(images, "screen"), "max_width", 1600)
+    s.show_source = in_table(v, "mermaid").get_bool("caption") ?? false
+    s.h1_new_page = in_table(v, "pagination").get_bool("h1_page_break_before") ?? true
+    let ebook = in_table(v, "ebook")
+    s.embeds = ebook.get_bool("embeds") ?? false
+    s.new_tab = ebook.get_bool("external_links_new_tab") ?? true
+    s.embed_images = ebook.get_bool("embed_images") ?? true
+    for r in in_table(v, "dependencies").get_array("repos") ?? [] { if r is .Str(url) { s.repos.push(url.clone()) } }
+    s
+}
+
+priv fn small(v: toml.Value, name: str, otherwise: u64) -> u64 {
+    let n = v.get_int(name) ?? otherwise.to_i64()
+    if n < 0 { otherwise } else { n.to_u64() }
+}
+
+priv fn toml_error(e: toml.Error) -> str { "line ${e.line}: ${e.msg}" }
+
+/// `Document` is what a book without a title is called by default: not a real one.
+pub fn Settings.has_title(s: Settings) -> bool { let t = s.title.trim(); !t.is_empty() && t != "Document" }

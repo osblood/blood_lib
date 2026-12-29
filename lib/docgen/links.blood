@@ -1,0 +1,73 @@
+/// Where links lead inside a book.
+namespace docgen
+
+/// A heading as an output knows it: its anchor there, and its words.
+pub struct Head { pub level: u64, pub id: str, pub words: str }
+
+/// One page of Markdown and the headings that are in it.
+pub struct PageAt { pub stem: str, pub first: u64, pub end: u64, pub goes_to: str }
+
+pub struct Map2 { pub heads: Vec<Head>, pub pages: Vec<PageAt> }
+
+pub enum Goes { AsItIs, To(str), Nowhere }
+
+/// All headings of a tree, in the order in which they are written.
+pub fn heads_of(blocks: Vec<Block>) -> Vec<Head> {
+    let out: Vec<Head> = []
+    walk_heads(blocks, mut out)
+    out
+}
+priv fn walk_heads(blocks: Vec<Block>, mut out: Vec<Head>) {
+    for b in blocks {
+        match b {
+            .Heading { level, kids } => out.push(Head { level, id: "", words: words_of(kids).trim() }),
+            .Quote { blocks: inner } => walk_heads(inner, mut out),
+            .List { items, .. } => for i in items { walk_heads(i.blocks, mut out) },
+            .Terms { terms } => for t in terms { walk_heads(t.about, mut out) },
+            _ => {},
+        }
+    }
+}
+
+/// What `href` means for a reader who is at heading `at`.
+pub fn Map2.goes(m: Map2, href: str, at: u64) -> Goes {
+    if is_external(href) || href.is_empty() { return .AsItIs }
+    let hash = href.find("#") ?? href.len()
+    let path: str = href[0..hash].clone()
+    let fragment = if hash < href.len() { href[hash + 1..].clone() } else { "" }
+    if path.is_empty() {
+        if fragment.is_empty() || fragment.starts_with("fn-") || fragment.starts_with("fnref-") { return .AsItIs }
+        for h in m.heads { if h.id == fragment { return .AsItIs } }
+        for p in m.pages { if at >= p.first && at < p.end { if m.named(fragment, p.first, p.end) is .Some(id) { return .To(id.clone()) } } }
+        return if m.named(fragment, 0, m.heads.len()) is .Some(id) { .To(id.clone()) } else { .Nowhere }
+    }
+    if !path.ends_with(".md") { return .AsItIs }
+    let stem = stem_of(percent_free(path))
+    let found: Option<u64> = .None
+    for i in 0..m.pages.len() { if m.pages[i].stem == stem { found = .Some(i) } }
+    let .Some(i) = found else { return .Nowhere }
+    if !fragment.is_empty() && m.named(fragment, m.pages[i].first, m.pages[i].end) is .Some(id) { return .To(id.clone()) }
+    if m.pages[i].goes_to.is_empty() { .Nowhere } else { .To(m.pages[i].goes_to.clone()) }
+}
+
+priv fn Map2.named(m: Map2, fragment: str, first: u64, end: u64) -> Option<str> {
+    for i in first..std.num.min(end, m.heads.len()) { if names_heading(fragment, m.heads[i].words) { return .Some(m.heads[i].id.clone()) } }
+    .None
+}
+
+/// `a%20b` as `a b`.
+pub fn percent_free(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            let a = std.enc.hex_nibble(s.byte(i + 1)) ?? 99
+            let b = std.enc.hex_nibble(s.byte(i + 2)) ?? 99
+            if a != 99 && b != 99 { out.push((a.to_u64() * 16 + b.to_u64()).to_u8()); i += 3; continue }
+        }
+        out.push(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}

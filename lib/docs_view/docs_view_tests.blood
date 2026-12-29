@@ -1,0 +1,180 @@
+namespace docs_view
+
+priv fn run(text: str) -> docbook.Run { docbook.Run { text: text.clone() } }
+priv fn words(l: Laid) -> Vec<str> { let out: Vec<str> = []; for m in l.marks { if m is .Words { text, .. } { out.push(text.clone()) } }; out }
+
+/// Two pages: a long one, and one with all that a page can have.
+priv fn sample() -> docbook.Book {
+    let long: Vec<docbook.Part> = [.Heading { level: 1, nth: 0, runs: [run("First")] }]
+    for i in 0..60u64 { long.push(.Text { runs: [run("Paragraph $i with some words in it that go on for a while so that it takes more than one line of the page.")] }) }
+    long.push(.Heading { level: 2, nth: 1, runs: [run("Low")] })
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"#ff0000\"/></svg>"
+    let link = docbook.Run { text: "there", to: .Some(.Page { page: 0, id: "b" }) }
+    let note = docbook.Run { text: "1", raised: true, to: .Some(.Note("n")) }
+    let parts: Vec<docbook.Part> = [
+        .Heading { level: 1, nth: 0, runs: [run("Second")] }
+        .Text { runs: [run("Go "), link, run(", now"), note] }
+        .Callout { kind: .Warning, parts: [.Text { runs: [run("Mind this")] }] }
+        .List { start: .Some(9), items: [docbook.Item { parts: [.Text { runs: [run("nine")] }] }, docbook.Item { task: .Done, parts: [.Text { runs: [run("done")] }] }] }
+        .Code { language: "rust", text: "fn main() {}\n// a line that is far longer than there is room for, so it goes on in the next line, and in the one after that" }
+        .Table { sides: [.Left, .Right], head: [[run("a")], [run("b")]], rows: [[[run("1")], [run("a cell with quite a lot of words in it, far more than fit beside the other one")]]] }
+        .Picture { figure: docbook.Figure { picture: 0, caption: "Red", width: 0.5 } }
+        .Gallery { columns: 2, figures: [docbook.Figure { picture: 0 }, docbook.Figure { picture: 0 }, docbook.Figure { picture: 0 }] }
+        .Slide { caption: "Intro", lines: ["one"] }
+        .Signature { lines: ["Name"] }
+        .Contents
+        .Folded { title: "Source", parts: [.Text { runs: [run("hidden words")] }] }
+        .Rule
+        .Terms { terms: [docbook.Term { runs: [run("Term")], about: [.Text { runs: [run("What it is")] }] }] }
+    ]
+    let nav: Vec<docgen.Nav> = [docgen.Nav { label: "First", page: .Some(0) }, docgen.Nav { label: "More", inner: [docgen.Nav { label: "Second", page: .Some(1) }] }]
+    docbook.Book {
+        title: "Sample", path: "/s", nav
+        pages: [
+            docbook.Page { title: "First", id: "page-0", parts: long, heads: [docbook.Head { level: 1, id: "a", words: "First" }, docbook.Head { level: 2, id: "b", words: "Low" }] }
+            docbook.Page { title: "Second", id: "page-1", parts, heads: [docbook.Head { level: 1, id: "c", words: "Second" }], notes: [docbook.Note { name: "n", number: 1, parts: [.Text { runs: [run("The note")] }] }] }
+        ]
+        pictures: [docbook.Picture { name: "red", svg }]
+    }
+}
+
+priv fn opened() -> Reader {
+    let r = Reader.of(Skin.light(), "/s")
+    r.heard(.Book { path: "/s", book: sample() })
+    let _ = r.arrange(ui.Size { w: 1000.0, h: 700.0 }, .Even)
+    r
+}
+
+test "a page is laid out within its width, and everything on it is there" {
+    provide { assets.Inside } {
+        let widths = Widths.new()
+        for w in [260.0f32, 500.0, 820.0] {
+            let l = lay(sample(), 1, w, 1.0, [], .Even, mut widths)
+            for m in l.marks {
+                let a = m.at()
+                assert a.x >= -3.0 && a.y >= 0.0 && a.y + a.h <= l.high
+                // Words have some spare room on their right.
+                if m is .Words { text, size, .. } { assert a.x + std.text.grapheme_count(text).to_f32() * size * 0.5 <= w + 30.0 } else { assert a.x + a.w <= w + 3.0 }
+            }
+            let all = std.text.join(words(l), " ")
+            for t in ["Second", "there", "Warning", "Mind this", "9.", "fn", "Red", "SLIDE", "Intro", "Name", "First", "Source", "Term", "What it is", "The note", "Previous"] { assert all.contains(t) }
+            assert !all.contains("hidden words")
+            assert l.marks.filter { m => m is .Image { .. } }.len() == 4
+        }
+        let open = lay(sample(), 1, 500.0, 1.0, [0], .Even, mut widths)
+        assert std.text.join(words(open), " ").contains("hidden words")
+    }
+}
+
+test "a word that is longer than the line is cut, and no letter is lost" {
+    provide { assets.Inside } {
+        let widths = Widths.new()
+        let long = "https://a.example/é/".repeat(12)
+        let b = docbook.Book { title: "x", pages: [docbook.Page { title: "x", id: "page-0", parts: [.Text { runs: [run("see $long now")] }] }] }
+        let l = lay(b, 0, 200.0, 1.0, [], .Even, mut widths)
+        assert std.text.join(words(l), "").replace(" ", "") == "see${long}now"
+    }
+}
+
+test "links, notes, the way back, and the end of a page" {
+    provide { assets.Inside } {
+        let r = opened()
+        assert r.page == 0 && r.most() > 500.0
+        r.on(.Scroll(1.0e9))
+        assert r.scroll == r.most()
+        r.on(.Step { ahead: true })
+        let _ = r.arrange(ui.Size { w: 1000.0, h: 700.0 }, .Even)
+        assert r.page == 1 && r.scroll == 0.0
+        let acts: Vec<Act> = []
+        for m in r.laid.marks { if m is .Press { act, .. } { acts.push(act.clone()) } }
+        assert acts[0] == Act.Page { page: 0, id: "b" } && acts[1] == Act.Down("fn-n")
+        r.on(.Press(acts[1].clone()))
+        assert r.scroll > 0.0
+        r.on(.Press(acts[0].clone()))
+        let _ = r.arrange(ui.Size { w: 1000.0, h: 700.0 }, .Even)
+        assert r.page == 0 && r.scroll > r.most() - 300.0
+        r.on(.Back)
+        let _ = r.arrange(ui.Size { w: 1000.0, h: 700.0 }, .Even)
+        assert r.page == 1 && r.scroll > 0.0
+        r.on(.Step { ahead: true })
+        assert r.page == 1
+    }
+}
+
+test "a book that was read again keeps its place, and a late answer is not taken" {
+    provide { assets.Inside } {
+        let r = opened()
+        r.on(.Scroll(400.0))
+        r.on(.Reload)
+        assert r.opening == "/s" && r.asks.len() == 2
+        r.heard(.Book { path: "/other", book: docbook.Book { title: "Other" } })
+        assert r.book is .Some(b) && b.title == "Sample"
+        r.heard(.Book { path: "/s", book: sample() })
+        let _ = r.arrange(ui.Size { w: 1000.0, h: 700.0 }, .Even)
+        assert r.scroll == 400.0 && r.opening.is_empty()
+        r.on(.Open("/gone"))
+        r.heard(.Trouble { path: "/gone", text: "cannot read it" })
+        assert r.trouble == "cannot read it" && r.opening.is_empty()
+    }
+}
+
+test "words are found, text grows, and a picture opens and closes" {
+    provide { assets.Inside } {
+        let r = opened()
+        r.on(.Find("mind"))
+        assert r.hits.len() == 1 && r.hits[0].page == 1
+        r.on(.Close)
+        assert r.find.is_empty() && r.hits.len() == 0
+        let was = r.laid.high
+        r.on(.Zoom(1))
+        assert r.arrange(ui.Size { w: 1000.0, h: 700.0 }, .Even) && r.laid.high > was
+        r.on(.Press(.Look(0)))
+        assert r.wanted()[0].0 == 0
+        r.on(.Close)
+        assert r.large is .None
+    }
+}
+
+test "the window is asked for the words it was not asked for before, and for the pictures in sight" {
+    provide { assets.Inside } {
+        let r = Reader.of(Skin.light(), "/s")
+        r.heard(.Book { path: "/s", book: sample() })
+        r.on(.Step { ahead: true })
+        let room = ui.Size { w: 1000.0, h: 2400.0 }
+        let news = ui_debug.News { w: 1000.0, h: 2400.0, scale: 2.0 }
+        let (rounds, images) = (0u64, 0u64)
+        for _ in 0..12u64 {
+            let t = r.turn(news, room)
+            rounds += 1
+            images += t.wish.images.len()
+            news.widths = [std.text.grapheme_count(m.text).to_f32() * m.size * 0.6 for m in t.wish.measure]
+            news.images = [ui.ImageId { raw: 7 } for _ in t.wish.images]
+            if news.widths.len() == 0 && news.images.len() == 0 { break }
+        }
+        assert rounds < 8 && r.laid.high > 500.0 && images >= 1 && r.image(0) is .Some(_)
+        // Nothing changed: nothing is asked.
+        let t = r.turn(ui_debug.News { w: 1000.0, h: 2400.0, scale: 2.0 }, room)
+        assert !t.changed && t.wish.measure.len() == 0 && t.wish.images.len() == 0
+        // Another book: its pictures go.
+        r.close_book()
+        assert r.turn(ui_debug.News { w: 1000.0, h: 2400.0, scale: 2.0 }, room).wish.release.len() >= 1
+    }
+}
+
+test "code with a blank in it is as wide as it is painted: nothing runs into the word after it" {
+    let runs = [docbook.Run { text: "a b c d", code: true }, run(" next")]
+    let b = docbook.Book { title: "x", pages: [docbook.Page { title: "x", id: "page-0", parts: [.Text { runs: [runs[0].clone(), runs[1].clone()] }] }] }
+    let widths = Widths.new()
+    let l = lay(b, 0, 600.0, 1.0, [], .Even, mut widths)
+    let (end, next, size): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for m in l.marks { if m is .Words { at, text, size: s, .. } { if text == "a b c d" { end = at.x + 7.0 * s * 0.5; size = s } else { next = at.x } } }
+    assert size > 0.0 && next > end + size * 0.4
+}
+
+test "a book that cannot be read says why, and the shelf comes" {
+    let r = Reader.of(Skin.light(), "/x")
+    r.asks = []
+    r.heard(.Trouble { path: "/x", text: "no such macro" })
+    assert r.trouble == "no such macro" && r.opening.is_empty()
+    assert r.asks.len() == 1 && r.asks[0] is .Shelf
+}

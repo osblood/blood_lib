@@ -1,0 +1,447 @@
+/// The book as a Word document.
+namespace docgen
+
+/// How the letters of a piece of text are set.
+priv struct Hand { bold: bool = false, italic: bool = false, gone: bool = false, high: bool = false, code: bool = false, ink: str = "" }
+
+priv struct Word {
+    book: Book
+    to: Map2
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    heads: u64 = 0
+    /// Names of parts that the text refers to: pictures and links.
+    rels: Vec<(str, str, bool)> = []
+    media: Vec<(str, Vec<u8>)> = []
+    known: Map<str, str> = Map.new()
+    /// Where each numbered list begins to count.
+    lists: Vec<u64> = []
+    paper: Paper = Paper {}
+    lost: Vec<str> = []
+    asked: Vec<(str, str)> = []
+    nr: u64 = 0
+}
+
+pub fn docx_book(book: Book) -> Files needs { std.sys.Fs, assets.Inside } fails { Trouble } {
+    let set = book.settings
+    let tree = read_markdown(slides_as_pictures(book.whole.content, true))
+    let heads = heads_of(tree.blocks)
+    for i in 0..heads.len() { heads[i].id = anchor_of(i + 1, without_number(heads[i].words)) }
+    let pages: Vec<PageAt> = []
+    for p in places_of(book, tree.blocks) { pages.push(PageAt { stem: p.stem.clone(), first: p.first, end: p.end, goes_to: if p.first < heads.len() { heads[p.first].id.clone() } else { "" } }) }
+    let w = Word { book: book.clone(), to: Map2 { heads: heads.clone(), pages } }
+    w.front(heads)
+    w.blocks(tree.blocks, .None, 0, Hand {})
+    let body = std.mem.replace(mut w.out, std.bytes.Bytes.new())
+    // The notes have their own part. Their links and pictures use the same list.
+    for i in 0..tree.notes.len() {
+        w.out.push_str("<w:footnote w:id=\"${i + 1}\">")
+        w.blocks(tree.notes[i].blocks, .None, 0, Hand {})
+        if tree.notes[i].blocks.len() == 0 { w.out.push_str("<w:p/>") }
+        w.out.push_str("</w:footnote>")
+    }
+    let notes = w.out.to_str() ?? ""
+    let files = zip.Archive.new()
+    let how: zip.Method = .Deflated
+    let types = ""
+    let kinds: Vec<str> = []
+    for (name, _) in w.media { let k = ext_of(name); if !kinds.contains(k) { types.push("<Default Extension=\"$k\" ContentType=\"${mime_of_ext(k)}\"/>"); kinds.push(k) } }
+    let t = book.template
+    for (part, kind) in [("document", "document.main"), ("styles", "styles"), ("numbering", "numbering"), ("footnotes", "footnotes"), ("settings", "settings")] { types.push("<Override PartName=\"/word/$part.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.$kind+xml\"/>") }
+    if t.header.shown { types.push("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>") }
+    if t.footer.shown { types.push("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>") }
+    pack(mut files, "[Content_Types].xml", part("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>$types<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/></Types>"), how)?
+    pack(mut files, "_rels/.rels", part("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"$OFFICE/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/></Relationships>"), how)?
+    let when = std.time.format_rfc3339(std.time.Timestamp { ns: book.now * 1_000_000_000 })
+    let who = if set.author.is_empty() { "" } else { "<dc:creator>${esc(set.author)}</dc:creator>" }
+    pack(mut files, "docProps/core.xml", part("<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>${esc(set.title)}</dc:title>$who<dcterms:created xsi:type=\"dcterms:W3CDTF\">$when</dcterms:created></cp:coreProperties>"), how)?
+    let edges = "${if t.header.shown { "<w:headerReference w:type=\"default\" r:id=\"rIdH\"/>" } else { "" }}${if t.footer.shown { "<w:footerReference w:type=\"default\" r:id=\"rIdF\"/>" } else { "" }}"
+    let (wide, high) = page_size(t.page)
+    let sect = "<w:sectPr>$edges<w:pgSz w:w=\"${twips(wide)}\" w:h=\"${twips(high)}\"/><w:pgMar w:top=\"${twips(millimetres(t.top, 20.0))}\" w:right=\"${twips(millimetres(t.right, 20.0))}\" w:bottom=\"${twips(millimetres(t.bottom, 20.0))}\" w:left=\"${twips(millimetres(t.left, 20.0))}\" w:header=\"560\" w:footer=\"480\" w:gutter=\"0\"/></w:sectPr>"
+    let ground = std.text.upper(or(t.background, "#FFFFFF"))
+    let back = if ground == "#FFFFFF" { "" } else { "<w:background w:color=\"${ground.replace("#", "")}\"/>" }
+    let text = std.bytes.Bytes.with_capacity(body.len() + 2048)
+    text.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document $SPACES>$back<w:body>")
+    text.push_bytes(body)
+    text.push_str("$sect</w:body></w:document>")
+    pack(mut files, "word/document.xml", std.bytes.Bytes.into_vec(move text), how)?
+    pack(mut files, "word/styles.xml", part(w.styles()), how)?
+    pack(mut files, "word/numbering.xml", part(w.numbers()), how)?
+    pack(mut files, "word/settings.xml", part("<w:settings $SPACES>${if back.is_empty() { "" } else { "<w:displayBackgroundShape/>" }}<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr></w:settings>"), how)?
+    pack(mut files, "word/footnotes.xml", part("<w:footnotes $SPACES><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>$notes</w:footnotes>"), how)?
+    if t.header.shown { pack(mut files, "word/header1.xml", part("<w:hdr $SPACES>${w.edge(t.header)}</w:hdr>"), how)? }
+    if t.footer.shown { pack(mut files, "word/footer1.xml", part("<w:ftr $SPACES>${w.edge(t.footer)}</w:ftr>"), how)? }
+    let rels = ""
+    for i in 0..w.rels.len() { rels.push("<Relationship Id=\"rId${i + 1}\" Type=\"$OFFICE/${w.rels[i].0}\" Target=\"${esc(w.rels[i].1)}\"${if w.rels[i].2 { " TargetMode=\"External\"" } else { "" }}/>") }
+    pack(mut files, "word/_rels/footnotes.xml.rels", part("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">$rels</Relationships>"), how)?
+    for (name, id) in [("styles", "S"), ("numbering", "N"), ("footnotes", "T"), ("settings", "G")] { rels.push("<Relationship Id=\"rId$id\" Type=\"$OFFICE/$name\" Target=\"$name.xml\"/>") }
+    if t.header.shown { rels.push("<Relationship Id=\"rIdH\" Type=\"$OFFICE/header\" Target=\"header1.xml\"/>") }
+    if t.footer.shown { rels.push("<Relationship Id=\"rIdF\" Type=\"$OFFICE/footer\" Target=\"footer1.xml\"/>") }
+    pack(mut files, "word/_rels/document.xml.rels", part("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">$rels</Relationships>"), how)?
+    for (name, bytes) in w.media { pack(mut files, "word/media/$name", bytes, if name.ends_with(".svg") { how } else { .Stored })? }
+    Files { lost: w.lost.clone(), all: [("${book.stem}.docx", files.to_bytes())] }
+}
+
+priv const OFFICE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+priv const SPACES: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\""
+
+priv fn part(xml: str) -> Vec<u8> { std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n$xml") }
+priv fn mime_of_ext(k: str) -> str { match k { "png" => "image/png", "svg" => "image/svg+xml", "gif" => "image/gif", _ => "image/jpeg" } }
+/// A length in twentieths of a point.
+priv fn twips(mm: f32) -> u64 { (mm * 1440.0 / 25.4 + 0.5).to_u64() }
+priv fn points_twips(value: str, otherwise: f32) -> u64 { (points_of(value, otherwise) * 20.0 + 0.5).to_u64() }
+/// A colour without its `#`.
+priv fn bare(colour: str, otherwise: str) -> str { let c = or(colour, otherwise); let k = ink_from(c, otherwise); std.text.upper(hex_of(k.red, k.green, k.blue)[1..].clone()) }
+priv fn halves(size: f32) -> u64 { (size * 2.0 + 0.5).to_u64() }
+
+priv fn Word.size(w: Word, name: str, otherwise: f32) -> u64 { let l = w.book.template.looks.get_cloned(name) ?? Look {}; halves(if l.size > 0.0 { l.size } else { otherwise }) }
+priv fn Word.heading_font(w: Word) -> str { esc(or(w.book.template.heading_font, or(w.book.template.body_font, "Calibri"))) }
+priv fn fonts(name: str) -> str { "<w:rFonts w:ascii=\"$name\" w:hAnsi=\"$name\" w:cs=\"$name\"/>" }
+
+// ---- What is said once: styles, lists, the top and foot of a page.
+
+priv fn Word.styles(w: Word) -> str {
+    let t = w.book.template
+    let body = t.looks.get_cloned("body") ?? Look {}
+    let line = (((if body.line > 0.0 { body.line } else { 1.15 }) * 240.0) + 0.5).to_u64()
+    let out = "<w:styles $SPACES><w:docDefaults><w:rPrDefault><w:rPr>${fonts(esc(or(t.body_font, "Calibri")))}<w:color w:val=\"${bare(or(body.color, t.text), "#1A1A1A")}\"/><w:sz w:val=\"${w.size("body", 11.0)}\"/><w:szCs w:val=\"${w.size("body", 11.0)}\"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>"
+    out.push("<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>")
+    out.push("<w:style w:type=\"paragraph\" w:styleId=\"BodyText\"><w:name w:val=\"Body Text\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:spacing w:after=\"${points_twips(body.after, 6.0)}\" w:line=\"$line\" w:lineRule=\"auto\"/><w:jc w:val=\"both\"/></w:pPr></w:style>")
+    out.push("<w:style w:type=\"paragraph\" w:styleId=\"ListText\"><w:name w:val=\"List Text\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"40\" w:line=\"$line\" w:lineRule=\"auto\"/></w:pPr></w:style>")
+    out.push("<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"${bare(t.border, "#CCCCCC")}\"/></w:pBdr><w:spacing w:after=\"${points_twips(body.after, 6.0)}\" w:line=\"$line\" w:lineRule=\"auto\"/><w:ind w:left=\"720\"/></w:pPr><w:rPr><w:i/><w:color w:val=\"${bare(t.muted, "#666666")}\"/></w:rPr></w:style>")
+    let usual = [(24.0f32, 18.0f32, 10.0f32), (18.0, 14.0, 6.0), (14.0, 10.0, 4.0), (12.0, 8.0, 4.0), (11.0, 6.0, 3.0), (10.0, 6.0, 3.0)]
+    for i in 0..6 {
+        let l = t.looks.get_cloned("h${i + 1}") ?? Look {}
+        let size = w.size("h${i + 1}", usual[i].0)
+        out.push("<w:style w:type=\"paragraph\" w:styleId=\"Heading${i + 1}\"><w:name w:val=\"heading ${i + 1}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"BodyText\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"${points_twips(l.before, usual[i].1)}\" w:after=\"${points_twips(l.after, usual[i].2)}\"/><w:outlineLvl w:val=\"$i\"/></w:pPr><w:rPr>${fonts(w.heading_font())}<w:b/><w:color w:val=\"${bare(or(l.color, t.primary), "#0066CC")}\"/><w:sz w:val=\"$size\"/><w:szCs w:val=\"$size\"/></w:rPr></w:style>")
+    }
+    out.push("</w:styles>")
+    out
+}
+
+/// The bullets, and one count for each numbered list.
+priv fn Word.numbers(w: Word) -> str {
+    let out = "<w:numbering $SPACES>"
+    for (id, bullets) in [(1u64, true), (2, false)] {
+        out.push("<w:abstractNum w:abstractNumId=\"$id\"><w:multiLevelType w:val=\"hybridMultilevel\"/>")
+        for l in 0..9u64 {
+            let text = if bullets { match l % 3 { 0 => "•", 1 => "◦", _ => "▪" } } else { "%${l + 1}." }
+            out.push("<w:lvl w:ilvl=\"$l\"><w:start w:val=\"1\"/><w:numFmt w:val=\"${if bullets { "bullet" } else { "decimal" }}\"/><w:lvlText w:val=\"$text\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"${720 * (l + 1)}\" w:hanging=\"360\"/></w:pPr></w:lvl>")
+        }
+        out.push("</w:abstractNum>")
+    }
+    out.push("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>")
+    for i in 0..w.lists.len() {
+        out.push("<w:num w:numId=\"${i + 2}\"><w:abstractNumId w:val=\"2\"/>")
+        for l in 0..9u64 { out.push("<w:lvlOverride w:ilvl=\"$l\"><w:startOverride w:val=\"${w.lists[i]}\"/></w:lvlOverride>") }
+        out.push("</w:num>")
+    }
+    out.push("</w:numbering>")
+    out
+}
+
+/// The line above or below each page: left, middle, right.
+priv fn Word.edge(w: Word, e: Edge) -> str {
+    let t = w.book.template
+    let room = twips(std.num.max(page_size(t.page).0 - millimetres(t.left, 20.0) - millimetres(t.right, 20.0), 20.0))
+    let how = "<w:rPr><w:color w:val=\"${bare(t.muted, "#666666")}\"/><w:sz w:val=\"16\"/></w:rPr>"
+    let out = "<w:p><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"${room / 2}\"/><w:tab w:val=\"right\" w:pos=\"$room\"/></w:tabs></w:pPr>"
+    let sides = [e.left.clone(), e.center.clone(), e.right.clone()]
+    for i in 0..3 {
+        if i > 0 { out.push("<w:r>$how<w:tab/></w:r>") }
+        let raw = if sides[i].trim() == "{{page.number}}" { "Page {{page.number}} of {{page.total}}" } else { sides[i].clone() }
+        // The numbers are fields: Word counts the pages.
+        let marked = raw.replace("{{page.number}}", "\u{1}PAGE\u{1}").replace("{{page.total}}", "\u{1}NUMPAGES\u{1}")
+        for piece in filled(marked, w.book, 0, 0).split("\u{1}") {
+            if piece == "PAGE" || piece == "NUMPAGES" { out.push("<w:fldSimple w:instr=\" $piece \"><w:r>$how<w:t>1</w:t></w:r></w:fldSimple>") } else if !piece.is_empty() { out.push("<w:r>$how<w:t xml:space=\"preserve\">${esc(piece)}</w:t></w:r>") }
+        }
+    }
+    out.push("</w:p>")
+    out
+}
+
+// ---- The front.
+
+priv const NEW_PAGE: str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"
+
+priv fn Word.front(mut w: Word, heads: Vec<Head>) needs { std.sys.Fs, assets.Inside } {
+    let s = w.book.settings.clone()
+    let t = w.book.template.clone()
+    if s.title_page {
+        w.out.push_str("<w:p><w:pPr><w:spacing w:before=\"2880\" w:after=\"240\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr>${fonts(w.heading_font())}<w:b/><w:color w:val=\"${bare(t.primary, "#0066CC")}\"/><w:sz w:val=\"${w.size("h1", 32.0) + 8}\"/></w:rPr><w:t xml:space=\"preserve\">${esc(s.title)}</w:t></w:r></w:p>")
+        let muted = bare(t.muted, "#666666")
+        if !s.subtitle.is_empty() { w.out.push_str("<w:p><w:pPr><w:spacing w:after=\"160\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val=\"$muted\"/><w:sz w:val=\"${w.size("h3", 16.0)}\"/></w:rPr><w:t xml:space=\"preserve\">${esc(s.subtitle)}</w:t></w:r></w:p>") }
+        let who = if s.author.is_empty() || s.date.is_empty() { "${s.author}${s.date}" } else { "${s.author} — ${s.date}" }
+        if !who.is_empty() { w.out.push_str("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:color w:val=\"$muted\"/></w:rPr><w:t xml:space=\"preserve\">${esc(who)}</w:t></w:r></w:p>") }
+        w.out.push_str(NEW_PAGE)
+    }
+    if !s.toc { return }
+    let toc = toc_of(w.book, heads)
+    if toc.len() == 0 { return }
+    w.out.push_str("<w:p><w:pPr><w:spacing w:after=\"240\"/></w:pPr><w:r><w:rPr>${fonts(w.heading_font())}<w:b/><w:color w:val=\"${bare(t.primary, "#0066CC")}\"/><w:sz w:val=\"${w.size("h1", 24.0)}\"/></w:rPr><w:t xml:space=\"preserve\">${esc(s.toc_title)}</w:t></w:r></w:p>")
+    for (level, words, n) in toc { w.out.push_str("<w:p><w:pPr><w:spacing w:after=\"60\"/><w:ind w:left=\"${220 * (level - 1)}\"/></w:pPr><w:hyperlink w:anchor=\"h${n + 1}\"><w:r><w:t xml:space=\"preserve\">${esc(words)}</w:t></w:r></w:hyperlink></w:p>") }
+    w.out.push_str(NEW_PAGE)
+}
+
+// ---- The blocks. `list` is the list, its depth, and whether the next paragraph gets its mark.
+
+priv fn Word.blocks(mut w: Word, blocks: Vec<Block>, quote: Option<bool>, indent: u64, how: Hand) needs { std.sys.Fs, assets.Inside } {
+    for b in blocks {
+        match b {
+            .Heading { level, kids } => {
+                w.heads += 1
+                let n = w.heads
+                w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"Heading${std.num.min(level, 6)}\"/></w:pPr><w:bookmarkStart w:id=\"$n\" w:name=\"h$n\"/>")
+                w.line(kids, Hand {})
+                w.out.push_str("<w:bookmarkEnd w:id=\"$n\"/></w:p>")
+            },
+            .Para { kids, .. } => {
+                let asked = w.asked.clone()
+                let side = match attribute(asked, "align") ?? "" { "center" => "<w:jc w:val=\"center\"/>", "right" => "<w:jc w:val=\"right\"/>", _ => "" }
+                w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"${if quote is .Some(_) { "Quote" } else { "BodyText" }}\"/>${if indent > 0 { "<w:ind w:left=\"$indent\"/>" } else { "" }}$side</w:pPr>")
+                w.line(kids, how)
+                w.out.push_str("</w:p>")
+                w.asked = []
+                if attribute(asked, "caption") is .Some(c) { if c != "true" && c != "false" { w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"BodyText\"/>${or(side, "<w:jc w:val=\"left\"/>")}</w:pPr>"); w.run(c, Hand { italic: true, ink: bare(w.book.template.muted, "#666666") }); w.out.push_str("</w:p>") } }
+            },
+            .Quote { blocks: inner } => w.blocks(inner, .Some(true), indent, how),
+            .List { start, items } => w.list(start, items, if indent == 0 { 0 } else { std.num.min(indent / 720, 8) }),
+            .Code { info, text } => w.code(info, text),
+            .Rule => w.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"${bare(w.book.template.border, "#CCCCCC")}\"/></w:pBdr><w:spacing w:after=\"160\"/></w:pPr></w:p>"),
+            .Table { sides, head, rows } => w.table(sides, head, rows),
+            .Terms { terms } => for t in terms {
+                w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"BodyText\"/><w:keepNext/></w:pPr>")
+                w.line(t.kids, Hand { bold: true })
+                w.out.push_str("</w:p>")
+                for a in t.about { w.blocks([a.clone()], quote, indent + 720, how) }
+            },
+            .Html { text } => for line in lines_of(text) {
+                if directive(line) is .Some(d) {
+                    match d.0 {
+                        "page-break" | "section-break" => w.out.push_str(NEW_PAGE),
+                        "space" => if space_points(d.1) is .Some(pt) { w.out.push_str("<w:p><w:pPr><w:spacing w:before=\"${(pt * 20.0).to_u64()}\" w:after=\"0\"/></w:pPr></w:p>") },
+                        "image" | "mermaid" => w.asked = attributes(d.1),
+                        "slide" => {
+                            let a = attributes(d.1)
+                            w.out.push_str("<w:p>")
+                            w.run("Slide: ${attribute(a, "caption") ?? (attribute(a, "src") ?? "")}", Hand { italic: true })
+                            w.out.push_str("</w:p>")
+                        },
+                        "signature" => if w.book.template.legal || w.book.settings.signatures {
+                            let a = attributes(d.1)
+                            w.out.push_str("<w:p><w:pPr><w:keepNext/><w:spacing w:before=\"800\"/></w:pPr><w:r><w:t>______________________________</w:t></w:r></w:p>")
+                            for k in ["name", "role", "company", "date"] { if attribute(a, k) is .Some(v) { w.out.push_str("<w:p>"); w.run(v, Hand { bold: k == "name" }); w.out.push_str("</w:p>") } }
+                        },
+                        _ => {},
+                    }
+                }
+            },
+        }
+    }
+}
+
+priv fn Word.list(mut w: Word, start: Option<u64>, items: Vec<Item>, depth: u64) needs { std.sys.Fs, assets.Inside } {
+    let id: u64 = 1
+    if start is .Some(n) { w.lists.push(n); id = w.lists.len() + 1 }
+    for item in items {
+        let first = true
+        let task = match item.task { .None => "", .Open => "☐ ", .Done => "☒ " }
+        let mark = "<w:numPr><w:ilvl w:val=\"$depth\"/><w:numId w:val=\"$id\"/></w:numPr>"
+        if item.blocks.len() == 0 { w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"ListText\"/>$mark</w:pPr></w:p>") }
+        for b in item.blocks {
+            if b is .Para { kids, .. } {
+                // Only the first paragraph has the mark; the others stand below it.
+                w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"ListText\"/>${if first { mark.clone() } else { "<w:ind w:left=\"${720 * (depth + 1)}\"/>" }}</w:pPr>")
+                if first && !task.is_empty() { w.run(task, Hand {}) }
+                w.line(kids, Hand {})
+                w.out.push_str("</w:p>")
+            } else {
+                if first && !(b is .List { .. }) { w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"ListText\"/>$mark</w:pPr></w:p>") }
+                w.blocks([b.clone()], .None, 720 * (depth + 1), Hand {})
+            }
+            first = false
+        }
+    }
+}
+
+priv fn Word.code(mut w: Word, info: str, text: str) needs { std.sys.Fs, assets.Inside } {
+    let t = w.book.template.clone()
+    let words = std.text.split_whitespace(info)
+    if is_drawing(info) {
+        let all = draw(words[0], text, t, false)
+        if all.len() > 0 {
+            for x in all { w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"BodyText\"/><w:jc w:val=\"center\"/></w:pPr>"); w.picture(std.bytes.of_str(x), "drawing", "$x", ""); w.out.push_str("</w:p>") }
+            w.asked = []
+            return
+        }
+    }
+    let size = w.size("code", 9.0)
+    let mono = fonts(esc(or(t.mono_font, "Consolas")))
+    w.out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"100\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/><w:bottom w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"${w.room() / 635}\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"5000\" w:type=\"pct\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${bare(t.accent, "#F2F2F2")}\"/></w:tcPr>")
+    for l in code_lines(text.trim_end(), code_language(info)) {
+        // A line that is too long goes on a little further in.
+        let lead: u64 = 0
+        if l.len() > 0 { while lead < l[0].text.len() && l[0].text.byte(lead) == ' ' { lead += 1 } }
+        let hang = std.num.min(lead + 4, 40) * 6 * size
+        w.out.push_str("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/><w:ind w:left=\"$hang\" w:hanging=\"$hang\"/></w:pPr>")
+        for p in l {
+            let ink = if p.tone is .Plain { "" } else { "<w:color w:val=\"${bare(tone_colour(p.tone, t.dark), "#323232")}\"/>" }
+            w.out.push_str("<w:r><w:rPr>$mono$ink<w:sz w:val=\"$size\"/></w:rPr><w:t xml:space=\"preserve\">")
+            push_esc(mut w.out, p.text)
+            w.out.push_str("</w:t></w:r>")
+        }
+        w.out.push_str("</w:p>")
+    }
+    w.out.push_str("</w:tc></w:tr></w:tbl><w:p/>")
+}
+
+priv fn Word.table(mut w: Word, sides: Vec<md.Align>, head: Vec<Vec<Inline>>, rows: Vec<Vec<Vec<Inline>>>) needs { std.sys.Fs, assets.Inside } {
+    let t = w.book.template.clone()
+    let line = bare(t.table_border, "#DDDDDD")
+    w.out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>")
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] { w.out.push_str("<w:$side w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"$line\"/>") }
+    w.out.push_str("</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>")
+    for _ in head { w.out.push_str("<w:gridCol w:w=\"${w.room() / 635 / head.len()}\"/>") }
+    w.out.push_str("</w:tblGrid>")
+    let ink = bare(t.head_text, "#FFFFFF")
+    for r in 0..rows.len() + 1 {
+        w.out.push_str("<w:tr><w:trPr><w:cantSplit/>${if r == 0 { "<w:tblHeader/>" } else { "" }}</w:trPr>")
+        let cells = if r == 0 { head } else { rows[r - 1] }
+        for c in 0..head.len() {
+            w.out.push_str("<w:tc>${if r == 0 { "<w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${bare(or(t.head_background, t.primary), "#1F3B6E")}\"/></w:tcPr>" } else { "" }}<w:p><w:pPr>${match sides[c] { .Right => "<w:jc w:val=\"right\"/>", .Center => "<w:jc w:val=\"center\"/>", _ => "" }}</w:pPr>")
+            if c < cells.len() { w.line(cells[c], if r == 0 { Hand { bold: true, ink: ink.clone() } } else { Hand {} }) }
+            w.out.push_str("</w:p></w:tc>")
+        }
+        w.out.push_str("</w:tr>")
+    }
+    w.out.push_str("</w:tbl><w:p/>")
+}
+
+// ---- What is in a line.
+
+priv fn Word.run(mut w: Word, text: str, h: Hand) {
+    if text.is_empty() { return }
+    let t = w.book.template
+    w.out.push_str("<w:r>")
+    let how = ""
+    if h.code { how.push(fonts(esc(or(t.mono_font, "Consolas")))) }
+    if h.bold { how.push("<w:b/>") }
+    if h.italic { how.push("<w:i/>") }
+    if h.gone { how.push("<w:strike/>") }
+    if !h.ink.is_empty() { how.push("<w:color w:val=\"${h.ink}\"/>") }
+    if h.code { how.push("<w:sz w:val=\"${w.size("code", 9.5)}\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${bare(t.accent, "#F2F2F2")}\"/>") }
+    if h.high { how.push("<w:vertAlign w:val=\"superscript\"/>") }
+    if !how.is_empty() { w.out.push_str("<w:rPr>$how</w:rPr>") }
+    w.out.push_str("<w:t xml:space=\"preserve\">")
+    push_esc(mut w.out, text)
+    w.out.push_str("</w:t></w:r>")
+}
+
+priv fn Word.line(mut w: Word, kids: Vec<Inline>, h: Hand) needs { std.sys.Fs, assets.Inside } {
+    for k in kids {
+        match k {
+            .Text(s) => w.run(s, h),
+            .Code(s) => { let c = h.clone(); c.code = true; w.run(s, c) },
+            .Html(s) => if std.text.lower(s).starts_with("<br") { w.out.push_str("<w:r><w:br/></w:r>") },
+            .Soft => w.run(" ", h),
+            .Hard => w.out.push_str("<w:r><w:br/></w:r>"),
+            .Styled { style, kids: inner } => {
+                let c = h.clone()
+                match style { .Em => c.italic = true, .Strong => c.bold = true, .Del => c.gone = true, .Sup => c.high = true }
+                w.line(inner, c)
+            },
+            .Link { to, kids: inner, .. } => w.link(to, inner, h),
+            .Picture { src, alt, .. } => {
+                let bytes = picture_bytes(w.book.folder, percent_free(src))
+                let done = false
+                if bytes is .Some(b) { done = w.picture(b, or(alt, src), src, attribute(w.asked, "width") ?? "") }
+                if !done { w.lost.push("picture that is not there: $src"); w.run("[image: ${or(alt, src)}]", Hand { italic: true, ink: bare(w.book.template.muted, "#666666") }) }
+            },
+            .Note { note, .. } => w.out.push_str("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"$note\"/></w:r>"),
+        }
+    }
+}
+
+priv fn Word.link(mut w: Word, to: str, kids: Vec<Inline>, h: Hand) needs { std.sys.Fs, assets.Inside } {
+    let c = h.clone()
+    c.ink = bare(w.book.template.secondary, "#0563C1")
+    let open = ""
+    let at = if w.heads > 0 { w.heads - 1 } else { 0 }
+    match w.to.goes(to, at) {
+        .AsItIs => {
+            let low = std.text.lower(to)
+            if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") { w.rels.push(("hyperlink", to.clone(), true)); open = "r:id=\"rId${w.rels.len()}\"" }
+            else if to.starts_with("#") { for i in 0..w.to.heads.len() { if "#${w.to.heads[i].id}" == to { open = "w:anchor=\"h${i + 1}\"" } } }
+        },
+        .To(id) => for i in 0..w.to.heads.len() { if w.to.heads[i].id == id { open = "w:anchor=\"h${i + 1}\"" } },
+        .Nowhere => w.lost.push(if to.starts_with("#") { "link to a section that does not exist: $to" } else { "link to a page that is not in the book: $to" }),
+    }
+    if open.is_empty() { w.line(kids, h); return }
+    w.out.push_str("<w:hyperlink $open>")
+    w.line(kids, c)
+    w.out.push_str("</w:hyperlink>")
+}
+
+/// How wide the text is, in the units of drawings: 914400 in an inch.
+priv fn Word.room(w: Word) -> u64 { let t = w.book.template; (std.num.max(page_size(t.page).0 - millimetres(t.left, 20.0) - millimetres(t.right, 20.0), 10.0) / 25.4 * 914400.0).to_u64() }
+
+/// A picture in the line. An SVG comes with a PNG of it, for programs that do not know SVG.
+priv fn Word.picture(mut w: Word, bytes: Vec<u8>, alt: str, key: str, width: str) -> bool needs { assets.Inside } {
+    let room = w.room()
+    let found = w.known.get_cloned(key) ?? ""
+    if found.is_empty() {
+        let (wide, high) = (0.0f32, 0.0f32)
+        let ids = ""
+        if mime_of(bytes) == "image/svg+xml" {
+            let .Some(d) = read_svg(bytes, mut w.paper) else { return false }
+            // As sharp as 192 dots per inch on the page.
+            let shown = std.num.min(d.w, room.to_f32() / 9525.0)
+            let .Some(png) = d.png(w.paper, shown * 2.0 / d.w) else { return false }
+            ids = "${w.keep(png, "png")} ${w.keep(bytes, "svg")}"
+            wide = d.w
+            high = d.h
+        } else {
+            let .Some(h) = image.probe(bytes, image.Caps { max_pixels: 100_000_000 }) else { return false }
+            wide = h.w.to_f32()
+            high = h.h.to_f32()
+            let kind = mime_of(bytes)
+            let (small, now) = for_screen(bytes, 1600)
+            // WebP is not known to Word.
+            if now == "image/webp" || kind == "image/webp" {
+                let made: Option<Vec<u8>> = try as_png(bytes, 1600)
+                let .Some(png) = made else { return false }
+                ids = w.keep(png, "png")
+            } else { ids = w.keep(small, ext_of_mime(now)) }
+        }
+        found = "$ids|${n2(wide)}|${n2(high)}"
+        w.known.insert(key.clone(), found.clone())
+    }
+    let parts = found.split("|")
+    let ids = parts[0].split(" ")
+    let (wide, high) = (number_at(parts[1]) ?? 1.0, number_at(parts[2]) ?? 1.0)
+    let cx = if width.ends_with("%") { (room.to_f32() * std.num.clamp(number_at(width) ?? 100.0, 1.0, 100.0) / 100.0).to_u64() } else { (wide * 9525.0).to_u64() }
+    cx = std.num.clamp(cx, 9525, room)
+    let cy = (cx.to_f64() * high.to_f64() / std.num.max(wide, 1.0).to_f64()).to_u64()
+    // Not higher than a page.
+    let most: u64 = (std.num.max(page_size(w.book.template.page).1 - 60.0, 40.0) / 25.4 * 914400.0).to_u64()
+    if cy > most { cx = std.num.max((cx.to_f64() * most.to_f64() / cy.to_f64()).to_u64(), 1); cy = most }
+    w.nr += 1
+    let n = w.nr
+    let svg = if ids.len() > 1 { "<a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"${ids[1]}\"/></a:ext></a:extLst>" } else { "" }
+    let words = esc(if alt.len() > 200 { alt[0..alt.floor_char_boundary(200)].clone() } else { alt.clone() })
+    w.out.push_str("<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"$cx\" cy=\"$cy\"/><wp:docPr id=\"$n\" name=\"Picture $n\" descr=\"$words\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"$n\" name=\"Picture $n\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"${ids[0]}\">$svg</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$cx\" cy=\"$cy\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>")
+    true
+}
+
+/// Keeps a file in the document, and gives the id that the text uses for it.
+priv fn Word.keep(mut w: Word, bytes: Vec<u8>, ext: str) -> str {
+    let name = "image${w.media.len() + 1}.$ext"
+    w.media.push((name.clone(), bytes.clone()))
+    w.rels.push(("image", "media/$name", false))
+    "rId${w.rels.len()}"
+}
+
+priv fn as_png(bytes: Vec<u8>, most: u32) -> Vec<u8> fails { image.Error } {
+    let p = image.decode(bytes, image.Caps { max_pixels: 100_000_000 })?
+    if p.w > most { p = image.resample(p, most, std.num.max(p.h.to_u64() * most.to_u64() / p.w.to_u64(), 1).to_u32(), .Lanczos)? }
+    image.png_encode(p)?
+}

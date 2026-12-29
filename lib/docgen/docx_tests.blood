@@ -1,0 +1,18 @@
+namespace docgen
+
+test "a book becomes a Word document: its parts, a list that counts from three, a link inside, a note" {
+    provide { std.sys.MemFs, assets.Inside } {
+        let made = docx_book(small_book("# One\n\nSee [there](#two)[^a] & more.\n\n3. third\n4. fourth\n\n| A | B |\n|---|--:|\n| l | **r** |\n\n```kanban\n# Board\n## Todo\n- Card\n```\n\n## Two\n\n[^a]: What it says.\n")?)?
+        assert made.lost.len() == 0
+        let a = zip.Archive.from_bytes(made.all[0].1)?
+        let read = std.text.from_utf8_lossy(a.bytes("word/document.xml", zip.Options.default())?)
+        assert read.contains("<w:hyperlink w:anchor=\"h2\">") && read.contains("w:name=\"h2\"")
+        assert read.contains("&amp; more.") && read.contains("<w:footnoteReference w:id=\"1\"/>") && read.contains("<w:tblHeader/>")
+        // A drawing is there twice: for programs that know SVG, and for others.
+        assert read.contains("asvg:svgBlip") && a.bytes("word/media/image1.png", zip.Options.default())?.len() > 500
+        let lists = std.text.from_utf8_lossy(a.bytes("word/numbering.xml", zip.Options.default())?)
+        assert lists.contains("<w:num w:numId=\"2\"><w:abstractNumId w:val=\"2\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"3\"/>")
+        let notes = std.text.from_utf8_lossy(a.bytes("word/footnotes.xml", zip.Options.default())?)
+        assert notes.contains("What it says.")
+    }
+}

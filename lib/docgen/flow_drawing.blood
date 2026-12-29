@@ -1,0 +1,233 @@
+/// A flow of hero_reflex as a chart: a box for each step, and lines for what waits for what. Read from its lowest
+/// form, tomlflow; the other forms are turned into that by hero_reflex.
+namespace docgen
+
+/// What a book asks of the services that run: the library `docgen_live` does that.
+pub service Elsewhere {
+    /// One form of a flow as another: hflow, pyflow, jsflow, tomlflow.
+    fn convert(text: str, was: str, wanted: str) -> str fails { Trouble };
+    /// The files of a report on the forge: path and text, pages and charts.
+    fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble };
+}
+/// When there is nobody to ask.
+pub layer Elsewhere.Nobody: Elsewhere {
+    fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { fail Trouble { text: "hero_reflex does not answer" } }
+    fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } { fail Trouble { text: "hero_forge_api_server does not answer" } }
+}
+
+priv struct Step { id: str, kind: str, phase: str, v: toml.Value }
+@derive(Copy, Eq)
+priv enum Why { Order, Data, Arm, Failed }
+priv struct Wire { a: u64, b: u64, why: Why, label: str }
+
+/// The text without the line `O:` that hero_reflex puts on top.
+priv fn without_head(text: str) -> str {
+    let at: u64 = 0
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l == "O:" { return text[std.num.min(at + line.len() + 1, text.len())..].clone() }
+        if !l.is_empty() && !l.starts_with("#") { return text.clone() }
+        at += line.len() + 1
+    }
+    text.clone()
+}
+
+priv fn read_flow(text: str) -> Option<toml.Value> {
+    let v = toml.parse(without_head(text)) catch { _ => return .None }
+    if (v.get_str("name") ?? "").is_empty() && v.get_array("steps") is .None { return .None }
+    .Some(v)
+}
+
+priv fn steps_of(v: toml.Value) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for s in v.get_array("steps") ?? [] {
+        let id = s.get_str("id") ?? ""
+        if !id.is_empty() { out.push(Step { id, kind: s.get_str("kind") ?? "", phase: s.get_str("phase") ?? "", v: s.clone() }) }
+    }
+    out
+}
+
+/// The names that an expression reads, each with the field after it: `a.b + f(c)` gives (a, b) and (c, ).
+priv fn names_in(src: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    let after_dot = false
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == '\'' || c == '"' {
+            i += 1
+            while i < src.len() && src.byte(i) != c { i += if src.byte(i) == '\\' { 2u64 } else { 1 } }
+            i += 1
+            after_dot = false
+        } else if is_alnum(c) || c == '_' {
+            let begin = i
+            while i < src.len() && (is_alnum(src.byte(i)) || src.byte(i) == '_') { i += 1 }
+            let j = i
+            while j < src.len() && src.byte(j) == ' ' { j += 1 }
+            let calls = j < src.len() && src.byte(j) == '('
+            if !after_dot && !calls && !is_digit(c) {
+                let field = ""
+                if j < src.len() && src.byte(j) == '.' {
+                    let k = j + 1
+                    if k < src.len() && src.byte(k) == '?' { k += 1 }
+                    let f = k
+                    while k < src.len() && (is_alnum(src.byte(k)) || src.byte(k) == '_') { k += 1 }
+                    field = src[f..k].clone()
+                }
+                out.push((src[begin..i].clone(), field))
+            }
+            after_dot = false
+        } else {
+            if c != ' ' && c != '?' { after_dot = c == '.' }
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn strings(v: toml.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in v.get_array(key) ?? [] { if x is .Str { v } { out.push(v.clone()) } }
+    out
+}
+
+priv fn wires_of(steps: Vec<Step>) -> Vec<Wire> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..steps.len() { if !at.contains(steps[i].id) { at.insert(steps[i].id.clone(), i) } }
+    let all: Vec<Wire> = []
+    for i in 0..steps.len() {
+        let s = steps[i].v
+        let said: Vec<str> = []
+        if s.get_table("args") is .Some(t) && t is .Table { entries } { for e in entries { if e.value is .Str { v } { said.push(v.clone()) } } }
+        for k in ["key", "expr", "until", "guard", "expect"] { said.push(s.get_str(k) ?? "") }
+        for a in s.get_array("arms") ?? [] { said.push(a.get_str("expr") ?? "") }
+        for text in said {
+            for (name, field) in names_in(text) {
+                if name == "err" { if at.lookup(field) is .Some(j) { join(mut all, j, i, .Failed, "failed") } } else if name != "in" && name != "item" && name != "index" {
+                    if at.lookup(name) is .Some(j) { join(mut all, j, i, .Data, "") }
+                }
+            }
+        }
+        for a in strings(s, "after") { if at.lookup(a) is .Some(j) { join(mut all, j, i, .Order, "") } }
+        for w in strings(s, "when") {
+            let dot = w.find(".") catch { _ => continue }
+            let arm = w[dot + 1..].clone()
+            let .Some(j) = at.lookup(w[..dot]) else { continue }
+            if steps[j].kind == "branch" { join(mut all, j, i, .Arm, arm) } else if arm == "failed" { join(mut all, j, i, .Failed, "failed") } else { join(mut all, j, i, .Data, "") }
+        }
+        if steps[i].kind == "join" { if at.lookup(s.get_str("branch") ?? "") is .Some(j) { join(mut all, j, i, .Order, "") } }
+    }
+    all
+}
+
+/// One line between two steps: the one that says most.
+priv fn join(mut all: Vec<Wire>, a: u64, b: u64, why: Why, label: str) {
+    if a == b { return }
+    for i in 0..all.len() {
+        if all[i].a != a || all[i].b != b { continue }
+        if !all[i].label.is_empty() || label.is_empty() { return }
+        all[i].why = why
+        all[i].label = label.clone()
+        return
+    }
+    all.push(Wire { a, b, why, label: label.clone() })
+}
+
+/// Whether one can go from a to b along other lines than the straight one.
+priv fn goes_round(all: Vec<Wire>, a: u64, b: u64, count: u64) -> bool {
+    let seen: Vec<bool> = [false for _ in 0..count]
+    let todo: Vec<u64> = []
+    for w in all { if w.a == a && w.b != b { todo.push(w.b) } }
+    while (try todo.pop()).ok() is .Some(x) {
+        if x == b { return true }
+        if seen[x] { continue }
+        seen[x] = true
+        for w in all { if w.a == x { todo.push(w.b) } }
+    }
+    false
+}
+
+/// `get_user` as `Get user`.
+priv fn as_words(id: str) -> str {
+    let s = std.text.join(id.split("_").filter { w => !w.is_empty() }, " ")
+    if s.is_empty() || s.byte(0) >= 128 { s } else { "${std.text.upper(s[..1].clone())}${s[1..]}" }
+}
+
+priv fn joined(s: str) -> str { std.text.join(std.text.split_whitespace(s), " ") }
+
+/// A label of the chart, in lines of some thirty letters and at most `most` lines.
+priv fn label_lines(text: str, most: u64) -> str {
+    let out: Vec<str> = [""]
+    for w in std.text.split_whitespace(text) {
+        let word = if w.len() > 44 { "${w[..w.floor_char_boundary(42)]}…" } else { w.clone() }
+        let n = out.len() - 1
+        if out[n].is_empty() { out[n] = word } else if out[n].len() + word.len() < 34 { out[n].push(" "); out[n].push(word) } else if out.len() == most { out[n].push(" …"); break } else { out.push(word) }
+    }
+    std.text.join(out, "<br/>").replace("#", "#35;").replace("\"", "#quot;")
+}
+
+priv fn time_words(ms: i64) -> str { if ms % 3_600_000 == 0 { "${ms / 3_600_000}h" } else if ms % 60_000 == 0 { "${ms / 60_000}m" } else if ms % 1000 == 0 { "${ms / 1000}s" } else { "${ms}ms" } }
+
+/// What a step does, in one line, and what holds for it.
+priv fn value_line(v: toml.Value, key: str) -> str { joined(v.get_str(key) ?? "") }
+
+priv fn what_of(s: Step) -> (str, str) {
+    let v = s.v
+    let arms = std.text.join([a.get_str("name") ?? "" for a in v.get_array("arms") ?? []], " | ")
+    let (body, expr) = (value_line(v, "body"), value_line(v, "expr"))
+    let what = match s.kind {
+        "call" => "CALL ${value_line(v, "call").replace("/", ".")}",
+        "transform" => "TRANSFORM $expr",
+        "validate" => "VALIDATE $expr${if value_line(v, "type").is_empty() { "" } else { " as ${value_line(v, "type")}" }}",
+        "branch" => "BRANCH $arms",
+        "join" => "JOIN ${value_line(v, "branch")}${if arms.is_empty() { "" } else { " ($arms)" }}",
+        "foreach" => "FOR EACH $expr: $body",
+        "flow" => "SUB-FLOW $body",
+        "loop" => "LOOP $body${if value_line(v, "until").is_empty() { "" } else { " until ${value_line(v, "until")}" }}",
+        _ => "STEP $expr",
+    }
+    let more: Vec<str> = []
+    if !value_line(v, "node").is_empty() { more.push("@ ${value_line(v, "node")}") }
+    if !value_line(v, "guard").is_empty() { more.push("if ${value_line(v, "guard")}") }
+    if v.get_table("retry") is .Some(r) && r.get_int("max_attempts") is .Some(n) && n > 1 { more.push("retry ×$n") }
+    if v.get_int("timeout_ms") is .Some(ms) && ms > 0 { more.push("timeout ${time_words(ms)}") }
+    if v.get_int("max_items") is .Some(n) && n > 0 { more.push("max $n") }
+    (what, std.text.join(more, " · "))
+}
+
+priv fn is_clean(s: Step) -> bool { !s.phase.is_empty() }
+
+/// The flow as the text of a chart. Nothing when it is not a flow.
+pub fn flow_chart(text: str) -> Option<str> {
+    let .Some(v) = read_flow(text) else { return .None }
+    let steps = steps_of(v)
+    let wires = wires_of(steps)
+    let out = "flowchart TD\nclassDef call fill:$CARD,stroke:${accent(0)}\nclassDef pick fill:$CARD,stroke:${accent(2)}\nclassDef inner fill:$CARD,stroke:${accent(1)}\nclassDef other fill:$CARD,stroke:$MUTED\nclassDef clean fill:$CARD,stroke:${accent(3)}\nclassDef ends fill:$SURFACE,stroke:$LINE\n"
+    let ins = std.text.join([x.get_str("name") ?? "" for x in v.get_array("inputs") ?? []], ", ")
+    let outs = std.text.join([x.get_str("name") ?? "" for x in v.get_array("outputs") ?? []], ", ")
+    out.push("first([\"Start<br/>${if ins.is_empty() { "no inputs" } else { label_lines("in: $ins", 3) }}\"]):::ends\n")
+    for i in 0..steps.len() {
+        let s = steps[i].clone()
+        let title = (s.v.get_str("label") ?? "").trim().clone()
+        let (what, more) = what_of(s)
+        let words = "${label_lines(if title.is_empty() { as_words(s.id) } else { title }, 2)}<br/>${label_lines(what, 3)}${if more.is_empty() { "" } else { "<br/>${label_lines(more, 2)}" }}"
+        let (open, shut, look) = match s.kind { "call" => ("[", "]", "call"), "branch" | "join" => ("{{", "}}", "pick"), "foreach" | "flow" | "loop" => ("[[", "]]", "inner"), _ => ("[", "]", "other") }
+        out.push("n$i$open\"$words\"$shut:::${if s.phase.is_empty() { look } else { "clean" }}\n")
+    }
+    out.push("last([\"End${if outs.is_empty() { "" } else { "<br/>${label_lines("out: $outs", 3)}" }}\"]):::ends\n")
+    // Steps for when something failed, and for the end, hang below the end.
+    let kept = wires.filter { w => !(is_clean(steps[w.b]) && !is_clean(steps[w.a])) }
+    for w in kept {
+        if w.label.is_empty() && goes_round(kept, w.a, w.b, steps.len()) { continue }
+        out.push("n${w.a} ${if w.why == .Failed { "-.->" } else { "-->" }}${if w.label.is_empty() { "" } else { "|\"${w.label.replace("\"", "'")}\"|" }} n${w.b}\n")
+    }
+    for i in 0..steps.len() {
+        let (before, next) = (false, false)
+        for w in kept { if w.b == i { before = true }; if w.a == i { next = true } }
+        if is_clean(steps[i]) { if !before { out.push("last -.->|\"${if steps[i].phase == "fail" { "on failure" } else { "finally" }}\"| n$i\n") }; continue }
+        if !before { out.push("first --> n$i\n") }
+        if !next { out.push("n$i --> last\n") }
+    }
+    if steps.len() == 0 { out.push("first --> last\n") }
+    .Some(out)
+}

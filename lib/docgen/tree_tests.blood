@@ -1,0 +1,12 @@
+namespace docgen
+
+test "text is read as a tree, with notes and terms" {
+    let t = read_markdown("# A *b*\n\nx[^1] and y^2^\n\n- [x] one\n  - two\n- three\n\n| a | b |\n|---|:-:|\n| 1 | `2` |\n\nTerm\n: what\n\n[^1]: the note\n    more\n")
+    assert t.notes.len() == 1
+    assert t.notes[0].used == 1
+    let kinds: Vec<str> = []
+    for b in t.blocks {
+        kinds.push(match b { .Heading { .. } => "h", .Para { .. } => "p", .List { items, .. } => "l${items.len()}", .Table { rows, .. } => "t${rows.len()}", .Terms { .. } => "d", _ => "?" })
+    }
+    assert std.text.join(kinds, " ") == "h p l2 t1 d"
+}

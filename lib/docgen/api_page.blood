@@ -1,0 +1,188 @@
+/// `!!oschema_api`: the contract of a service as tables.
+namespace docgen
+
+priv fn api_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+    args.only(["path", "url", "name", "order", "domains", "branch"])?
+    let root = source_of(args, page, around)?
+    let name = or(args.get("name").trim(), "API reference")
+    let s = oschema.load_draft(root, "service", []) catch {
+        oschema.Wrong { file, line, what, .. } => fail Trouble { text: "$file:$line: $what" },
+        std.sys.IoError { .. } => fail Trouble { text: "cannot read $root" },
+        std.Malformed { .. } => fail Trouble { text: "a schema in $root is not UTF-8" },
+    }
+    let order = chosen(args, [d.name.clone() for d in s.domains])?
+    let folder = chapter(page, name)?
+    let count: u64 = 0
+    for d in s.domains { for m in d.methods { if !m.made { count += 1 } } }
+    let first = slug(name, "oschemas")
+    let out: Vec<Extra> = [Extra { path: "$folder/00_$first.md", content: "# $name\n\nGenerated from `${base_name(root)}/`: ${order.len()} domain(s), $count method(s).\n", had_heading: false }]
+    for i in 0..order.len() {
+        for d in s.domains { if d.name == order[i] { out.push(Extra { path: "$folder/${two(i + 1)}_${slug(d.name, "domain")}.md", content: domain_page(s, d), had_heading: true }) } }
+    }
+    out
+}
+
+priv fn dash(s: str) -> str { if s.is_empty() { "—" } else { s.clone() } }
+
+/// The words of a comment, without `[marks]` and lines that are only a rule.
+priv fn told(doc: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for l in doc {
+        let clean = without_marks(l)
+        if !clean.trim().is_empty() && !is_rule(clean) { out.push(std.text.join(std.text.split_whitespace(clean), " ")) }
+    }
+    std.text.join(out, " ")
+}
+
+/// The same for a type, without lines that only repeat its name beside a mark: `# Note [rootobject]`.
+pub fn told_of_type(doc: Vec<str>) -> str { told(doc.filter { l => marks_of([l.clone()]).len() == 0 || std.text.split_whitespace(without_marks(l)).len() > 1 }) }
+
+/// `── pages ──` parts the methods for who reads the file, and says nothing of one.
+pub fn is_rule(line: str) -> bool {
+    let words = std.text.split_whitespace(line)
+    if words.len() == 0 { return false }
+    if !is_run(words[0]) || !is_run(words[words.len() - 1]) { return false }
+    for w in words { if is_run(w) && std.text.char_count(w) >= 3 { return true } }
+    false
+}
+
+priv fn is_run(word: str) -> bool { for c in word.chars() { if !(c >= 0x2500 && c <= 0x257F) && !(c == 45 || c == 61 || c == 95 || c == 126 || c == 42 || c == 35) { return false } }; true }
+
+/// The words in `[..]` marks: what a caller must be allowed to do.
+priv fn marks_of(doc: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in doc {
+        if is_rule(l) { continue }
+        let i: u64 = 0
+        while i < l.len() {
+            let open = l.find_from("[", i) ?? l.len()
+            let end = open + 1
+            while end < l.len() && (is_alnum(l.byte(end)) || l.byte(end) == '_' || l.byte(end) == '-' || l.byte(end) == ':') { end += 1 }
+            if end < l.len() && l.byte(end) == ']' && end > open + 1 && is_alnum(l.byte(open + 1)) { out.push("`${std.text.lower(l[open + 1..end])}`") }
+            i = std.num.max(end, open + 1)
+        }
+    }
+    out
+}
+
+/// `[rootobject]` goes; `[a list]` and `[:port]` stay.
+priv fn without_marks(line: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let open = line.find_from("[", i) ?? line.len()
+        out.push(line[i..open])
+        if open == line.len() { break }
+        let end = open + 1
+        while end < line.len() && (is_alnum(line.byte(end)) || line.byte(end) == '_' || line.byte(end) == '-' || line.byte(end) == ':') { end += 1 }
+        if end < line.len() && line.byte(end) == ']' && end > open + 1 && is_alnum(line.byte(open + 1)) { i = end + 1 } else { out.push("["); i = open + 1 }
+    }
+    out
+}
+
+priv fn type_text(s: oschema.Schema, ty: u64) -> str {
+    match s.nodes[ty] {
+        .Prim { name } => name.clone(),
+        .Named { name } => name.clone(),
+        .Object { fields } => "{ ${std.text.join(["${f.name}${if f.optional { "?" } else { "" }}: ${type_text(s, f.ty)}" for f in fields], ", ")} }",
+        .List { of } => "[${type_text(s, of)}]",
+        .Dict { of } => "{str: ${type_text(s, of)}}",
+        .Tuple { of } => "(${std.text.join([type_text(s, x) for x in of], ", ")})",
+        .Union { of } => std.text.join([type_text(s, x) for x in of], " | "),
+        .Word { text } => "\"$text\"",
+        .Number { value } => "$value",
+        .Filter { kind } => kind.clone(),
+    }
+}
+
+priv fn default_text(l: oschema.Lit) -> str {
+    match l { .Text { text } => "\"$text\"", .Int { value } => "$value", .Float { text } => text.clone(), .Bool { value } => "$value", .Empty => "[]" }
+}
+
+priv fn domain_page(s: oschema.Schema, d: oschema.Domain) -> str {
+    let md = "$BREAK\n\n# Domain `${d.name}`\n"
+    let own = d.methods.filter { m => !m.made }
+    for x in d.services {
+        md.push("\n## Service `${x.name}`\n\n")
+        if !x.version.is_empty() { md.push("Version: `${x.version}`\n\n") }
+        if !x.about.is_empty() { md.push("${x.about}\n\n") }
+        let its = own.filter { m => m.of == x.name }
+        if its.len() == 0 { md.push("No methods.\n") } else { methods_table(s, d, its, mut md) }
+    }
+    let stored = d.defs.filter { x => x.root }
+    stored.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    if stored.len() > 0 {
+        md.push("\n## Generated methods\n\nEach rootobject is stored by the server, which generates its CRUD methods.\n\n| Rootobject | Methods |\n|---|---|\n")
+        for r in stored {
+            let names: Vec<str> = []
+            for m in d.methods { if m.made && m.name.starts_with("${oschema.snake(r.name)}_") { names.push("`${m.name}`") } }
+            md.push("| `${r.name}` | ${dash(std.text.join(names, ", "))} |\n")
+        }
+    }
+    // Its own types as they are written; then those of other domains, as they were asked for.
+    let types = d.defs.filter { x => !x.made && x.origin.is_empty() }
+    types.sort_by { a, b => if a.file != b.file { std.text.cmp(a.file, b.file) } else { a.line.cmp(b.line) } }
+    for x in d.defs { if !x.made && !x.origin.is_empty() { types.push(x.clone()) } }
+    if types.len() > 0 { md.push("\n## Types\n") }
+    for t in types { type_part(s, d, t, mut md) }
+    md
+}
+
+priv fn methods_table(s: oschema.Schema, d: oschema.Domain, own: Vec<oschema.Method>, mut md: str) {
+    let failing = false
+    let marked = false
+    for m in own { if m.errors.len() > 0 { failing = true }; if marks_of(m.doc).len() > 0 { marked = true } }
+    md.push("### Methods\n\n| Method | Parameters | Returns |${if marked { " Capability |" } else { "" }}${if failing { " Errors |" } else { "" }} Description |\n|---|---|---|${if marked { "---|" } else { "" }}${if failing { "---|" } else { "" }}---|\n")
+    let errors: Vec<str> = []
+    for m in own {
+        let params: Vec<str> = ["`${p.name}${if p.optional { "?" } else { "" }}: ${in_cell(type_text(s, p.ty))}`" for p in m.params]
+        let gives = if m.result is .Some(t) { "`${in_cell(type_text(s, t))}`" } else { "—" }
+        md.push("| `${m.name}` | ${dash(std.text.join(params, ", "))} | $gives |")
+        if marked { md.push(" ${dash(std.text.join(marks_of(m.doc), ", "))} |") }
+        let names: Vec<str> = [type_text(s, e) for e in m.errors]
+        for e in names { if !errors.contains(e) { errors.push(e.clone()) } }
+        if failing { md.push(" ${dash(std.text.join(["`$e`" for e in names], ", "))} |") }
+        let about = told(m.doc)
+        if m.stream is .Some(x) { about = "$about Streams over SSE: ${std.text.join(["`$e`" for e in x.emits], ", ")}.".trim() }
+        md.push(" ${in_cell(about)} |\n")
+    }
+    if errors.len() == 0 { return }
+    md.push("\n### Errors\n\n| Error | Raised by | Description |\n|---|---|---|\n")
+    for e in errors {
+        let by: Vec<str> = []
+        for m in own { for x in m.errors { if type_text(s, x) == e { by.push("`${m.name}`") } } }
+        let about = if d.find(e) is .Some(i) { told_of_type(d.defs[i].doc) } else { "" }
+        md.push("| `$e` | ${std.text.join(by, ", ")} | ${dash(in_cell(about))} |\n")
+    }
+}
+
+priv fn type_part(s: oschema.Schema, d: oschema.Domain, t: oschema.Def, mut md: str) {
+    md.push("\n### `${t.name}`\n\n")
+    let about = told_of_type(t.doc)
+    if !about.is_empty() { md.push("$about\n\n") }
+    if !t.origin.is_empty() { md.push("Imported from domain `${t.origin}`.\n\n") }
+    if t.root { md.push("Rootobject: stored, with generated CRUD methods.\n\n") }
+    match s.nodes[t.ty] {
+        .Object { fields } => {
+            let shown = fields.filter { f => !t.root || !oschema.BASE_FIELDS.contains(f.name) }
+            if shown.len() == 0 { md.push("No fields.\n"); return }
+            md.push("| Field | Type | Optional | Description |\n|---|---|---|---|\n")
+            for f in shown {
+                let ty = "`${in_cell(type_text(s, f.ty))}`"
+                if f.index { ty.push(" `@index`") }
+                if f.default is .Some(v) { ty.push(" = `${in_cell(default_text(v))}`") }
+                md.push("| `${f.name}` | $ty | ${if f.optional { "yes" } else { "no" }} | ${dash(in_cell(told(f.doc)))} |\n")
+            }
+        },
+        .Union { of } => {
+            let words = true
+            for x in of { if !(s.nodes[x] is .Word { .. } || s.nodes[x] is .Number { .. }) { words = false } }
+            if !words { md.push("Alias of `${in_cell(type_text(s, t.ty))}`.\n"); return }
+            if t.typed { md.push("Enum of `str`.\n\n") }
+            md.push("| Value | Description |\n|---|---|\n")
+            for x in of { md.push("| `${in_cell(type_text(s, x))}` | — |\n") }
+        },
+        _ => md.push("Alias of `${in_cell(type_text(s, t.ty))}`.\n"),
+    }
+    let _ = d
+}

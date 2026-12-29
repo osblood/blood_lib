@@ -1,0 +1,197 @@
+/// Lays text out on pages of paper: lines, places and what runs over to the next page.
+namespace docgen
+
+/// Text with one look, as it comes from the page.
+pub struct Span2 { pub text: str, pub bold: bool = false, pub italic: bool = false, pub code: bool = false, pub gone: bool = false, pub high: bool = false, pub url: str = "" }
+
+/// Text with one font, on its place in a line.
+pub struct Run { text: str, face: u64, size: f32, ink: pdf_writer.Ink, url: str, under: bool, gone: bool, high: bool, x: f32, w: f32 }
+pub struct Row { runs: Vec<Run> = [], w: f32 = 0.0 }
+
+/// How a paragraph looks.
+@derive(Copy)
+pub struct Manner { pub size: f32, pub line: f32, pub family: Family, pub bold: bool = false, pub italic: bool = false, pub ink: pdf_writer.Ink }
+
+/// A picture that can be put on a page more than once. Its size is in points.
+pub enum Shown { Photo { n: u64, w: f32, h: f32 }, Drawn { drawing: Drawing, w: f32, h: f32 } }
+
+pub struct Sheet {
+    pub paper: Paper = Paper {}
+    pub settings: Settings
+    pub template: Template
+    pub folder: str
+    pub to: Map2
+    pub wide: f32
+    pub high: f32
+    pub left: f32
+    pub right: f32
+    pub top: f32
+    pub bottom: f32
+    /// Where the next thing comes.
+    pub y: f32 = 0.0
+    pub body: Manner
+    pub mono: Family
+    pub ground: pdf_writer.Ink
+    pub link: pdf_writer.Ink
+    pub muted: pdf_writer.Ink
+    pub accent: pdf_writer.Ink
+    pub border: pdf_writer.Ink
+    pub primary: pdf_writer.Ink
+    /// In the middle of the page: a cover.
+    pub centred: bool = false
+    /// Where each heading stands, and where each note begins.
+    pub heads: Vec<(u64, f32)> = []
+    pub notes: Vec<(u64, f32)> = []
+    /// Places to click on, with the heading they are under. They get their goal when all is on its page.
+    pub wants: Vec<(u64, pdf_writer.Box, str, u64)> = []
+    pub lost: Vec<str> = []
+    pub shown: Map<str, u64> = Map.new()
+    pub pictures: Vec<Shown> = []
+    /// Lines of the table of contents that wait for the number of their page: page, baseline, heading.
+    pub waiting: Vec<(u64, f32, u64)> = []
+    /// What the next picture is told by a directive.
+    pub asked: Vec<(str, str)> = []
+    /// Where the first line of a list item came: its mark goes beside it.
+    pub landed: Option<(u64, f32)> = .None
+    /// What the table of contents shows: level, words, heading.
+    pub toc: Vec<(u64, str, u64)> = []
+}
+
+pub fn Sheet.new(settings: Settings, template: Template, folder: str, move to: Map2) -> Sheet {
+    let t = template
+    let (w, h) = page_size(t.page)
+    let pt = 72.0f32 / 25.4
+    let look = t.looks.get_cloned("body") ?? Look {}
+    let body = Manner { size: if look.size > 0.0 { look.size } else { 10.0 }, line: if look.line > 0.0 { look.line } else { 1.4 }, family: family_of(or(t.body_font, "Arial")), ink: ink_from(or(look.color, t.text), "#1a1a1a") }
+    Sheet {
+        settings: settings.clone(), template: t.clone(), folder: folder.clone(), to, wide: w * pt, high: h * pt,
+        left: millimetres(t.left, 15.0) * pt, right: millimetres(t.right, 15.0) * pt, top: millimetres(t.top, 18.0) * pt, bottom: millimetres(t.bottom, 15.0) * pt,
+        body, mono: family_of(or(t.mono_font, "JetBrains Mono")), ground: ink_from(t.background, "#ffffff"), link: ink_from(t.secondary, "#0066cc"), muted: ink_from(t.muted, "#666666"),
+        accent: ink_from(t.accent, "#f2f2f2"), border: ink_from(t.border, "#d9d9d9"), primary: ink_from(t.primary, "#1a1a1a"),
+    }
+}
+
+pub fn Sheet.room(s: Sheet) -> f32 { s.wide - s.left - s.right }
+pub fn Sheet.page(s: Sheet) -> u64 { s.paper.pdf.count() - 1 }
+pub fn Sheet.at_top(s: Sheet) -> bool { s.y <= s.top + 0.5 }
+pub fn Sheet.rest(s: Sheet) -> f32 { s.high - s.bottom - s.y }
+
+pub fn Sheet.new_page(mut s: Sheet) {
+    s.paper.pdf.page(s.wide, s.high)
+    if !(s.ground.red == 255 && s.ground.green == 255 && s.ground.blue == 255) { s.paper.pdf.fill(pdf_writer.Box { x: 0.0, y: 0.0, w: s.wide, h: s.high }, s.ground) }
+    s.y = s.top
+}
+
+/// Goes to a new page when there is no room for `h` here.
+pub fn Sheet.need(mut s: Sheet, h: f32) { if s.y + h > s.high - s.bottom + 0.1 && !s.at_top() { s.new_page() } }
+
+/// Leaves room. At the top of a page none is needed.
+pub fn Sheet.space(mut s: Sheet, h: f32) { if !s.at_top() { s.y += h } }
+
+/// The font, size and colour of a piece of text.
+priv fn Sheet.look(mut s: Sheet, m: Manner, p: Span2) -> (u64, f32, pdf_writer.Ink) needs { assets.Inside } {
+    let f = s.paper.face(face_file(if p.code { s.mono } else { m.family }, p.bold || m.bold, p.italic || m.italic))
+    (f, (if p.code { m.size * 0.92 } else { m.size }) * (if p.high { 0.7f32 } else { 1.0 }), if p.url.is_empty() { m.ink } else { s.link })
+}
+
+/// Breaks text in lines of at most `room`. It breaks behind blanks; a word that is too long is cut.
+pub fn Sheet.rows(mut s: Sheet, spans: Vec<Span2>, m: Manner, room: f32) -> Vec<Row> needs { assets.Inside } {
+    let out: Vec<Row> = []
+    let now = Row {}
+    for p in spans {
+        let (first, size, ink) = s.look(m, p)
+        let split = s.paper.pieces(p.text, first)
+        for (face, text) in split {
+            let i: u64 = 0
+            while i < text.len() {
+                if text.byte(i) == '\n' { out.push(std.mem.replace(mut now, Row {})); i += 1; continue }
+                let end = i
+                while end < text.len() && text.byte(end) != ' ' && text.byte(end) != '\n' { end += 1 }
+                let word_end = end
+                while end < text.len() && text.byte(end) == ' ' { end += 1 }
+                let seen = s.paper.wide(text[i..word_end], face, size)
+                if now.runs.len() > 0 && now.w + seen > room { out.push(std.mem.replace(mut now, Row {})) }
+                if seen > room {
+                    // Better behind a `/`, `_` or `.` than in the middle of a name.
+                    let part_end = i
+                    for c in text[i..end].chars() {
+                        let one = std.text.from_scalar(c)
+                        let w = s.paper.wide(one, face, size)
+                        if i >= part_end {
+                            part_end = i
+                            while part_end < end && !cuts_after(text.byte(part_end)) { part_end += 1 }
+                            if part_end < end { part_end += 1 }
+                            let part = s.paper.wide(text[i..part_end], face, size)
+                            if now.runs.len() > 0 && now.w + part > room && part <= room { out.push(std.mem.replace(mut now, Row {})) }
+                        }
+                        i += one.len()
+                        if now.runs.len() > 0 && now.w + w > room { out.push(std.mem.replace(mut now, Row {})) }
+                        now.add(one, face, size, ink, p, w)
+                    }
+                } else { let w = seen + s.paper.wide(text[word_end..end], face, size); now.add(text[i..end].clone(), face, size, ink, p, w) }
+                i = end
+            }
+        }
+    }
+    if now.runs.len() > 0 { out.push(now) }
+    out
+}
+
+priv fn cuts_after(c: u8) -> bool { match c { '/' | '_' | '-' | '.' | ',' | '|' | ':' | '=' | ' ' => true, _ => false } }
+
+priv fn Row.add(mut r: Row, text: str, face: u64, size: f32, ink: pdf_writer.Ink, p: Span2, w: f32) {
+    let n = r.runs.len()
+    if n > 0 {
+        let same = { let l = r.runs[n - 1]; l.face == face && l.size == size && l.url == p.url && l.gone == p.gone && l.high == p.high && l.ink.red == ink.red && l.ink.green == ink.green && l.ink.blue == ink.blue }
+        if same { r.runs[n - 1].text.push(text); r.runs[n - 1].w += w; r.w += w; return }
+    }
+    r.runs.push(Run { text: text.clone(), face, size, ink, url: p.url.clone(), under: !p.url.is_empty() && !p.high, gone: p.gone, high: p.high, x: r.w, w })
+    r.w += w
+}
+
+/// Puts a line with its top at `y`.
+pub fn Sheet.put_row(mut s: Sheet, r: Row, x: f32, y: f32, high: f32, size: f32) {
+    let base = y + (high - size) / 2.0 + size * 0.8
+    let page = s.page()
+    for u in r.runs {
+        let up = if u.high { size * 0.33 } else { 0.0f32 }
+        if u.text.trim().is_empty() && !u.under { continue }
+        s.paper.pdf.text(u.text, u.face, u.size, x + u.x, base - up, u.ink, [])
+        if u.under { s.paper.pdf.fill(pdf_writer.Box { x: x + u.x, y: base + 1.0, w: u.w, h: 0.5 }, u.ink) }
+        if u.gone { s.paper.pdf.fill(pdf_writer.Box { x: x + u.x, y: base - u.size * 0.28, w: u.w, h: 0.6 }, u.ink) }
+        if !u.url.is_empty() { s.wants.push((page, pdf_writer.Box { x: x + u.x, y, w: u.w, h: high }, u.url.clone(), s.heads.len())) }
+    }
+}
+
+/// Puts lines below each other, over more pages when needed.
+pub fn Sheet.put_rows(mut s: Sheet, rows: Vec<Row>, indent: f32, m: Manner) {
+    let high = m.size * m.line
+    for r in rows {
+        s.need(high)
+        if s.landed is .None { s.landed = .Some((s.page(), s.y)) }
+        let x = if s.centred { s.left + (s.room() - r.w) / 2.0 } else { s.left + indent }
+        s.put_row(r, x, s.y, high, m.size)
+        s.y += high
+    }
+}
+
+/// The text of a page as pieces. Pictures in it are said in words: a paragraph takes them out first.
+pub fn spans_of(kids: Vec<Inline>, how: Span2, mut out: Vec<Span2>) {
+    for k in kids {
+        match k {
+            .Text(t) => { let p = how.clone(); p.text = t.clone(); out.push(p) },
+            .Code(t) => { let p = how.clone(); p.text = t.clone(); p.code = true; out.push(p) },
+            .Html(t) => if std.text.lower(t).starts_with("<br") { let p = how.clone(); p.text = "\n"; out.push(p) },
+            .Soft => { let p = how.clone(); p.text = " "; out.push(p) },
+            .Hard => { let p = how.clone(); p.text = "\n"; out.push(p) },
+            .Styled { style, kids: inner } => {
+                let p = how.clone()
+                match style { .Em => p.italic = true, .Strong => p.bold = true, .Del => p.gone = true, .Sup => p.high = true }
+                spans_of(inner, p, mut out)
+            },
+            .Link { to, kids: inner, .. } => { let p = how.clone(); p.url = to.clone(); spans_of(inner, p, mut out) },
+            .Picture { src, alt, .. } => { let p = how.clone(); p.italic = true; p.text = "[image: ${or(alt, src)}]"; out.push(p) },
+            .Note { note, .. } => { let p = how.clone(); p.high = true; p.text = "$note"; p.url = "note:$note"; out.push(p) },
+        }
+    }
+}

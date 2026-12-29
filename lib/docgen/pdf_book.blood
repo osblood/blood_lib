@@ -1,0 +1,645 @@
+/// The book as a PDF.
+namespace docgen
+
+pub fn pdf_book(book: Book) -> Files needs { std.sys.Fs, assets.Inside } {
+    let set = book.settings
+    let tree = read_markdown(slides_as_pictures(book.whole.content, true))
+    let heads = heads_of(tree.blocks)
+    for i in 0..heads.len() { heads[i].id = anchor_of(i + 1, without_number(heads[i].words)) }
+    let pages: Vec<PageAt> = []
+    for p in places_of(book, tree.blocks) { pages.push(PageAt { stem: p.stem.clone(), first: p.first, end: p.end, goes_to: if p.first < heads.len() { heads[p.first].id.clone() } else { "" } }) }
+    let s = Sheet.new(set, book.template, book.folder, Map2 { heads: heads.clone(), pages })
+    s.paper.pdf.title = set.title.clone()
+    s.paper.pdf.author = set.author.clone()
+    s.new_page()
+    let front = false
+    if !book.cover.trim().is_empty() { s.cover(book.cover); front = true } else if set.title_page { s.title_page(); front = true }
+    if front { s.new_page() }
+    // The places of the cover are not those of the book.
+    s.heads = []
+    s.contents_later(book, heads, tree.blocks)
+    s.blocks(tree.blocks, 0.0, s.body)
+    s.footnotes(tree.notes)
+    if set.toc && !asks_for_contents(tree.blocks) { s.new_page(); s.contents(book, heads) }
+    s.finish(book, heads)
+    let lost = s.lost.clone()
+    Files { lost, all: [("${book.stem}.pdf", s.paper.pdf.to_bytes())] }
+}
+
+priv fn asks_for_contents(blocks: Vec<Block>) -> bool {
+    for b in blocks { if b is .Html { text } { for l in lines_of(text) { if directive(l) is .Some(d) { if d.0 == "toc" { return true } } } } }
+    false
+}
+
+/// What the table of contents shows is known before the pages are made: level, words, heading.
+priv fn Sheet.contents_later(mut s: Sheet, book: Book, heads: Vec<Head>, blocks: Vec<Block>) {
+    if !asks_for_contents(blocks) { return }
+    s.toc = toc_of(book, heads)
+}
+
+pub fn toc_of(book: Book, heads: Vec<Head>) -> Vec<(u64, str, u64)> {
+    let out: Vec<(u64, str, u64)> = []
+    let deepest = std.num.max(book.settings.toc_depth, 1)
+    let same = book.whole.headings.len() == heads.len()
+    for i in 0..heads.len() {
+        let level = if same { book.whole.headings[i].depth } else { heads[i].level }
+        if level <= deepest { out.push((level, heads[i].words.clone(), i)) }
+    }
+    out
+}
+
+priv fn Sheet.contents(mut s: Sheet, book: Book, heads: Vec<Head>) needs { assets.Inside } { s.toc = toc_of(book, heads); s.put_contents() }
+
+/// The table of contents. The numbers of the pages come at the end, when they are known.
+priv fn Sheet.put_contents(mut s: Sheet) needs { assets.Inside } {
+    let m = s.heading_manner(1)
+    let rows = s.rows([Span2 { text: s.settings.toc_title.clone() }], m, s.room())
+    s.put_rows(rows, 0.0, m)
+    s.space(m.size * 0.6)
+    let least: u64 = 6
+    for t in s.toc { least = std.num.min(least, t.0) }
+    for t in s.toc.clone() {
+        let indent = (t.0 - least).to_f32() * 14.0
+        let one = s.body
+        one.bold = t.0 == least
+        let rows = s.rows([Span2 { text: t.1.clone() }], one, s.room() - indent - 30.0)
+        if rows.len() == 0 { continue }
+        let high = one.size * 1.5
+        s.need(high * rows.len().to_f32())
+        for r in rows {
+            s.put_row(r, s.left + indent, s.y, high, one.size)
+            s.wants.push((s.page(), pdf_writer.Box { x: s.left + indent, y: s.y, w: s.room() - indent, h: high }, "head:${t.2}", 0))
+            s.y += high
+        }
+        s.waiting.push((s.page(), s.y - high + (high - one.size) / 2.0 + one.size * 0.8, t.2))
+    }
+    s.y += one_line(s)
+}
+
+priv fn one_line(s: Sheet) -> f32 { s.body.size * s.body.line }
+
+// ---- The front.
+
+priv fn Sheet.cover(mut s: Sheet, text: str) needs { std.sys.Fs, assets.Inside } {
+    s.centred = true
+    s.y = s.high * 0.10
+    s.blocks(read_markdown(text).blocks, 0.0, s.body)
+    s.centred = false
+}
+
+priv fn Sheet.title_page(mut s: Sheet) needs { assets.Inside } {
+    s.centred = true
+    s.y = s.high * 0.18
+    let big = s.heading_manner(1)
+    big.size *= 1.5
+    let room = s.room()
+    let rows = s.rows([Span2 { text: s.settings.title.clone() }], big, room)
+    s.put_rows(rows, 0.0, big)
+    s.y += 10.0
+    if !s.settings.subtitle.is_empty() {
+        let m = s.body
+        m.size = big.size / 1.5 * 0.62
+        m.italic = true
+        m.ink = s.muted
+        let rows = s.rows([Span2 { text: s.settings.subtitle.clone() }], m, room)
+        s.put_rows(rows, 0.0, m)
+        s.y += 14.0
+    }
+    let who: Vec<str> = []
+    if !s.settings.author.is_empty() { who.push(s.settings.author.clone()) }
+    if !s.settings.date.is_empty() { who.push(s.settings.date.clone()) }
+    let m = s.body
+    m.ink = s.muted
+    let rows = s.rows([Span2 { text: std.text.join(who, " — ") }], m, room)
+    s.put_rows(rows, 0.0, m)
+    s.centred = false
+}
+
+// ---- The blocks.
+
+priv fn Sheet.heading_manner(s: Sheet, level: u64) -> Manner {
+    let l = s.template.looks.get_cloned("h$level") ?? Look {}
+    let usual: [f32; 6] = [18.0, 16.0, 14.0, 12.0, 10.5, 10.0]
+    Manner { size: if l.size > 0.0 { l.size } else { usual[level - 1] }, line: if l.line > 0.0 { l.line } else { 1.25 }, family: family_of(or(s.template.heading_font, or(s.template.body_font, "Arial"))), bold: true, ink: if l.color.is_empty() { s.primary } else { ink_from(l.color, "#1a1a1a") } }
+}
+
+pub fn points_of(value: str, otherwise: f32) -> f32 { let mm = millimetres(value, -1.0); if value.trim().is_empty() || mm < 0.0 { otherwise } else { mm * 72.0 / 25.4 } }
+
+pub fn Sheet.blocks(mut s: Sheet, blocks: Vec<Block>, indent: f32, m: Manner) needs { std.sys.Fs, assets.Inside } {
+    for i in 0..blocks.len() {
+        match blocks[i] {
+            .Heading { level, kids } => {
+                let h = s.heading_manner(level)
+                let l = s.template.looks.get_cloned("h$level") ?? Look {}
+                let rows = s.rows(plain_spans(kids), h, s.room() - indent)
+                let own = h.size * h.line * rows.len().to_f32()
+                // A chapter begins on a new page when this one is at least half full, unless a heading stands just above it.
+                let above = i > 0 && !(blocks[i - 1] is .Heading { .. }) && !(blocks[i - 1] is .Html { .. } && i > 1 && blocks[i - 2] is .Heading { .. })
+                let new_page = level == 1 && l.new_page && above && s.settings.h1_new_page && (s.y - s.top) / (s.high - s.top - s.bottom) >= 0.5
+                if new_page { s.new_page() }
+                s.space(points_of(l.before, h.size * 0.9))
+                let next = s.room_of_next(blocks, i, indent)
+                let all = own + std.num.max(2.0 * m.size * m.line, next)
+                s.need(if all > s.high - s.top - s.bottom { own + 2.0 * m.size * m.line } else { all })
+                s.heads.push((s.page(), s.y))
+                s.put_rows(rows, indent, h)
+                s.y += points_of(l.after, h.size * 0.4)
+            },
+            .Para { kids, tight } => s.para(kids, indent, m, if tight { 0.0 } else { after_text(s, m) }),
+            .Quote { blocks: inner } => {
+                let q = m
+                q.italic = true
+                q.ink = s.muted
+                let (page, y) = (s.page(), s.y)
+                s.blocks(inner, indent + 14.0, q)
+                s.bars(page, y, indent)
+            },
+            .List { start, items } => s.list(start, items, indent, m),
+            .Code { info, text } => s.code(info, text, indent),
+            .Rule => { s.space(4.0); s.need(6.0); s.paper.pdf.fill(pdf_writer.Box { x: s.left + indent, y: s.y, w: s.room() - indent, h: 0.7 }, s.border); s.y += 8.0 },
+            .Table { sides, head, rows } => s.table(sides, head, rows, indent, m),
+            .Terms { terms } => for t in terms {
+                let spans: Vec<Span2> = []
+                spans_of(t.kids, Span2 { text: "", bold: true }, mut spans)
+                let lines = s.rows(spans, m, s.room() - indent)
+                s.need(3.0 * m.size * m.line)
+                s.put_rows(lines, indent, m)
+                for a in t.about { s.blocks([a.clone()], indent + 16.0, m) }
+            },
+            .Html { text } => for line in lines_of(text) { if directive(line) is .Some(d) { s.told(d.0, d.1) } },
+        }
+    }
+}
+
+priv fn after_text(s: Sheet, m: Manner) -> f32 { points_of((s.template.looks.get_cloned("body") ?? Look {}).after, m.size * 0.55) }
+priv fn plain_spans(kids: Vec<Inline>) -> Vec<Span2> { let out: Vec<Span2> = []; spans_of(kids, Span2 { text: "" }, mut out); out }
+
+/// The line beside a quote, on each page that it is on.
+priv fn Sheet.bars(mut s: Sheet, page: u64, y: f32, indent: f32) {
+    let last = s.page()
+    for p in page..last + 1 {
+        let from = if p == page { y } else { s.top }
+        let to = if p == last { s.y - s.body.size * 0.5 } else { s.high - s.bottom }
+        if to <= from { continue }
+        s.paper.pdf.back_to(p)
+        s.paper.pdf.fill(pdf_writer.Box { x: s.left + indent + 2.0, y: from, w: 2.0, h: to - from }, s.border)
+    }
+    s.paper.pdf.back_to(last)
+}
+
+/// How much the picture needs that follows a heading, so that they stay together.
+priv fn Sheet.room_of_next(mut s: Sheet, blocks: Vec<Block>, at: u64, indent: f32) -> f32 needs { std.sys.Fs, assets.Inside } {
+    let sum: f32 = 0.0
+    for i in at + 1..std.num.min(at + 5, blocks.len()) {
+        match blocks[i] {
+            .Heading { .. } => return 0.0,
+            .Para { kids, .. } => {
+                for k in kids { if k is .Picture { src, .. } { if s.picture(src) is .Some(n) { return sum + s.fitted(n, indent, "").1 + 12.0 } } }
+                let m = s.body
+                let rows = s.rows(plain_spans(kids), m, s.room() - indent)
+                sum += rows.len().to_f32() * m.size * m.line + after_text(s, m)
+            },
+            .Code { info, text } => {
+                let words = std.text.split_whitespace(info)
+                if is_drawing(info) { let all = s.drawings(words[0], text); if all.len() > 0 { return sum + s.fitted(all[0], indent, "").1 + 12.0 } }
+                return sum + 44.0
+            },
+            .Html { .. } => {},
+            .Table { .. } => return sum + 52.0,
+            _ => return 0.0,
+        }
+    }
+    0.0
+}
+
+/// A paragraph. Its pictures stand between the text, each on a line of its own.
+priv fn Sheet.para(mut s: Sheet, kids: Vec<Inline>, indent: f32, m: Manner, after: f32) needs { std.sys.Fs, assets.Inside } {
+    let text: Vec<Inline> = []
+    for k in kids {
+        if k is .Picture { src, alt, .. } {
+            if s.picture(src) is .Some(n) { s.words(text, indent, m, after); text = []; s.put_picture(n, indent, alt); continue }
+        }
+        // A picture that is a link.
+        if k is .Link { to, kids: inner, .. } && inner.len() == 1 { if inner[0] is .Picture { src, alt, .. } { if s.picture(src) is .Some(n) {
+            s.words(text, indent, m, after)
+            text = []
+            let y = s.y
+            s.put_picture(n, indent, alt)
+            if s.y > y { s.wants.push((s.page(), pdf_writer.Box { x: s.left + indent, y, w: s.room() - indent, h: s.y - y }, to.clone(), s.heads.len())) }
+            continue
+        } } }
+        text.push(k.clone())
+    }
+    s.words(text, indent, m, after)
+}
+
+priv fn Sheet.words(mut s: Sheet, kids: Vec<Inline>, indent: f32, m: Manner, after: f32) needs { assets.Inside } {
+    let spans = plain_spans(kids)
+    let any = false
+    for p in spans { if !p.text.trim().is_empty() { any = true } }
+    if !any { return }
+    let rows = s.rows(spans, m, s.room() - indent)
+    // Not one line alone at the end of a page.
+    if rows.len() > 1 { s.need(2.0 * m.size * m.line) }
+    s.put_rows(rows, indent, m)
+    s.y += after
+}
+
+priv fn Sheet.list(mut s: Sheet, start: Option<u64>, items: Vec<Item>, indent: f32, m: Manner) needs { std.sys.Fs, assets.Inside } {
+    let n = start ?? 0
+    let high = m.size * m.line
+    let deep = (indent / 16.0).to_u64()
+    for item in items {
+        s.need(high)
+        let mark = match item.task { .Done => "[x]", .Open => "[ ]", .None => if start is .Some(_) { "$n." } else if deep == 0 { "•" } else if deep == 1 { "◦" } else { "▪" } }
+        let wide_mark = s.rows([Span2 { text: mark.clone(), code: !(item.task is .None) }], m, 200.0)
+        let in_at = std.num.max(16.0, (if wide_mark.len() > 0 { wide_mark[0].w } else { 0.0f32 }) + 5.0)
+        let (page, y) = (s.page(), s.y)
+        // The mark goes beside the first line, also when that one goes to the next page.
+        let before = s.landed
+        s.landed = .None
+        s.blocks(item.blocks, indent + in_at, m)
+        let last = s.page()
+        let (on, at) = s.landed ?? (page, y)
+        s.landed = .Some(before ?? (on, at))
+        s.paper.pdf.back_to(on)
+        for r in wide_mark { s.put_mark(r, s.left + indent, at, high, m.size) }
+        s.paper.pdf.back_to(last)
+        if last == page && s.y <= y { s.y += high }
+        n += 1
+        s.y += m.size * 0.25
+    }
+    s.y += m.size * 0.35
+}
+
+/// Puts a mark on the page that was gone back to.
+priv fn Sheet.put_mark(mut s: Sheet, r: Row, x: f32, y: f32, high: f32, size: f32) {
+    let base = y + (high - size) / 2.0 + size * 0.8
+    for u in r.runs { s.paper.pdf.text(u.text, u.face, u.size, x + u.x, base, u.ink, []) }
+}
+
+/// What a comment in the page asks for.
+priv fn Sheet.told(mut s: Sheet, what: str, args: str) needs { std.sys.Fs, assets.Inside } {
+    match what {
+        "page-break" | "section-break" => if !s.at_top() { s.new_page() },
+        "space" => if space_points(args) is .Some(pt) { s.y += std.num.min(pt, std.num.max(s.rest(), 0.0)) },
+        "toc" => s.put_contents(),
+        "image" | "mermaid" => s.asked = attributes(args),
+        "signature" => if s.template.legal || s.settings.signatures {
+            let a = attributes(args)
+            s.need(60.0)
+            s.y += 34.0
+            s.paper.pdf.fill(pdf_writer.Box { x: s.left, y: s.y, w: 200.0, h: 0.7 }, s.body.ink)
+            s.y += 4.0
+            for k in ["name", "role", "company", "date"] {
+                if attribute(a, k) is .Some(v) { let rows = s.rows([Span2 { text: v.clone(), bold: k == "name" }], s.body, 220.0); let m = s.body; s.put_rows(rows, 0.0, m) }
+            }
+            s.y += 10.0
+        },
+        "slide" => { let a = attributes(args); let m = s.body; m.ink = s.muted; m.italic = true; let rows = s.rows([Span2 { text: "Slide: ${attribute(a, "caption") ?? (attribute(a, "src") ?? "")}" }], m, s.room()); s.put_rows(rows, 0.0, m); s.y += 6.0 },
+        _ => {},
+    }
+}
+
+// ---- Pictures.
+
+/// A picture by its address: its number, when it is there.
+priv fn Sheet.picture(mut s: Sheet, src: str) -> Option<u64> needs { std.sys.Fs, assets.Inside } {
+    if s.shown.lookup(src) is .Some(n) { return if n == 0 { .None } else { .Some(n - 1) } }
+    let made: Option<Shown> = .None
+    if picture_bytes(s.folder, percent_free(src)) is .Some(bytes) {
+        if mime_of(bytes) == "image/svg+xml" {
+            if read_svg(bytes, mut s.paper) is .Some(d) { made = .Some(.Drawn { drawing: d.clone(), w: d.w * 0.75, h: d.h * 0.75 }) }
+        } else {
+            // 200 dots per inch is what paper needs.
+            let most = (s.room() / 72.0 * 200.0).to_u64()
+            if s.paper.picture(bytes, most) is .Some(p) { made = .Some(.Photo { n: p.0, w: p.1 * 0.75, h: p.2 * 0.75 }) }
+        }
+        if made is .None { s.lost.push("picture that cannot be read: $src") }
+    } else if !src.starts_with("http") { s.lost.push("picture that is not there: $src") }
+    let n: u64 = 0
+    if made is .Some(p) { s.pictures.push(p.clone()); n = s.pictures.len() }
+    s.shown.insert(src.clone(), n)
+    if n == 0 { .None } else { .Some(n - 1) }
+}
+
+/// The drawings of a fence, made once.
+priv fn Sheet.drawings(mut s: Sheet, name: str, text: str) -> Vec<u64> needs { std.sys.Fs, assets.Inside } {
+    let out: Vec<u64> = []
+    let key = "$name:$text"
+    let i: u64 = 0
+    while s.shown.lookup("$i:$key") is .Some(n) { out.push(n); i += 1 }
+    if out.len() > 0 { return out }
+    for x in draw(name, text, s.template, false) {
+        if read_svg(x, mut s.paper) is .Some(d) {
+            s.pictures.push(.Drawn { drawing: d.clone(), w: d.w * 0.75, h: d.h * 0.75 })
+            s.shown.insert("${out.len()}:$key", s.pictures.len() - 1)
+            out.push(s.pictures.len() - 1)
+        }
+    }
+    out
+}
+
+/// The size of a picture on the page: its own, not wider than the text and not higher than a page.
+priv fn Sheet.fitted(s: Sheet, n: u64, indent: f32, width: str) -> (f32, f32) {
+    let (w, h) = match s.pictures[n] { .Photo { w, h, .. } => (w, h), .Drawn { w, h, .. } => (w, h) }
+    let room = s.room() - indent
+    let want = if width.ends_with("%") { room * std.num.clamp(number_at(width) ?? 100.0, 1.0, 100.0) / 100.0 } else if !width.is_empty() { points_of(width, w) } else { w }
+    let wide = std.num.min(want, room)
+    let high = h * wide / std.num.max(w, 0.01)
+    let most = if s.centred { std.num.max(s.rest(), 1.0) } else { s.high - s.top - s.bottom - 16.0 }
+    if high > most { (wide * most / high, most) } else { (wide, high) }
+}
+
+priv fn Sheet.put_picture(mut s: Sheet, n: u64, indent: f32, alt: str) needs { assets.Inside } {
+    let asked = std.mem.take(mut s.asked)
+    let _ = alt
+    let (w, h) = s.fitted(n, indent, attribute(asked, "width") ?? "")
+    s.space(4.0)
+    s.need(h)
+    let side = attribute(asked, "align") ?? (if s.centred { "center" } else { "left" })
+    let x = s.left + indent + (match side { "center" => (s.room() - indent - w) / 2.0, "right" => s.room() - indent - w, _ => 0.0f32 })
+    let y = s.y
+    match s.pictures[n].clone() {
+        .Photo { n: image, .. } => s.paper.pdf.picture(pdf_writer.Box { x, y, w, h }, image),
+        .Drawn { drawing, .. } => drawing.on(mut s.paper, times(moved(x, y), scaled(w / drawing.w, h / drawing.h))),
+    }
+    s.y += h
+    if attribute(asked, "caption") is .Some(c) {
+        if c != "false" && c != "true" {
+            let m = s.body
+            m.size *= 0.9
+            m.italic = true
+            m.ink = s.muted
+            let rows = s.rows([Span2 { text: c.clone() }], m, s.room() - indent)
+            s.y += 4.0
+            let was = s.centred
+            s.centred = side == "center"
+            s.put_rows(rows, indent, m)
+            s.centred = was
+        }
+    }
+    s.y += 8.0
+}
+
+// ---- Code.
+
+priv fn Sheet.code(mut s: Sheet, info: str, text: str, indent: f32) needs { std.sys.Fs, assets.Inside } {
+    let words = std.text.split_whitespace(info)
+    if is_drawing(info) {
+        let all = s.drawings(words[0], text)
+        if all.len() > 0 { for n in all { s.put_picture(n, indent, "") }; return }
+    }
+    let face = s.paper.face(face_file(s.mono, false, false))
+    let look = s.template.looks.get_cloned("code") ?? Look {}
+    let pad: f32 = 6.0
+    let room = s.room() - indent - 2.0 * pad
+    let lines: Vec<Vec<(str, pdf_writer.Ink)>> = []
+    let most: u64 = 0
+    for l in code_lines(text.trim_end(), code_language(info)) {
+        let line: Vec<(str, pdf_writer.Ink)> = []
+        let n: u64 = 0
+        for p in l { line.push((p.text.clone(), if p.tone is .Plain { s.body.ink } else { ink_from(tone_colour(p.tone, s.template.dark), "#323232") })); n += std.text.char_count(p.text) }
+        most = std.num.max(most, n)
+        lines.push(line)
+    }
+    // Long lines make the letters smaller, down to 7 points. Then they go on in the next line.
+    let size: f32 = if look.size > 0.0 { look.size } else { 8.5 }
+    let step = s.paper.step(face, 'M') ?? 0.6
+    if most.to_f32() * step * size > room { size = std.num.max(room / (most.to_f32() * step), std.num.min(7.0, size)) }
+    let fits = std.num.max((room / (step * size) + 0.01).to_u64(), 20)
+    if most > fits {
+        let cut: Vec<Vec<(str, pdf_writer.Ink)>> = []
+        for l in lines { for c in cut_line(l, fits) { cut.push(c.clone()) } }
+        lines = cut
+    }
+    let high = size * 1.4
+    s.space(4.0)
+    let i: u64 = 0
+    while i < lines.len() {
+        s.need(std.num.min(2.0, (lines.len() - i).to_f32()) * high + 2.0 * pad)
+        let n = std.num.clamp(((s.rest() - 2.0 * pad) / high + 0.01).to_u64(), 1, lines.len() - i)
+        let b = pdf_writer.Box { x: s.left + indent, y: s.y, w: s.room() - indent, h: n.to_f32() * high + 2.0 * pad }
+        s.paper.pdf.fill(b, s.accent)
+        s.paper.pdf.frame(b, s.border, 0.6)
+        for k in 0..n {
+            let x = b.x + pad
+            for (t, ink) in lines[i + k] {
+                let split = s.paper.pieces(t, face)
+                for (f, own) in split {
+                    if !own.trim().is_empty() { s.paper.pdf.text(own, f, size, x, b.y + pad + k.to_f32() * high + size, ink, []) }
+                    x += s.paper.wide(own, f, size)
+                }
+            }
+        }
+        s.y += b.h
+        i += n
+        if i < lines.len() { s.new_page() }
+    }
+    s.y += 8.0
+}
+
+/// Cuts a line of code, behind a blank when there is one. What follows stands further in.
+priv fn cut_line(line: Vec<(str, pdf_writer.Ink)>, most: u64) -> Vec<Vec<(str, pdf_writer.Ink)>> {
+    let all: Vec<u32> = []
+    let inks: Vec<pdf_writer.Ink> = []
+    for (t, ink) in line { for c in t.chars() { let n: u32 = c; all.push(n); inks.push(ink) } }
+    if all.len() <= most { return [line.clone()] }
+    let lead: u64 = 0
+    while lead < all.len() && all[lead] == 32 { lead += 1 }
+    let hang = std.num.min(lead + 4, most / 2)
+    let out: Vec<Vec<(str, pdf_writer.Ink)>> = []
+    let from: u64 = 0
+    while from < all.len() {
+        let room = if from == 0 { most } else { most - hang }
+        let end = std.num.min(from + room, all.len())
+        if end < all.len() { let k = end; while k > from + 1 && all[k - 1] != 32 { k -= 1 }; if k > from + lead + 1 { end = k } }
+        let made: Vec<(str, pdf_writer.Ink)> = []
+        if from > 0 { made.push((std.text.repeat(" ", hang), inks[from])) }
+        for i in from..end {
+            let n = made.len()
+            let ink = inks[i]
+            let one = std.text.from_scalar(all[i])
+            if n > 0 && made[n - 1].1.red == ink.red && made[n - 1].1.green == ink.green && made[n - 1].1.blue == ink.blue { made[n - 1].0.push(one) } else { made.push((one, ink)) }
+        }
+        out.push(made)
+        from = end
+        while from < all.len() && all[from] == 32 { from += 1 }
+    }
+    out
+}
+
+// ---- Tables.
+
+priv fn Sheet.table(mut s: Sheet, sides: Vec<md.Align>, head: Vec<Vec<Inline>>, body: Vec<Vec<Vec<Inline>>>, indent: f32, m: Manner) needs { assets.Inside } {
+    let columns = head.len()
+    if columns == 0 { return }
+    let pad = points_of(s.template.cell_padding, 4.5)
+    let cell = m
+    cell.size *= 0.92
+    cell.line = 1.3
+    let top = cell
+    top.bold = true
+    top.ink = ink_from(or(s.template.head_text, "#ffffff"), "#ffffff")
+    let ground = if s.template.head_background.is_empty() { s.primary } else { ink_from(s.template.head_background, "#1a1a1a") }
+    let line = if s.template.table_border.is_empty() { s.border } else { ink_from(s.template.table_border, "#d9d9d9") }
+    let room = s.room() - indent
+    // How wide each column wants to be: its longest line. And at least its longest word, when that is possible.
+    let want: Vec<f32> = [0.0f32 for _ in 0..columns]
+    let least: Vec<f32> = [30.0f32 for _ in 0..columns]
+    for r in 0..body.len() + 1 {
+        let cells = if r == 0 { head } else { body[r - 1] }
+        for c in 0..std.num.min(cells.len(), columns) {
+            let spans = plain_spans(cells[c])
+            let look = if r == 0 { top } else { cell }
+            for x in s.rows(spans, look, 100_000.0) { want[c] = std.num.max(want[c], x.w + 2.0 * pad) }
+            for p in spans { let one = p.clone(); for w in std.text.split_whitespace(p.text) { one.text = w.clone(); for x in s.rows([one.clone()], look, 100_000.0) { least[c] = std.num.max(least[c], x.w + 2.0 * pad) } } }
+        }
+    }
+    let wide = shares(want, least, room)
+    let heads: Vec<Vec<Row>> = [s.rows(plain_spans(head[c]), top, wide[c] - 2.0 * pad) for c in 0..columns]
+    let high = cell.size * cell.line
+    let head_high = lines_in(heads).to_f32() * high + 2.0 * pad
+    s.space(4.0)
+    let first = true
+    for r in 0..body.len() {
+        let cells: Vec<Vec<Row>> = [if c < body[r].len() { s.rows(plain_spans(body[r][c]), cell, wide[c] - 2.0 * pad) } else { [] } for c in 0..columns]
+        let lines = lines_in(cells)
+        let done: u64 = 0
+        while done < lines {
+            let all = (lines - done).to_f32() * high + 2.0 * pad
+            let page = s.high - s.top - s.bottom - head_high
+            // A row stays whole, unless it is higher than a page.
+            let fresh = first
+            if first { s.need(head_high + std.num.min(all, page)) } else if s.y + std.num.min(all, page) > s.high - s.bottom + 0.1 { s.new_page(); fresh = true }
+            if fresh { s.table_row(heads, sides, wide, indent, pad, high, 0, lines_in(heads), .Some(ground), line, cell.size); first = false }
+            let n = std.num.clamp(((s.rest() - 2.0 * pad) / high + 0.01).to_u64(), 1, lines - done)
+            s.table_row(cells, sides, wide, indent, pad, high, done, n, if r % 2 == 1 { .Some(s.accent) } else { .None }, line, cell.size)
+            done += n
+        }
+    }
+    if body.len() == 0 { s.need(head_high); s.table_row(heads, sides, wide, indent, pad, high, 0, lines_in(heads), .Some(ground), line, cell.size) }
+    s.y += 10.0
+}
+
+priv fn lines_in(cells: Vec<Vec<Row>>) -> u64 { let n: u64 = 1; for c in cells { n = std.num.max(n, c.len()) }; n }
+
+/// Divides the room. A column that wants little gets that, the others share what is left by what they want.
+priv fn shares(want: Vec<f32>, least: Vec<f32>, room: f32) -> Vec<f32> {
+    let sum: f32 = 0.0
+    for w in want { sum += w }
+    let n = want.len()
+    if sum <= room { let more = room / sum; return [w * more for w in want] }
+    let need: f32 = 0.0
+    for l in least { need += l }
+    // The longest words do not fit beside each other: then in proportion, and words are cut.
+    if need >= room { let k = room / need; return [l * k for l in least] }
+    let out = least.clone()
+    let left = room - need
+    let open: f32 = 0.0
+    for i in 0..n { open += std.num.max(want[i] - least[i], 0.0) }
+    for i in 0..n { out[i] += left * std.num.max(want[i] - least[i], 0.0) / std.num.max(open, 0.01) }
+    out
+}
+
+/// One row of a table, or the lines `first` to `first + n` of it.
+priv fn Sheet.table_row(mut s: Sheet, cells: Vec<Vec<Row>>, sides: Vec<md.Align>, wide: Vec<f32>, indent: f32, pad: f32, high: f32, first: u64, n: u64, ground: Option<pdf_writer.Ink>, line: pdf_writer.Ink, size: f32) {
+    let h = n.to_f32() * high + 2.0 * pad
+    let x = s.left + indent
+    let sum: f32 = 0.0
+    for w in wide { sum += w }
+    if ground is .Some(ink) { s.paper.pdf.fill(pdf_writer.Box { x, y: s.y, w: sum, h }, ink) }
+    for c in 0..cells.len() {
+        for k in first..std.num.min(first + n, cells[c].len()) {
+            let off = match sides[c] { .Right => wide[c] - 2.0 * pad - cells[c][k].w, .Center => (wide[c] - 2.0 * pad - cells[c][k].w) / 2.0, _ => 0.0f32 }
+            s.put_row(cells[c][k], x + pad + off, s.y + pad + (k - first).to_f32() * high, high, size)
+        }
+        s.paper.pdf.frame(pdf_writer.Box { x, y: s.y, w: wide[c], h }, line, 0.6)
+        x += wide[c]
+    }
+    s.y += h
+}
+
+// ---- The end.
+
+priv fn Sheet.footnotes(mut s: Sheet, notes: Vec<Note>) needs { std.sys.Fs, assets.Inside } {
+    if notes.len() == 0 { return }
+    s.space(10.0)
+    s.need(40.0)
+    s.paper.pdf.fill(pdf_writer.Box { x: s.left, y: s.y, w: 120.0, h: 0.7 }, s.border)
+    s.y += 8.0
+    let m = s.body
+    m.size *= 0.9
+    for i in 0..notes.len() {
+        s.need(m.size * m.line)
+        s.notes.push((s.page(), s.y))
+        let rows = s.rows([Span2 { text: "${i + 1}." }], m, 40.0)
+        for r in rows { s.put_row(r, s.left, s.y, m.size * m.line, m.size) }
+        let y = s.y
+        s.blocks(notes[i].blocks, 18.0, m)
+        if s.y <= y && notes[i].blocks.len() == 0 { s.y += m.size * m.line }
+    }
+}
+
+/// Links, the outline, page numbers, and what stands above and below each page.
+priv fn Sheet.finish(mut s: Sheet, book: Book, heads: Vec<Head>) needs { assets.Inside } {
+    for (page, b, url, at) in s.wants.clone() {
+        let goal: Option<pdf_writer.Goal> = .None
+        if url.starts_with("note:") {
+            let n = std.num.parse_u64(url[5..].clone()) ?? 0
+            if n > 0 && n <= s.notes.len() { goal = .Some(.At { page: s.notes[n - 1].0, y: s.notes[n - 1].1 }) }
+        } else if url.starts_with("head:") {
+            let n = std.num.parse_u64(url[5..].clone()) ?? 0
+            if n < s.heads.len() { goal = .Some(.At { page: s.heads[n].0, y: s.heads[n].1 }) }
+        } else {
+            let before = if at > 0 { at - 1 } else { 0 }
+            match s.to.goes(url, before) {
+                .AsItIs => {
+                    let low = std.text.lower(url)
+                    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") { goal = .Some(.Web { url: url.clone() }) } else if url.starts_with("#") { for i in 0..heads.len() { if "#${heads[i].id}" == url && i < s.heads.len() { goal = .Some(.At { page: s.heads[i].0, y: s.heads[i].1 }) } } }
+                },
+                .To(id) => for i in 0..heads.len() { if heads[i].id == id && i < s.heads.len() { goal = .Some(.At { page: s.heads[i].0, y: s.heads[i].1 }) } },
+                .Nowhere => { let what = if url.starts_with("#") { "link to a section that does not exist: $url" } else { "link to a page that is not in the book: $url" }; if !s.lost.contains(what) { s.lost.push(what) } },
+            }
+        }
+        if goal is .Some(g) { s.paper.pdf.back_to(page); s.paper.pdf.link(b, g.clone()) }
+    }
+    for i in 0..std.num.min(heads.len(), s.heads.len()) {
+        if heads[i].words.trim().is_empty() { continue }
+        let level = if book.whole.headings.len() == heads.len() { book.whole.headings[i].depth } else { heads[i].level }
+        s.paper.pdf.outline.push(pdf_writer.Mark { level, title: heads[i].words.clone(), page: s.heads[i].0, y: s.heads[i].1 })
+    }
+    let small = s.body
+    small.size = 8.0
+    small.ink = s.muted
+    for (page, y, n) in s.waiting.clone() {
+        if n >= s.heads.len() { continue }
+        s.paper.pdf.back_to(page)
+        let m = s.body
+        let rows = s.rows([Span2 { text: "${s.heads[n].0 + 1}" }], m, 60.0)
+        for r in rows { s.put_mark(r, s.wide - s.right - r.w, y - m.size * 0.8, m.size, m.size) }
+    }
+    let total = s.paper.pdf.count()
+    for page in 1..total {
+        s.paper.pdf.back_to(page)
+        let edges = [(s.template.header.clone(), s.top * 0.55), (s.template.footer.clone(), s.high - s.bottom * 0.4)]
+        for (e, y) in edges {
+            if !e.shown { continue }
+            for (side, raw) in [(0u64, e.left.clone()), (1, e.center.clone()), (2, e.right.clone())] {
+                let text = filled(raw, book, page + 1, total)
+                if text.trim().is_empty() { continue }
+                let rows = s.rows([Span2 { text }], small, s.room())
+                if rows.len() == 0 { continue }
+                let x = match side { 0 => s.left, 1 => s.left + (s.room() - rows[0].w) / 2.0, _ => s.wide - s.right - rows[0].w }
+                s.put_mark(rows[0], x, y - small.size * 0.8, small.size, small.size)
+            }
+        }
+    }
+}
+
+/// `{{document.title}}` and the others with their value.
+pub fn filled(raw: str, book: Book, page: u64, total: u64) -> str {
+    if raw.trim() == "{{page.number}}" { return "Page $page of $total" }
+    raw.replace("{{document.title}}", book.settings.title).replace("{{document.subtitle}}", book.settings.subtitle).replace("{{document.author}}", book.settings.author)
+        .replace("{{document.date}}", book.settings.date).replace("{{page.number}}", "$page").replace("{{page.total}}", "$total")
+}

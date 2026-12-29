@@ -13,6 +13,11 @@
 | `ui_debug` | tests and agents can see and use the window of a program | `ui_debug_api`, `command_line`, `rpcbin` |
 | `ui_debug_api` | the calls behind that, for both sides | `rpcbin` |
 | `fonts` | 20 free fonts inside the program itself, so text looks the same everywhere | |
+| `docgen` | makes books from folders of Markdown: HTML, ebook, EPUB, Markdown, Word and PDF, with all macros and drawings | `docgen_assets`, `oschema`, `pdf_writer` |
+| `docgen_assets` | the fonts, style sheets and scripts of those books | |
+| `docgen_live` | what macros ask of hero_reflex and hero_forge_api | `docgen`, `rpcbin` |
+| `docbook` | a book as pages that a program can show, from its source or from an ebook | `docgen` |
+| `docs_view` | shows such a book in a window, without a browser | `docbook`, `ui_debug` |
 | `zstd` | the C compressor, for output that is the same to the byte as in Rust | |
 
 The **macros** are in the library whose types they make: `rpcbin.Wire` and `rpcbin.Api` in `rpcbin`, `store.Obin` in `store`.

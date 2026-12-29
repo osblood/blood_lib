@@ -1,0 +1,425 @@
+/// Markdown as a tree, which every output walks. `md` of Blood reads the blocks and the text in them, as
+/// CommonMark and GitHub have it. What it does not know is added here: footnotes, `^superscript^`, and
+/// lists of terms.
+namespace docgen
+
+@derive(Copy, Eq)
+pub enum Style { Em, Strong, Del, Sup }
+
+pub enum Inline {
+    Text(str)
+    Code(str)
+    Html(str)
+    Soft
+    Hard
+    Styled { style: Style, kids: Vec<Inline> }
+    Link { to: str, title: str, kids: Vec<Inline> }
+    Picture { src: str, title: str, alt: str }
+    /// `note` is its number, `nth` counts how often the text refers to it.
+    Note { note: u64, nth: u64, name: str }
+}
+
+@derive(Copy, Eq)
+pub enum Task { None, Open, Done }
+
+pub struct Item { pub task: Task = .None, pub blocks: Vec<Block> }
+
+pub enum Block {
+    Heading { level: u64, kids: Vec<Inline> }
+    Para { kids: Vec<Inline>, tight: bool }
+    Quote { blocks: Vec<Block> }
+    /// `start` of an ordered list.
+    List { start: Option<u64>, items: Vec<Item> }
+    Code { info: str, text: str }
+    Html { text: str }
+    Rule
+    Table { sides: Vec<md.Align>, head: Vec<Vec<Inline>>, rows: Vec<Vec<Vec<Inline>>> }
+    /// A term, and what is said about it.
+    Terms { terms: Vec<Term> }
+}
+
+pub struct Term { pub kids: Vec<Inline>, pub about: Vec<Block> }
+
+pub struct Note { pub name: str, pub blocks: Vec<Block>, pub used: u64 = 0 }
+
+pub struct Tree {
+    pub blocks: Vec<Block>
+    /// In the order in which the text refers to them.
+    pub notes: Vec<Note>
+}
+
+/// What is open while the blocks are read. A list has items, all others have blocks.
+@derive(Copy, Eq)
+priv enum What { Root, Quote, List, Item }
+priv struct Open { what: What, blocks: Vec<Block> = [], items: Vec<Item> = [], start: Option<u64> = .None, task: Task = .None }
+
+/// Finds notes in text while the tree is made.
+priv struct Notes { defs: Map<str, str>, order: Vec<str>, used: Vec<u64> }
+
+pub fn read_markdown(source: str) -> Tree {
+    let (body, defs) = take_notes(source)
+    let notes = Notes { defs, order: [], used: [] }
+    let blocks = blocks_of(body, mut notes)
+    let made: Vec<Note> = []
+    let i: u64 = 0
+    // A note can refer to another one, so the list may grow while it is read.
+    while i < notes.order.len() {
+        let name = notes.order[i].clone()
+        let text = notes.defs.get_cloned(name) ?? ""
+        let inner = blocks_of(text, mut notes)
+        made.push(Note { name, blocks: inner })
+        i += 1
+    }
+    for k in 0..made.len() { made[k].used = notes.used[k] }
+    Tree { blocks, notes: made }
+}
+
+/// Takes `[^name]: text` out of the source, with the lines that belong to it.
+priv fn take_notes(source: str) -> (str, Map<str, str>) {
+    let defs: Map<str, str> = Map.new()
+    if !source.contains("[^") { return (source.clone(), defs) }
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    let fence: u8 = 0
+    let long: u64 = 0
+    let now: Option<str> = .None
+    let text = ""
+    let blank = false
+    for line in lines_of(source) {
+        let t = std.text.trim_view(line)
+        if now is .Some(name) {
+            let inside = line.starts_with("    ") || line.starts_with("\t")
+            if t.is_empty() { text.push("\n"); blank = true; continue }
+            if inside || (!blank && note_start(line) is .None && !starts_block(t)) {
+                if line.starts_with("    ") { text.push(line[4..]) } else { text.push(t) }
+                text.push("\n")
+                blank = false
+                continue
+            }
+            if !defs.contains(name) { defs.insert(name.clone(), text.clone()) }
+            now = .None
+            if blank { out.push_byte('\n') }
+        }
+        if !t.is_empty() && (t.byte(0) == '`' || t.byte(0) == '~') {
+            let c = t.byte(0)
+            let k: u64 = 0
+            while k < t.len() && t.byte(k) == c { k += 1 }
+            if fence == 0 && k >= 3 { fence = c; long = k } else if fence == c && k >= long && k == t.len() { fence = 0 }
+        }
+        if fence == 0 && note_start(line) is .Some(s) {
+            now = .Some(s.0.clone())
+            text = "${line[s.1..].trim()}\n"
+            blank = false
+            continue
+        }
+        out.push_str(line)
+        out.push_byte('\n')
+    }
+    if now is .Some(name) { if !defs.contains(name) { defs.insert(name.clone(), text.clone()) } }
+    (out.to_str() ?? "", defs)
+}
+
+priv fn starts_block(t: str) -> bool { t.starts_with("#") || t.starts_with("```") || t.starts_with("~~~") || t.starts_with("- ") || t.starts_with("* ") || t.starts_with("> ") || t.starts_with("|") }
+
+/// `[^name]:` at the start of a line: the name, and where the text begins.
+priv fn note_start(line: str) -> Option<(str, u64)> {
+    let i: u64 = 0
+    while i < line.len() && i < 4 && line.byte(i) == ' ' { i += 1 }
+    if i == 4 || !line[i..].starts_with("[^") { return .None }
+    let end = line.find_from("]:", i) catch { _ => return .None }
+    if end <= i + 2 || line[i + 2..end].contains(" ") || line[i + 2..end].contains("]") { return .None }
+    .Some((line[i + 2..end].clone(), end + 2))
+}
+
+priv fn put(mut stack: Vec<Open>, move b: Block) { let top = stack.len() - 1; stack[top].blocks.push(b) }
+
+/// Closes what is open on top, and puts it in what lies below.
+priv fn close(mut stack: Vec<Open>) {
+    if stack.len() < 2 { return }
+    let top: Open = stack.pop() catch { _ => return }
+    match top.what {
+        .Root => {},
+        .Quote => put(mut stack, .Quote { blocks: with_terms(top.blocks) }),
+        .List => put(mut stack, .List { start: top.start, items: top.items }),
+        .Item => { let below = stack.len() - 1; stack[below].items.push(Item { task: top.task, blocks: with_terms(top.blocks) }) },
+    }
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+priv fn blocks_of(source: str, mut notes: Notes) -> Vec<Block> {
+    let stack: Vec<Open> = [Open { what: .Root }]
+    md.parse_events(source, .Gfm) { batch, inlines =>
+        for i in 0..batch.events.len {
+            match batch.events[i] {
+                .Quote { count } => for _ in 0..count { stack.push(Open { what: .Quote }) },
+                .EndQuote { count } => for _ in 0..count { close(mut stack) },
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { stack.push(Open { what: .List, start: match kind { .Ordered { start } => .Some(start), .Bullet => .None } }) }
+                    stack.push(Open { what: .Item, task: match task { .None => .None, .Unchecked => .Open, .Checked => .Done } })
+                },
+                .EndItem => close(mut stack),
+                .EndList { count, .. } => for _ in 0..count { close(mut stack); close(mut stack) },
+                .Heading { level, text } => {
+                    let kids = inline_of(text.slice(batch.text), false, mut inlines, mut notes)
+                    put(mut stack, .Heading { level, kids })
+                },
+                .Para { text, .. } => {
+                    let tight = md.is_tight_para(batch.events, i)
+                    let kids = inline_of(text.slice(batch.text), false, mut inlines, mut notes)
+                    put(mut stack, .Para { kids, tight })
+                },
+                .Rule => put(mut stack, .Rule),
+                .Code { info, text } => put(mut stack, .Code { info: unescaped(text_of(info.slice(batch.text)).trim()), text: text_of(text.slice(batch.text)) }),
+                .Raw { text } => put(mut stack, .Html { text: text_of(text.slice(batch.text)) }),
+                .Table { text, layout } => {
+                    let all = text.slice(batch.text)
+                    let sides: Vec<md.Align> = []
+                    let head: Vec<Vec<Inline>> = []
+                    for c in layout.start..layout.end {
+                        sides.push(batch.columns[c].align)
+                        head.push(inline_of(batch.columns[c].cell.slice(all), true, mut inlines, mut notes))
+                    }
+                    let rows: Vec<Vec<Vec<Inline>>> = []
+                    let at = layout.body
+                    while at < all.len {
+                        let end = std.bytes.find_byte(all, at, all.len, '\n')
+                        let row = all[at..end]
+                        let spans: Vec<md.Span> = []
+                        md.split_table_row(row, mut spans)
+                        let cells: Vec<Vec<Inline>> = []
+                        for k in 0..sides.len() {
+                            cells.push(if k < spans.len() { inline_of(spans[k].slice(row), true, mut inlines, mut notes) } else { [] })
+                        }
+                        rows.push(cells)
+                        at = end + 1
+                    }
+                    put(mut stack, .Table { sides, head, rows })
+                },
+            }
+        }
+    }
+    while stack.len() > 1 { close(mut stack) }
+    let last: Open = stack.pop() catch { _ => return [] }
+    with_terms(last.blocks)
+}
+
+/// The info of a fence, without backslashes in front of marks.
+priv fn unescaped(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' && i + 1 < s.len() && s.byte(i + 1) < 128 && !is_alnum(s.byte(i + 1)) && s.byte(i + 1) != ' ' { i += 1 }
+        let next = i + std.text.scalar_len(s.byte(i))
+        out.push(s[i..next])
+        i = next
+    }
+    out
+}
+
+/// What is open in a line of text.
+priv enum Wrap { Top, Styled { style: Style }, Link { to: str, title: str }, Picture { src: str, title: str } }
+priv struct Level { wrap: Wrap, kids: Vec<Inline> = [] }
+
+priv fn add(mut levels: Vec<Level>, move x: Inline) {
+    let n = levels.len() - 1
+    // Text behind text is one text: marks that were none come apart from it.
+    if x is .Text(more) && levels[n].kids.len() > 0 {
+        let last = levels[n].kids.len() - 1
+        if levels[n].kids[last] is .Text(s) { levels[n].kids[last] = .Text("$s$more"); return }
+    }
+    levels[n].kids.push(x)
+}
+
+priv fn shut(mut levels: Vec<Level>, mut notes: Notes) {
+    if levels.len() < 2 { return }
+    let done: Level = levels.pop() catch { _ => return }
+    let Level { wrap, kids } = done
+    match move wrap {
+        .Top => {},
+        .Styled { style } => { let k = finer(kids, mut notes); add(mut levels, .Styled { style, kids: k }) },
+        .Link { to, title } => { let k = finer(kids, mut notes); add(mut levels, .Link { to, title, kids: k }) },
+        .Picture { src, title } => add(mut levels, .Picture { src, title, alt: words_of(kids) }),
+    }
+}
+
+priv fn inline_of(raw: [u8], cell: bool, mut inlines: md.Inlines, mut notes: Notes) -> Vec<Inline> {
+    let levels: Vec<Level> = [Level { wrap: .Top }]
+    let take = 0u64
+    if cell { inlines.parse_cell(raw) { ev => one(ev, mut levels, mut notes) } } else { inlines.parse(raw) { ev => one(ev, mut levels, mut notes) } }
+    let _ = take
+    while levels.len() > 1 { shut(mut levels, mut notes) }
+    let top: Level = levels.pop() catch { _ => return [] }
+    finer(top.kids, mut notes)
+}
+
+priv fn one(ev: md.Inline, mut levels: Vec<Level>, mut notes: Notes) {
+    match ev {
+        .Text { text } => add(mut levels, .Text(text_of(text))),
+        .Code { text } => add(mut levels, .Code(text_of(text))),
+        .Html { text } => add(mut levels, .Html(text_of(text))),
+        .Autolink { kind, text, safe } => {
+            let shown = text_of(text)
+            let rest = after_address(shown)
+            shown = shown[0..shown.len() - rest.len()].clone()
+            let to = match kind { .Uri => shown.clone(), .Www => "http://$shown", .Email | .Address => if shown.starts_with("mailto:") || shown.starts_with("xmpp:") { shown.clone() } else { "mailto:$shown" } }
+            add(mut levels, .Link { to, title: "", kids: [.Text(shown)] })
+            if !rest.is_empty() { add(mut levels, .Text(rest)) }
+        },
+        .Open { tag } => levels.push(Level { wrap: .Styled { style: match tag { .Em => .Em, .Strong => .Strong, .Del => .Del } } }),
+        .Close { .. } | .EndLink | .EndImage => shut(mut levels, mut notes),
+        .Link { dest, title, .. } => levels.push(Level { wrap: .Link { to: text_of(dest), title: if title is .Some(t) { text_of(t) } else { "" } } }),
+        .Image { dest, title, .. } => levels.push(Level { wrap: .Picture { src: text_of(dest), title: if title is .Some(t) { text_of(t) } else { "" } } }),
+        .Break { kind } => add(mut levels, if kind is .Hard { .Hard } else { .Soft }),
+    }
+}
+
+/// Only the words, without marks: for a title, or the text of a picture.
+pub fn words_of(kids: Vec<Inline>) -> str {
+    let out = ""
+    push_words(kids, mut out)
+    out
+}
+priv fn push_words(line: Vec<Inline>, mut out: str) {
+    for k in line {
+        match k {
+            .Text(s) | .Code(s) => out.push(s),
+            .Html(_) | .Note { .. } => {},
+            .Soft | .Hard => out.push(" "),
+            .Styled { kids, .. } | .Link { kids, .. } => push_words(kids, mut out),
+            .Picture { alt, .. } => out.push(alt),
+        }
+    }
+}
+
+/// Finds notes and superscript in text that is finished.
+priv fn finer(kids: Vec<Inline>, mut notes: Notes) -> Vec<Inline> {
+    let some = false
+    for k in kids { if k is .Text(s) { if s.contains("[^") || s.contains("^") { some = true } } }
+    if !some { return kids.clone() }
+    let out: Vec<Inline> = []
+    for k in kids {
+        let .Text(s) = k else { out.push(k.clone()); continue }
+        let plain = ""
+        let i: u64 = 0
+        while i < s.len() {
+            if s[i..].starts_with("[^") {
+                let end = s.find_from("]", i) ?? 0
+                if end > i + 2 && notes.defs.contains(s[i + 2..end]) {
+                    if !plain.is_empty() { out.push(.Text(plain.clone())); plain = "" }
+                    let name: str = s[i + 2..end].clone()
+                    out.push(notes.refer(name))
+                    i = end + 1
+                    continue
+                }
+            }
+            if s.byte(i) == '^' && i + 1 < s.len() && !std.text.is_ascii_space(s.byte(i + 1)) && s.byte(i + 1) != '^' {
+                let end = s.find_from("^", i + 1) ?? 0
+                if end > i + 1 && !std.text.is_ascii_space(s.byte(end - 1)) {
+                    if !plain.is_empty() { out.push(.Text(plain.clone())); plain = "" }
+                    out.push(.Styled { style: .Sup, kids: [.Text(s[i + 1..end].clone())] })
+                    i = end + 1
+                    continue
+                }
+            }
+            let next = i + 1
+            while next < s.len() && s.byte(next) != '[' && s.byte(next) != '^' { next += 1 }
+            plain.push(s[i..next])
+            i = next
+        }
+        if !plain.is_empty() { out.push(.Text(plain)) }
+    }
+    out
+}
+
+priv fn Notes.refer(mut n: Notes, name: str) -> Inline {
+    for i in 0..n.order.len() {
+        if n.order[i] == name { n.used[i] += 1; return .Note { note: i + 1, nth: n.used[i], name: name.clone() } }
+    }
+    n.order.push(name.clone())
+    n.used.push(1)
+    .Note { note: n.order.len(), nth: 1, name: name.clone() }
+}
+
+/// Paragraphs of the form `Term`, `: what it is` become a list of terms.
+priv fn with_terms(blocks: Vec<Block>) -> Vec<Block> {
+    let some = false
+    for b in blocks { if b is .Para { kids, .. } { if term_at(kids) is .Some(_) { some = true } } }
+    if !some { return blocks.clone() }
+    let out: Vec<Block> = []
+    for b in blocks {
+        let .Para { kids, tight } = b else { out.push(b.clone()); continue }
+        let found = term_at(kids)
+        let .Some(at) = found else { out.push(b.clone()); continue }
+        // Above the first `:` is the term: in this paragraph, or it is the paragraph before.
+        let term: Vec<Inline> = []
+        for i in 0..at { term.push(kids[i].clone()) }
+        if at > 0 { let _ = try term.pop() }
+        if at == 0 {
+            let before: Option<Block> = try out.pop()
+            if before is .Some(x) {
+                match x {
+                    .Para { kids: t, .. } => term = t.clone(),
+                    .Terms { terms } => { out.push(.Terms { terms: more_about(terms, kids) }); continue },
+                    _ => { out.push(x.clone()); out.push(b.clone()); continue },
+                }
+            } else { out.push(b.clone()); continue }
+        }
+        let rest: Vec<Inline> = []
+        for i in at..kids.len() { rest.push(kids[i].clone()) }
+        let made = more_about([Term { kids: term, about: [] }], rest)
+        let joined = false
+        if out.len() > 0 {
+            let last = out.len() - 1
+            if out[last] is .Terms { terms } {
+                let all = terms.clone()
+                for t in made { all.push(t.clone()) }
+                out[last] = .Terms { terms: all }
+                joined = true
+            }
+        }
+        if !joined { out.push(.Terms { terms: made }) }
+        let _ = tight
+    }
+    out
+}
+
+/// Where a text that begins with `: ` stands: at the start of the paragraph, or behind a line feed.
+priv fn term_at(kids: Vec<Inline>) -> Option<u64> {
+    for i in 0..kids.len() {
+        if kids[i] is .Text(s) { if s.starts_with(": ") && (i == 0 || kids[i - 1] is .Soft) { return .Some(i) } }
+    }
+    .None
+}
+
+/// Each `: ` begins something new that is said about the last term.
+priv fn more_about(terms: Vec<Term>, kids: Vec<Inline>) -> Vec<Term> {
+    let out = terms.clone()
+    let now: Vec<Inline> = []
+    for i in 0..kids.len() {
+        let k = kids[i].clone()
+        if k is .Text(s) {
+            if s.starts_with(": ") && (i == 0 || kids[i - 1] is .Soft) {
+                if now.len() > 0 { let _ = try now.pop(); let n = out.len() - 1; out[n].about.push(.Para { kids: now.clone(), tight: true }) }
+                now = [.Text(s[2..].trim_start().clone())]
+                continue
+            }
+        }
+        now.push(k)
+    }
+    if now.len() > 0 { let n = out.len() - 1; out[n].about.push(.Para { kids: now, tight: true }) }
+    out
+}
+
+/// What ends an address in a sentence and is not of it: in `(https://a.b/c);` that is `);`.
+pub fn after_address(shown: str) -> str {
+    if !shown.ends_with(";") || (shown.rfind("&") ?? 0) > 0 { return "" }
+    let end = shown.len()
+    while end > 0 {
+        let c = shown.byte(end - 1)
+        let open = c == ')' && std.text.count(shown[0..end], ")") > std.text.count(shown[0..end], "(")
+        if !open && !(c == ';' || c == '.' || c == ',' || c == ':' || c == '!' || c == '?') { break }
+        end -= 1
+    }
+    shown[end..].clone()
+}

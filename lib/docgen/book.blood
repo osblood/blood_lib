@@ -1,0 +1,157 @@
+/// A book that is read and put together, ready for every output.
+namespace docgen
+
+pub struct Book {
+    pub folder: str
+    pub settings: Settings
+    pub template: Template
+    pub parts: Vec<Part>
+    pub whole: Whole
+    /// The cover from the folder `title/`, as Markdown.
+    pub cover: str = ""
+    /// The name of the files that are made.
+    pub stem: str
+    pub warnings: Vec<str> = []
+    /// Seconds since 1970: files that say when they were made take it from here.
+    pub now: i64 = 0
+}
+
+/// What the caller asks for on top of `booklet.toml`.
+pub struct Wishes {
+    pub title: str = ""
+    pub template: str = ""
+    pub output_name: str = ""
+    pub without_title: bool = false
+    /// Refuses two pages, or two pictures, with one name.
+    pub names_must_differ: bool = true
+    /// Where macros look for other books and repos, and what `~` means.
+    pub code: str = ""
+    pub home: str = ""
+    pub now: i64 = 0
+}
+
+/// Where the headings of a page are in the whole book.
+pub struct Place { pub stem: str, pub first: u64, pub end: u64 }
+
+pub fn places_of(b: Book, blocks: Vec<Block>) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let at: u64 = 0
+    for x in blocks {
+        if x is .Html { text } {
+            if directive(text) is .Some(d) {
+                if d.0 == "file" {
+                    let n = std.num.parse_u64(d.1) ?? 0
+                    if n < b.parts.len() { out.push(Place { stem: stem_of(b.parts[n].path), first: at, end: at }) }
+                }
+            }
+        }
+        at += heads_of([x.clone()]).len()
+        if out.len() > 0 { let k = out.len() - 1; out[k].end = at }
+    }
+    out
+}
+
+/// Reads a book: a folder with Markdown, or one file.
+pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    let path = path.clone()
+    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let alone = is_file(path)
+    if !alone && !is_folder(path) { fail Trouble { text: "there is no book at $path" } }
+    let folder = if alone { folder_of(path) } else { path.clone() }
+    let settings = Settings {}
+    let config: Option<str> = try std.sys.Fs.read_text("$folder/booklet.toml")
+    if config is .Some(source) { settings = Settings.parse(source)? }
+    if !wishes.title.is_empty() { settings.title = wishes.title.clone() }
+    if !wishes.template.is_empty() { settings.template = wishes.template.clone() }
+    if wishes.without_title { settings.title_page = false }
+    let name = base_name(if alone { path } else { folder })
+    let stem = if !wishes.output_name.is_empty() { wishes.output_name.clone() } else if settings.has_title() { slug_of(settings.title) } else { std.text.lower(stem_of(name)).replace(" ", "-") }
+    if !settings.has_title() { settings.title = clean_label(stem_of(name)) }
+    let template = template_named(settings.template, folder)?
+    if template.legal { settings.number_headings = settings.number_headings || settings.signatures }
+    let files: Vec<str> = if alone { [path.clone()] } else { pages_of(folder)? }
+    if files.len() == 0 { fail Trouble { text: "there is no Markdown in $folder" } }
+    if !alone && wishes.names_must_differ {
+        let twice = conflicts_in(folder)
+        if twice.len() > 0 {
+            let lines: Vec<str> = []
+            for c in twice { lines.push("${c.kind} ${c.name}: ${std.text.join(c.paths, ", ")}") }
+            fail Trouble { text: "names that are used twice, so that a link by name could mean both:\n${std.text.join(lines, "\n")}" }
+        }
+    }
+    let warnings: Vec<str> = []
+    let parts: Vec<Part> = []
+    let cover = ""
+    let around = Around { code: wishes.code.clone(), home: wishes.home.clone() }
+    for file in files {
+        let text = std.sys.Fs.read_text(file) catch {
+            std.sys.IoError { .. } => fail Trouble { text: "cannot read $file" },
+            std.Malformed { .. } => fail Trouble { text: "$file is not UTF-8" },
+        }
+        if text.starts_with("\u{feff}") { text = text[3..].clone() }
+        let folders = folders_below(file, folder)
+        let inside = std.text.join(folders, "/")
+        if folders.len() > 0 && folders[0] == "title" { cover.push(with_paths(text, inside)); cover.push("\n\n"); continue }
+        let label = clean_label(stem_of(file))
+        if folders.len() > 0 && is_overview(stem_of(file)) { label = clean_label(folders[folders.len() - 1]) }
+        let made = expand_macros(text, file, mut around)?
+        for w in made.warnings { warnings.push(w.clone()) }
+        if !made.absorbed {
+            let content = if settings.heading_fix { level_one(made.host, if made.host.trim().is_empty() { "" } else { label }) } else { made.host.clone() }
+            parts.push(Part { path: file.clone(), folders: folders.clone(), content: with_paths(content, inside), had_heading: count_headings(text) > 0 })
+        }
+        for p in made.pages {
+            let content = if settings.heading_fix { level_one(p.content, clean_label(stem_of(p.path))) } else { p.content.clone() }
+            let there = folders_below(p.path, folder)
+            let at = std.text.join(there, "/")
+            parts.push(Part { path: p.path.clone(), folders: there, content: with_paths(content, at), had_heading: p.had_heading })
+        }
+    }
+    let whole = whole_book(parts, settings.number_headings, settings.number_depth, if settings.toc { settings.toc_depth } else { 0 })
+    Book { folder, settings, template, parts, whole, cover, stem, warnings, now: wishes.now }
+}
+
+/// A page that stands for its folder.
+priv fn is_overview(stem: str) -> bool { match std.text.lower(clean_label(stem)) { "index" | "intro" | "overview" | "readme" => true, _ => false } }
+
+/// Pictures of a page as seen from the book: `![x](a.png)` in `01_one/` is `![x](01_one/a.png)`.
+pub fn with_paths(content: str, folder: str) -> str {
+    if folder.is_empty() || (!content.contains("](") && !content.contains("src=")) { return content.clone() }
+    let out: Vec<str> = []
+    let f = Fences {}
+    for line in lines_of(content) {
+        if f.hides(line) || (!line.contains("![") && !line.contains("src=")) { out.push(line.to_owned()); continue }
+        out.push(line_with_paths(line, folder))
+    }
+    let all = std.text.join(out, "\n")
+    if content.ends_with("\n") { all.push("\n") }
+    all
+}
+
+priv fn line_with_paths(line: str, folder: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let picture = line.find_from("![", i) ?? line.len()
+        let tag = line.find_from("src=\"", i) ?? line.len()
+        let long: u64 = 5
+        let paper = line.find_from("fallback=\"", i) ?? line.len()
+        if paper < tag { tag = paper; long = 10 }
+        let at = std.num.min(picture, tag)
+        if at == line.len() { break }
+        let from: u64 = 0
+        if picture < tag {
+            let mid = line.find_from("](", picture) ?? line.len()
+            if mid == line.len() { break }
+            from = mid + 2
+        } else { from = tag + long }
+        let end = from
+        while end < line.len() && line.byte(end) != ')' && line.byte(end) != '"' && line.byte(end) != ' ' { end += 1 }
+        out.push(line[i..from])
+        let target: str = line[from..end].clone()
+        if target.is_empty() || target.starts_with("/") || target.starts_with("<") || is_external(target) { out.push(target) } else { out.push(std.path.normalize("$folder/$target")) }
+        i = end
+    }
+    out.push(line[i..])
+    out
+}

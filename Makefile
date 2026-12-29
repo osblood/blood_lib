@@ -13,7 +13,7 @@ GEN_HTTP  := lib/webrpc/oschemas webrpc lib/webrpc webrpc http
 FILTER   ?=
 M        ?=
 
-.PHONY: help build build-mcp build-window build-demo setup setup-check install-mcp mcp gen gen-check lint check test test-command-line test-window test-use test-new-window test-integration test-all manual push
+.PHONY: help build build-mcp build-window build-demo setup setup-check install-mcp mcp gen calls docgen-assets gen-check lint check test test-command-line test-window test-use test-new-window test-integration test-all manual push
 
 help: ## Show this list
 	@echo "blood_lib: $$(sed -n 's/^description *= *"\(.*\)"/\1/p' hero_repo.toml | head -1)"
@@ -59,6 +59,13 @@ gen: ## Write the gen/ folders from their schemas, with the generator of ../bloo
 	@$(MAKE) --no-print-directory -C $(OSCHEMA) generator > /dev/null
 	@$(OSCHEMA)/target/bin/oschema gen $(GEN_DEBUG)
 	@$(OSCHEMA)/target/bin/oschema gen $(GEN_HTTP)
+
+calls: ## The calls of docgen_live again, from ../hero_reflex and ../hero_forge_client
+	@scripts/calls.py lib/docgen_live/gen/reflex.blood reflex hero_reflex/services/hero_reflex/oschemas hero_reflex define:flow_convert
+	@scripts/calls.py lib/docgen_live/gen/forge_report.blood forge_report hero_forge_client/services/hero_forge_api/oschemas hero_forge_api_server report:report_md
+
+docgen-assets: ## Pack the fonts, style sheets and scripts of books again, from ../hero_doc_generator
+	@scripts/pack_assets.py
 
 gen-check: ## Fail when gen/ is not what the schemas say (after `make gen`)
 	@$(OSCHEMA)/target/bin/oschema check $(GEN_DEBUG)

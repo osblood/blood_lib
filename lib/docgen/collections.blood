@@ -1,0 +1,117 @@
+/// Collections of books on a disk: a folder with the file `.collection_docs`, with a folder for each book.
+namespace docgen
+
+pub const MARKER: str = ".collection_docs"
+priv const DEEPEST: u64 = 4
+priv const NEVER: [str; 15] = ["target", "node_modules", "venv", "__pycache__", "dist", "build", "out", "coverage", "vendor", "graphify-out", ".git", ".next", ".nuxt", ".gradle", ".terraform"]
+
+/// The folder of a repo, and where in it something is.
+pub struct Repo { pub name: str = "", pub below: str = "" }
+
+pub struct Collection { pub name: str, pub path: str, pub repo: Repo }
+pub struct Shelf { pub name: str, pub path: str }
+
+pub fn is_skipped(name: str) -> bool { name.starts_with(".") || name.starts_with("_") || is_one_of(std.text.lower(name), NEVER) }
+
+/// The repo around a folder. Outside a repo it is the folder itself.
+pub fn repo_of(path: str) -> Repo needs { std.sys.Fs } {
+    let at = path.clone()
+    while at.len() > 1 {
+        if is_there("$at/.git") { return Repo { name: base_name(at), below: below(path, at) } }
+        at = folder_of(at)
+        if at.is_empty() { break }
+    }
+    Repo { name: base_name(path) }
+}
+
+/// All collections below `root`, by name.
+pub fn collections_below(root: str) -> Vec<Collection> needs { std.sys.Fs } {
+    let out: Vec<Collection> = []
+    look(root, 0, mut out)
+    out.sort_by { a, b => std.text.cmp("${a.name} ${a.path}", "${b.name} ${b.path}") }
+    out
+}
+
+priv fn look(dir: str, depth: u64, mut out: Vec<Collection>) needs { std.sys.Fs } {
+    if depth > DEEPEST { return }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if is_skipped(e.name) { continue }
+        let path = "$dir/${e.name}"
+        if !leads_to_folder(e, path) { continue }
+        if collection_at(path) is .Some(c) { out.push(c) }
+        look(path, depth + 1, mut out)
+    }
+}
+
+/// The collection that this folder is.
+pub fn collection_at(path: str) -> Option<Collection> needs { std.sys.Fs } {
+    if !is_there("$path/$MARKER") { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text("$path/$MARKER")
+    let name = name_fix((text ?? "").trim())
+    if name.is_empty() { name = name_fix(base_name(path)) }
+    if name.is_empty() { return .None }
+    .Some(Collection { name, path: path.clone(), repo: repo_of(path) })
+}
+
+/// The books of a collection, by name.
+pub fn books_in(collection: str) -> Vec<Shelf> needs { std.sys.Fs } fails { Trouble } {
+    let out: Vec<Shelf> = []
+    for e in std.sys.Fs.list(collection) catch { e => fail trouble_io(collection, e) } {
+        let path = "$collection/${e.name}"
+        if is_skipped(e.name) || e.name == "research" || !leads_to_folder(e, path) || is_there("$path/$MARKER") { continue }
+        let name = name_fix(e.name)
+        if !name.is_empty() { out.push(Shelf { name, path }) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+
+pub fn is_shelf_name(name: str) -> bool { !name.is_empty() && !name.contains("/") && !is_skipped(name) && name != "research" }
+
+/// The name that somebody may have meant, for the text of an error.
+pub fn closest_name(names: Vec<str>, name: str) -> Option<str> {
+    let n = std.text.lower(name)
+    if n.is_empty() { return .None }
+    let far = std.num.max(n.len() / 3, 2)
+    let best: Option<(u64, str)> = .None
+    for x in names {
+        let l = std.text.lower(x)
+        let d = distance(std.bytes.of_str(l), std.bytes.of_str(n), false)
+        if !(l.contains(n) || n.contains(l) || d <= far) { continue }
+        if best is .Some((b, _)) && b <= d { continue }
+        best = .Some((d, x.clone()))
+    }
+    if best is .Some((_, x)) { .Some(x.clone()) } else { .None }
+}
+
+/// How far `name` is from what was asked: 0 is a part of it. Nothing when it is something else.
+pub fn match_score(name: str, wanted: str, fuzzy: bool) -> Option<u64> {
+    let w = std.text.lower(wanted.trim())
+    if w.is_empty() { return .Some(0) }
+    if !fuzzy { return if std.text.lower(name).contains(w) { .Some(0) } else { .None } }
+    let n = squash(name)
+    let f = squash(w)
+    if f.len() == 0 { return .Some(0) }
+    let part = distance(f, n, true)
+    if part > std.num.max(f.len() / 3, 1) { return .None }
+    .Some(part * 1000 + std.num.min(distance(n, f, false), 999))
+}
+
+priv fn squash(s: str) -> Vec<u8> { let out: Vec<u8> = []; for i in 0..s.len() { let c = s.byte(i); if is_alnum(c) || c >= 128 { out.push(std.text.ascii_lower(c)) } }; out }
+
+/// How many letters to change to get from `a` to `b`, or to a part of `b`.
+priv fn distance(a: Vec<u8>, b: Vec<u8>, part: bool) -> u64 {
+    let before: Vec<u64> = [if part { 0 } else { j } for j in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let now: Vec<u64> = [i + 1]
+        for j in 0..b.len() {
+            let change = before[j] + if a[i] == b[j] { 0 } else { 1 }
+            now.push(std.num.min(change, std.num.min(before[j + 1] + 1, now[j] + 1)))
+        }
+        before = now
+    }
+    if !part { return before[b.len()] }
+    let least = a.len()
+    for x in before { least = std.num.min(least, x) }
+    least
+}

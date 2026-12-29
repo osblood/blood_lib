@@ -1,0 +1,74 @@
+/// The pages of a book: which files there are, and in which order.
+namespace docgen
+
+/// Folders at the top of a book that hold work, not pages.
+pub const RESERVED: [str; 2] = ["instructions", "research"]
+
+pub fn is_markdown(name: str) -> bool { match ext_of(name) { "md" | "markdown" | "mdown" => true, _ => false } }
+
+priv fn leading_number(name: str) -> Option<u64> {
+    let n: u64 = 0
+    while n < name.len() && is_digit(name.byte(n)) { n += 1 }
+    if n == 0 { return .None }
+    .Some(std.num.parse_u64(name[0..n]) catch { _ => return .None })
+}
+
+/// `2_x` before `10_x`; else by the alphabet, capitals or not.
+pub fn page_order(a: str, b: str) -> Ordering {
+    if leading_number(a) is .Some(x) && leading_number(b) is .Some(y) && x != y { return x.cmp(y) }
+    std.text.cmp(std.text.lower(a), std.text.lower(b))
+}
+
+/// The Markdown files of a book, in the order in which they are read.
+pub fn pages_of(book: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    let out: Vec<str> = []
+    collect(book, true, mut out)?
+    out
+}
+
+priv fn collect(dir: str, top: bool, mut out: Vec<str>) needs { std.sys.Fs } fails { Trouble } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) catch { e => fail trouble_io(dir, e) } { if !is_hidden(e.name) { names.push(e.name.clone()) } }
+    names.sort_by { a, b => page_order(a, b) }
+    for name in names {
+        let path = "$dir/$name"
+        if is_folder(path) {
+            if name.starts_with("_") || name == "graphify-out" || name == "cache" || (top && is_one_of(name, RESERVED)) { continue }
+            collect(path, false, mut out)?
+        } else if is_markdown(name) {
+            let stem = std.text.lower(stem_of(name))
+            if stem != "readme" && stem != "agents" { out.push(path) }
+        }
+    }
+}
+
+pub fn is_one_of(x: str, all: [str]) -> bool { for a in all { if a == x { return true } }; false }
+
+/// Names that stand for two files: a link by name could mean both, so such a book is not built.
+pub struct Conflict { pub kind: str, pub name: str, pub paths: Vec<str> }
+
+pub fn conflicts_in(book: str) -> Vec<Conflict> needs { std.sys.Fs } {
+    let pages: Map<str, Vec<str>> = Map.new()
+    let pictures: Map<str, Vec<str>> = Map.new()
+    let all = all_below(book, true)
+    all.sort()
+    for path in all {
+        let name = base_name(path)
+        let shown = below(path, book)
+        if shown.starts_with("instructions/") || shown.starts_with("research/") { continue }
+        if is_markdown(name) {
+            let key = loose_key(stem_of(name))
+            if !key.is_empty() { pages.push_entry(key, shown) }
+        } else if is_picture(name) {
+            let key = loose_key(name)
+            if !key.is_empty() { pictures.push_entry(key, shown) }
+        }
+    }
+    let out: Vec<Conflict> = []
+    pages.for_each { k, v => if v.len() > 1 { out.push(Conflict { kind: "document", name: k.clone(), paths: v.clone() }) } }
+    pictures.for_each { k, v => if v.len() > 1 { out.push(Conflict { kind: "image", name: k.clone(), paths: v.clone() }) } }
+    out.sort_by { a, b => std.text.cmp("${a.kind} ${a.name}", "${b.kind} ${b.name}") }
+    out
+}
+
+priv fn is_picture(name: str) -> bool { match ext_of(name) { "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tiff" | "avif" => true, _ => false } }

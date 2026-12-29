@@ -1,0 +1,8 @@
+/// `docgen_live`: what a book asks of the services that run: forms of flows of hero_reflex, reports of hero_forge_api.
+Package {
+    name: "docgen_live"
+    deps: [
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } }
+        Dep { name: "docgen", source: .Path { path: "../docgen" }, caps: [.Fs, .Clock], allow_ffi: true }
+    ]
+}

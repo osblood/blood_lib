@@ -1,0 +1,117 @@
+/// `!!happ` and `!!happs`: the apps of Hero Navigator as pages, from their folders with an `app.toml`.
+namespace docgen
+
+priv struct AppShow { parts: Vec<str>, files: bool }
+priv struct AppPage { folder: str, id: str, title: str, group: str, about: str, views: u64, markdown: str }
+priv const APP_PARTS: [str; 6] = ["summary", "manifest", "views", "widgets", "contracts", "flows"]
+
+priv fn app_show(args: Args) -> AppShow fails { Trouble } {
+    let s = AppShow { parts: ["summary", "manifest", "views"], files: args.flag("files", true)? }
+    if attribute(args.all, "show") is .Some(raw) {
+        s.parts = []
+        for p in raw.split(",") {
+            let p = p.trim().clone()
+            if p.is_empty() { continue }
+            if p == "all" { s.parts = APP_PARTS.to_vec(); continue }
+            let name: str = if p == "toml" { "manifest" } else if p == "code" { "views" } else { p.clone() }
+            if !is_one_of(name, APP_PARTS) { fail trouble("show:$p — use summary, manifest, views, widgets, contracts, flows or all") }
+            s.parts.push(name)
+        }
+        if s.parts.len() == 0 { fail trouble("show: is empty") }
+    }
+    s
+}
+
+priv fn app_page(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+    args.only(["path", "show", "files"])?
+    let show = app_show(args)?
+    let at = source_of(args, page, around)?
+    if base_name(at) == "app.toml" { at = folder_of(at) }
+    if !is_file("$at/app.toml") { fail trouble("$at is not the folder of an app (it has no app.toml)") }
+    let a = one_app(at, base_name(at), show)?
+    [Extra { path: "${folder_of(page)}/${stem_of(page)}__happ__${slug(a.folder, "app")}.md", content: a.markdown, had_heading: true }]
+}
+
+priv fn app_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+    args.only(["path", "name", "show", "order", "files"])?
+    let show = app_show(args)?
+    let root = source_of(args, page, around)?
+    if !is_folder(root) { fail trouble("$root is not a folder (use !!happ for one app)") }
+    let name = or(args.get("name").trim(), "Apps")
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(root) ?? [] { if !is_hidden(e.name) && !e.name.starts_with("_") && is_file("$root/${e.name}/app.toml") { names.push(e.name.clone()) } }
+    if names.len() == 0 { fail trouble("no apps (folders with an app.toml) in $root") }
+    names.sort()
+    let folder = chapter(page, name)?
+    let apps: Vec<AppPage> = []
+    for n in names { apps.push(one_app("$root/$n", "${base_name(root)}/$n", show)?) }
+    // The order may name folders or ids.
+    let order: Vec<u64> = []
+    for w in args.get("order").split(",") { for i in 0..apps.len() { if (apps[i].folder == w.trim() || apps[i].id == w.trim()) && !order.contains(i) { order.push(i) } } }
+    for i in 0..apps.len() { if !order.contains(i) { order.push(i) } }
+    let intro = "# $name\n\nGenerated from `${base_name(root)}/`: ${apps.len()} app(s).\n\n| App | ID | Group | Views | Description |\n|---|---|---|---:|---|\n"
+    for i in order { let a = apps[i]; intro.push("| ${in_cell(a.title)} | `${in_cell(a.id)}` | ${in_cell(a.group)} | ${a.views} | ${in_cell(a.about)} |\n") }
+    let out: Vec<Extra> = [Extra { path: "$folder/00_${slug(name, "apps")}.md", content: intro, had_heading: false }]
+    for k in 0..order.len() { let a = apps[order[k]]; out.push(Extra { path: "$folder/${two(k + 1)}_${slug(a.folder, "app")}.md", content: "$BREAK\n\n${a.markdown}", had_heading: true }) }
+    out
+}
+
+priv fn said(v: toml.Value, key: str) -> str { (v.get_str(key) ?? "").trim() }
+
+priv fn one_app(at: str, shown: str, show: AppShow) -> AppPage needs { std.sys.Fs } fails { Trouble } {
+    let raw = std.sys.Fs.read_text("$at/app.toml") catch { _ => fail trouble("cannot read $at/app.toml") }
+    let v = toml.parse(raw) catch { e => fail trouble("$at/app.toml: ${toml_error(e)}") }
+    let folder = base_name(at)
+    let id = or(said(v, "id"), folder)
+    let title = or(said(v, "name"), id)
+    let about = said(v, "description")
+    let group = or(said(v, "group"), "—")
+    let views = below_with("$at/views", ["hview"], true)
+    let widgets = below_with("$at/widgets", ["hview"], true)
+    let contracts = below_with("$at/contracts", ["json"], true)
+    let flows = below_with("$at/flows", FLOWS, true)
+    let md = "# $title\n"
+    if !about.is_empty() { md.push("\n$about\n") }
+    if show.files { md.push("\nApp folder: `$shown`\n") }
+    if show.parts.contains("summary") {
+        let version = if v.get_int("version") is .Some(n) { "$n" } else { or(said(v, "version"), "1") }
+        md.push("\n| Property | Value |\n|---|---|\n| ID | `${in_cell(id)}` |\n| Version | `${in_cell(version)}` |\n| Entry | `${in_cell(or(said(v, "entry"), "views/main.hview"))}` |\n| Group | ${in_cell(group)} |\n")
+        if !said(v, "stage").is_empty() { md.push("| Stage | ${in_cell(said(v, "stage"))} |\n") }
+        if v.get_bool("core") ?? false { md.push("| Core | yes |\n") }
+        md.push("| Contents | ${views.len()} view(s), ${widgets.len()} widget(s), ${contracts.len()} contract(s), ${flows.len()} flow(s) |\n")
+        let needs_ = in_table(v, "needs")
+        for (key, label) in [("services", "Services"), ("rpc", "RPC")] {
+            let names: Vec<str> = []
+            for x in needs_.get_array(key) ?? [] { if x is .Str(s) { names.push("`${in_cell(s)}`") } }
+            if names.len() > 0 { md.push("| $label | ${std.text.join(names, ", ")} |\n") }
+        }
+    }
+    if show.parts.contains("manifest") { let t = no_end(raw); let f = fence_for(t); md.push("\n## Manifest (`app.toml`)\n\n${f}toml\n$t\n$f\n") }
+    if show.parts.contains("views") { app_code(mut md, "Views", "$at/views", views) }
+    if show.parts.contains("widgets") { app_code(mut md, "Widgets", "$at/widgets", widgets) }
+    if show.parts.contains("contracts") && contracts.len() > 0 {
+        md.push("\n## Contracts\n\n| Contract | Methods |\n|---|---:|\n")
+        for c in contracts { md.push("| `${in_cell(below(c, "$at/contracts"))}` | ${methods_in(std.sys.Fs.read_text(c) ?? "")} |\n") }
+    }
+    if show.parts.contains("flows") { app_code(mut md, "Flows", "$at/flows", flows) }
+    AppPage { folder, id, title, group, about, views: views.len(), markdown: md }
+}
+
+/// The files of one part of an app, each with its text.
+priv fn app_code(mut md: str, title: str, root: str, files: Vec<str>) needs { std.sys.Fs } {
+    if files.len() == 0 { return }
+    md.push("\n## $title\n")
+    for f in files {
+        let text = no_end(std.sys.Fs.read_text(f) ?? "")
+        let fence = fence_for(text)
+        // A flow is shown as it is written here, not drawn.
+        let info = if ext_of(f) == "tomlflow" { "tomlflow source" } else { ext_of(f) }
+        md.push("\n### `${base_name(root)}/${below(f, root)}`\n\n$fence$info\n$text\n$fence\n")
+    }
+}
+
+priv fn methods_in(json: str) -> u64 {
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    if v is .Some(d) { if d.get_view("methods") is .Some(m) { if m.is_array() { return m.len() } } }
+    0
+}

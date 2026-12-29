@@ -1,0 +1,10 @@
+namespace docgen_live
+
+test "a period is only asked for when the book says one" {
+    let plain = request_of(docgen.ForgeAsk { scope: "all" })
+    assert plain.period is .None && plain.r#scope.name is .None && plain.depth == .Page
+    let r = request_of(docgen.ForgeAsk { scope: "group", name: "hero", book: true, days: .Some(7) })
+    assert r.depth == .Book && r.r#scope.kind == .Group
+    let .Some(p) = r.period else { assert false; return }
+    assert p.days is .Some(7) && p.start is .None
+}

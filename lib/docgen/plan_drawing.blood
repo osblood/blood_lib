@@ -1,0 +1,220 @@
+/// Plans of Mermaid: `gantt`, tasks along the days, and `timeline`, moments beside each other.
+namespace docgen
+
+priv struct PlanTask { name: str, id: str = "", from_when: str = "", till: str = "", part: u64 = 0, begin: f64 = 0.0, end: f64 = 0.0, tags: Vec<str> = [] }
+
+/// The plan, or nothing when the text is another drawing or a date cannot be read.
+priv fn draw_plan(text: str) -> Option<str> {
+    let lines: Vec<str> = []
+    for l in without_options(text).split("\n") { let t = l.split("%%")[0].trim(); if !t.is_empty() { lines.push(t.clone()) } }
+    if lines.len() == 0 { return .None }
+    match lines[0] { "gantt" => gantt(lines), "timeline" => timeline(lines), _ => .None }
+}
+
+/// `2026-01-31` or `2026-01-31 14:30` as days since 1970.
+priv fn day_of(s: str) -> Option<f64> {
+    let t: str = s.trim().clone()
+    if t.len() < 10 { return .None }
+    let day = std.time.parse_rfc3339("${t[0..t.floor_char_boundary(10)]}T00:00:00Z") catch { _ => return .None }
+    let at = (day.ns / 86_400_000_000_000).to_f64()
+    if t.len() == 10 { return .Some(at) }
+    let clock = t[t.floor_char_boundary(11)..].clone().split(":")
+    if clock.len() < 2 { return .None }
+    let hours = std.num.parse_f64(clock[0]) catch { _ => return .None }
+    let minutes = std.num.parse_f64(clock[1]) catch { _ => return .None }
+    .Some(at + hours / 24.0 + minutes / 1440.0)
+}
+
+/// `3d`, `2w`, `12h` in days.
+priv fn time_of(s: str) -> Option<f64> {
+    let at: u64 = 0
+    while at < s.len() && (is_digit(s.byte(at)) || s.byte(at) == '.') { at += 1 }
+    let n = std.num.parse_f64(s[0..at]) catch { _ => return .None }
+    match s[at..] { "d" => .Some(n), "w" => .Some(n * 7.0), "h" => .Some(n / 24.0), "m" => .Some(n / 1440.0), "M" => .Some(n * 30.0), "y" => .Some(n * 365.0), _ => .None }
+}
+
+priv fn is_weekend(day: f64) -> bool { let n = (std.f64.floor(day).to_i64() + 3) % 7; n == 5 || n == 6 }
+
+/// The tasks of a plan, with their days. A date in another form than `YYYY-MM-DD` is not read.
+priv fn tasks_of(lines: Vec<str>, mut title: str, mut parts: Vec<str>) -> Option<Vec<PlanTask>> fails { Trouble } {
+    let all: Vec<PlanTask> = []
+    let free_weekends = false
+    for i in 1..lines.len() {
+        let l = lines[i]
+        if l.starts_with("title ") { title = l[6..].trim().clone(); continue }
+        if l.starts_with("section ") { parts.push(l[8..].trim().clone()); continue }
+        if l.starts_with("excludes ") { free_weekends = l.contains("weekends"); continue }
+        if l.starts_with("dateFormat ") { if !l[11..].trim().starts_with("YYYY-MM-DD") { return .None }; continue }
+        let word = std.text.split_whitespace(l)[0].clone()
+        if is_one_of(word, SETTINGS) { continue }
+        let colon = l.find(":") catch { _ => return .None }
+        let t = PlanTask { name: l[0..colon].trim().clone(), part: parts.len() }
+        let rest: Vec<str> = []
+        for x in l[colon + 1..].clone().split(",") {
+            let x = x.trim()
+            if rest.is_empty() && is_one_of(x, TAGS) { t.tags.push(x.clone()) } else if !x.is_empty() { rest.push(x.clone()) }
+        }
+        if rest.len() == 0 { return .None }
+        // One field is the end, two are begin and end, three have the id first.
+        if rest.len() >= 3 || rest.len() == 2 && !rest[0].starts_with("after ") && day_of(rest[0]) is .None { t.id = rest[0].clone(); rest = rest.slice(1, rest.len()) }
+        if rest.len() > 1 { t.from_when = rest[0].clone() } else if all.len() == 0 { return .None }
+        t.till = rest[rest.len() - 1].clone()
+        all.push(t)
+    }
+    // A task may wait for one that is written below it: as often as it takes.
+    let known: Vec<bool> = [false for _ in 0..all.len()]
+    for _ in 0..all.len() {
+        let before = known.clone()
+        for i in 0..all.len() { if !known[i] { if days_of(all, known, i, free_weekends)? is .Some(d) { all[i].begin = d.0; all[i].end = d.1; known[i] = true } } }
+        if before == known { break }
+    }
+    if all.len() == 0 || known.contains(false) { return .None }
+    .Some(all)
+}
+
+/// When the task begins and ends, or nothing yet when it waits for one that is not known. Fails for a time that cannot be read.
+priv fn days_of(all: Vec<PlanTask>, known: Vec<bool>, i: u64, free_weekends: bool) -> Option<(f64, f64)> fails { Trouble } {
+    let begin: f64 = 0.0
+    let first = all[i].from_when
+    if first.is_empty() {
+        if !known[i - 1] { return .None }
+        begin = all[i - 1].end
+    } else if first.starts_with("after ") {
+        for id in std.text.split_whitespace(first[6..].clone()) {
+            let .Some(k) = known_task(all, known, id) else { return .None }
+            begin = std.num.max(begin, all[k].end)
+        }
+    } else if day_of(first) is .Some(d) { begin = d } else { fail Trouble { text: "not a day: $first" } }
+    let last = all[i].till
+    if last.starts_with("until ") {
+        let .Some(k) = known_task(all, known, last[6..].trim()) else { return .None }
+        return .Some((begin, std.num.max(all[k].begin, begin)))
+    }
+    if day_of(last) is .Some(d) { return .Some((begin, d)) }
+    let .Some(n) = time_of(last) else { fail Trouble { text: "not a time: $last" } }
+    if !free_weekends { return .Some((begin, begin + n)) }
+    let left = n
+    let day = begin
+    while left > 0.0 { if !is_weekend(day) { left -= 1.0 }; day += 1.0 }
+    .Some((begin, day + left))
+}
+
+priv fn known_task(all: Vec<PlanTask>, known: Vec<bool>, id: str) -> Option<u64> { for k in 0..all.len() { if all[k].id == id && known[k] { return .Some(k) } }; .None }
+
+priv const SETTINGS: [str; 7] = ["axisFormat", "tickInterval", "todayMarker", "weekday", "weekend", "inclusiveEndDates", "accTitle:"]
+priv const TAGS: [str; 4] = ["done", "active", "crit", "milestone"]
+
+priv fn day_words(day: f64, year: bool) -> str { let s = std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(day).to_i64() * 86_400_000_000_000 }); if year { s[0..10].clone() } else { s[5..10].clone() } }
+
+priv fn gantt(lines: Vec<str>) -> Option<str> {
+    let title = ""
+    let parts: Vec<str> = []
+    let read: Option<Vec<PlanTask>> = tasks_of(lines, mut title, mut parts) catch { _ => .None }
+    let .Some(all) = read else { return .None }
+    let w: f32 = 720.0
+    let (first, last) = (all[0].begin, all[0].end)
+    let names: f32 = 60.0
+    for t in all { first = std.num.min(first, t.begin); last = std.num.max(last, t.end); names = std.num.max(names, wide(t.name, 12.0)) }
+    for s in parts { names = std.num.max(names, wide(s, 12.0)) }
+    let left = std.num.min(names + 28.0, 250.0)
+    let span = std.num.max((last - first).to_f32(), 0.04)
+    let across = w - 40.0 - left
+    let p = Pen {}
+    let y: f32 = 16.0
+    if !title.is_empty() { p.words(w / 2.0, 24.0, 17.0, INK, " font-weight=\"700\" text-anchor=\"middle\"", title); y = 44.0 }
+    let top = y
+    let marks = Pen {}
+    let part: u64 = 0
+    for t in all {
+        if t.part != part { part = t.part; marks.words(8.0, y + 17.0, 12.0, PRIMARY, " font-weight=\"700\"", parts[part - 1]); y += 24.0 }
+        let x = left + (t.begin - first).to_f32() * across / span
+        let long = std.num.max((t.end - t.begin).to_f32() * across / span, 2.0)
+        let name = in_lines(t.name, 12.0, left - 24.0)
+        marks.words(16.0, y + 17.0, 12.0, INK, "", if name.len() > 1 { "${name[0]} …" } else { name[0].clone() })
+        let fill = if t.tags.contains("crit") { accent(3) } else if t.tags.contains("done") { MUTED } else if t.tags.contains("active") { accent(1) } else { accent(0) }
+        if t.tags.contains("milestone") {
+            marks.out.push_str("<path d=\"M ${n2(x)} ${n2(y + 4.0)} l 9 9 l -9 9 l -9 -9 Z\" fill=\"$fill\"/>")
+        } else {
+            marks.box(x, y + 4.0, long, 18.0, 3.0, fill, "none")
+            let days = (t.end - t.begin)
+            let label = if days >= 1.0 { "${plain_number(std.f64.floor(days * 10.0 + 0.5) / 10.0)}d" } else { "${plain_number(std.f64.floor(days * 240.0 + 0.5) / 10.0)}h" }
+            if long > wide(label, 10.5) + 8.0 { marks.words(x + long / 2.0, y + 17.0, 10.5, ON_ACCENT, " text-anchor=\"middle\"", label) }
+        }
+        y += 26.0
+    }
+    let count = std.num.min(std.num.max(std.f64.floor(span.to_f64()).to_u64(), 1), 6)
+    let every = std.f64.ceil(span.to_f64() / count.to_f64())
+    let at: f64 = 0.0
+    while at <= span.to_f64() + 0.001 {
+        let x = left + at.to_f32() * across / span
+        p.rule((x, top), (x, y + 4.0), LINE, 1.0)
+        p.words(x, y + 19.0, 11.0, MUTED, " text-anchor=\"middle\"", day_words(first + at, day_words(first, true)[0..4] != day_words(last, true)[0..4]))
+        at += every
+    }
+    p.out.push_bytes(marks.out)
+    .Some(p.svg(w, y + 30.0, 1.0))
+}
+
+priv struct Moment { when: str, part: u64, what: Vec<str> }
+
+priv fn timeline(lines: Vec<str>) -> Option<str> {
+    let title = ""
+    let parts: Vec<str> = []
+    let all: Vec<Moment> = []
+    for i in 1..lines.len() {
+        let l = lines[i]
+        if l.starts_with("title ") { title = l[6..].trim().clone(); continue }
+        if l.starts_with("section ") { parts.push(l[8..].trim().clone()); continue }
+        let said = l.split(":")
+        let when = said[0].trim().clone()
+        if when.is_empty() { if all.len() == 0 { return .None } } else { all.push(Moment { when, part: parts.len(), what: [] }) }
+        for k in 1..said.len() { let x = said[k].trim(); if !x.is_empty() { let n = all.len() - 1; all[n].what.push(x.clone()) } }
+    }
+    if all.len() == 0 { return .None }
+    // At most six beside each other; the rest goes below.
+    let w: f32 = 720.0
+    let per = std.num.min(all.len(), 6)
+    let slot = (w - 16.0) / per.to_f32()
+    let p = Pen {}
+    let y: f32 = 14.0
+    if !title.is_empty() { p.words(w / 2.0, 24.0, 17.0, INK, " font-weight=\"700\" text-anchor=\"middle\"", title); y = 42.0 }
+    let from: u64 = 0
+    while from < all.len() {
+        let end = std.num.min(from + per, all.len())
+        if parts.len() > 0 {
+            let i = from
+            while i < end {
+                let j = i
+                while j < end && all[j].part == all[i].part { j += 1 }
+                if all[i].part > 0 {
+                    let x = 8.0 + slot * (i - from).to_f32()
+                    let long = slot * (j - i).to_f32() - 6.0
+                    p.box(x, y, long, 22.0, 4.0, accent(all[i].part - 1), "none")
+                    p.words(x + long / 2.0, y + 15.5, 12.0, ON_ACCENT, " font-weight=\"700\" text-anchor=\"middle\"", in_lines(parts[all[i].part - 1], 12.0, long - 8.0)[0])
+                }
+                i = j
+            }
+            y += 34.0
+        }
+        p.rule((8.0, y + 24.0), (8.0 + slot * (end - from).to_f32() - 6.0, y + 24.0), LINE, 2.0)
+        let low = y + 40.0
+        for i in from..end {
+            let x = 8.0 + slot * (i - from).to_f32()
+            let mid = x + (slot - 6.0) / 2.0
+            p.words(mid, y + 12.0, 12.5, INK, " font-weight=\"700\" text-anchor=\"middle\"", all[i].when)
+            p.out.push_str("<circle cx=\"${n2(mid)}\" cy=\"${n2(y + 24.0)}\" r=\"5\" fill=\"${accent(std.num.max(all[i].part, 1) - 1)}\"/>")
+            let at = y + 38.0
+            for what in all[i].what {
+                let rows = in_lines(what, 11.0, slot - 22.0)
+                let high = rows.len().to_f32() * 14.0 + 10.0
+                p.box(x, at, slot - 6.0, high, 4.0, CARD, LINE)
+                for r in 0..rows.len() { p.words(mid, at + 16.0 + r.to_f32() * 14.0, 11.0, INK, " text-anchor=\"middle\"", rows[r]) }
+                at += high + 6.0
+            }
+            low = std.num.max(low, at)
+        }
+        y = low + 12.0
+        from = end
+    }
+    .Some(p.svg(w, y, 1.0))
+}

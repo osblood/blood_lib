@@ -1,0 +1,350 @@
+/// A book from the one HTML file that `hdocs` or `hdocs2` made of it: the ebook. Its pictures are in it.
+namespace docbook
+
+/// What is read from a page, with what is known of the whole.
+priv struct Reading {
+    doc: Doc
+    pictures: Vec<Picture> = []
+    /// On which page each name is, and whether it is a heading.
+    ids: Map<str, (u64, bool)> = Map.new()
+    heads: Vec<Head> = []
+    notes: Vec<Note> = []
+}
+
+/// A piece of HTML as parts. Its pictures are added to `pictures`.
+priv fn parts_of_html(html: str, mut pictures: Vec<Picture>) -> Vec<Part> {
+    let r = Reading { doc: Doc.parse(html), pictures: std.mem.take(mut pictures) }
+    let out = r.children(0)
+    pictures = std.mem.take(mut r.pictures)
+    out
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> { [b for b in std.bytes.of_str(s)] }
+
+/// Whether this file is an ebook, by its first part.
+pub fn is_packed(text: str) -> bool { text.contains("class=\"doc-page") }
+
+pub fn open_packed(path: str) -> Book needs { std.sys.Fs } fails { docgen.Trouble } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail docgen.trouble_io(path, e) }
+    let b = read_packed(std.text.from_utf8_lossy(bytes))?
+    b.path = path.clone()
+    if b.title.is_empty() { b.title = docgen.clean_label(docgen.stem_of(path)) }
+    b
+}
+
+pub fn read_packed(text: str) -> Book fails { docgen.Trouble } {
+    let first = text.find("<section class=\"doc-page") catch { _ => fail docgen.Trouble { text: "this file is not an ebook of hdocs" } }
+    let last = first
+    while true { last = (text.find_from("</section>", last) catch { _ => break }) + 10 }
+    let b = Book { title: between(text, "<title>", "</title>"), packed: true }
+    b.subtitle = between(text, "class=\"ebook-brand-sub\">", "</span>")
+    let author = text.find("<meta name=\"author\" content=\"") ?? text.len()
+    if author < first { let from = author + 29; b.author = decoded(text[from..text.find_from("\"", from) ?? from].clone()) }
+    colours_in(text, first, mut b)
+    let r = Reading { doc: Doc.parse(text[first..last]) }
+    let pages: Vec<u64> = r.doc.all(0, "section", "doc-page")
+    for n in 0..pages.len() {
+        r.ids.insert(r.doc.attr(pages[n], "id"), (n, false))
+        r.name_all(pages[n], n)
+    }
+    for n in 0..pages.len() {
+        r.heads = []
+        let parts = r.children(pages[n])
+        b.pages.push(Page { title: r.doc.attr(pages[n], "data-title"), id: r.doc.attr(pages[n], "id"), heads: std.mem.take(mut r.heads), parts })
+    }
+    for n in 0..b.pages.len() {
+        let names: Vec<(str, u64)> = []
+        notes_in(b.pages[n].parts, mut names)
+        let i: u64 = 0
+        while i < names.len() {
+            for x in r.notes { if x.name == names[i].0 { notes_in(x.parts, mut names); b.pages[n].notes.push(Note { name: x.name.clone(), number: names[i].1, parts: x.parts.clone() }) } }
+            i += 1
+        }
+    }
+    b.pictures = std.mem.take(mut r.pictures)
+    let nav = text.find("class=\"ebook-nav-link") ?? first
+    if nav < first {
+        // From the first entry, or the folder that it is in.
+        let group = text.find("<details class=\"ebook-nav-group") ?? nav
+        let from = std.num.min(group, nav)
+        while from > 0 && text.byte(from) != '<' { from -= 1 }
+        let d = Doc.parse(text[from..std.num.max(text.find_from("</nav>", nav) ?? first, from)])
+        b.nav = nav_in(d, 0, b)
+    }
+    if b.nav.len() == 0 { for n in 0..b.pages.len() { b.nav.push(docgen.Nav { label: b.pages[n].title.clone(), page: .Some(n) }) } }
+    b
+}
+
+priv fn between(text: str, a: str, z: str) -> str {
+    let from = (text.find(a) catch { _ => return "" }) + a.len()
+    let inner: str = text[from..text.find_from(z, from) ?? from].clone()
+    decoded(inner).trim().clone()
+}
+
+priv fn nav_in(d: Doc, n: u64, b: Book) -> Vec<docgen.Nav> {
+    let out: Vec<docgen.Nav> = []
+    for k in d.nodes[n].kids {
+        let tag = d.nodes[k].tag
+        if tag == "a" && d.has(k, "ebook-nav-link") {
+            // The title has all of the label, also when what is shown was cut.
+            let label = if d.attr(k, "title").is_empty() { d.text(k).trim() } else { d.attr(k, "title") }
+            if b.place(d.attr(k, "data-page")) is .Some((page, _)) { out.push(docgen.Nav { label, page: .Some(page) }) }
+        } else if tag == "details" {
+            let label = ""
+            for s in d.all(k, "summary", "") { label = if d.attr(s, "title").is_empty() { d.text(s).trim() } else { d.attr(s, "title") } }
+            out.push(docgen.Nav { label, inner: nav_in(d, k, b) })
+        } else if tag != "summary" && !tag.is_empty() { for x in nav_in(d, k, b) { out.push(x.clone()) } }
+    }
+    out
+}
+
+/// The colours that drawings ask for, as `:root` and the two themes have them.
+priv fn colours_in(text: str, end: u64, mut b: Book) {
+    let i: u64 = 0
+    while i < end {
+        let at = text.find_from("--mdbk-d-", i) ?? end
+        if at >= end { break }
+        let colon = text.find_from(":", at) ?? end
+        let stop = std.num.min(text.find_from(";", at) ?? end, text.find_from("}", at) ?? end)
+        i = std.num.max(stop, at + 9)
+        // A comment can name them too.
+        let named = for k in at..std.num.min(colon, end) { if !is_name(text.byte(k)) { break false } } else { true }
+        if !named || colon > stop || (at >= 4 && text[text.floor_char_boundary(at - 4)..at] == "var(") { i = at + 9; continue }
+        // The rule in which it stands says for which theme it is.
+        let from = at
+        while from > 0 && text.byte(from) != '{' { from -= 1 }
+        let head = from
+        while head > 0 && text.byte(head) != '}' && text.byte(head) != '>' { head -= 1 }
+        let pair = (text[at..colon].trim().clone(), text[colon + 1..stop].trim().clone())
+        if text[head..from].contains("dark") { b.dark.push(pair) } else { b.light.push(pair) }
+    }
+    if b.dark.len() == 0 { b.dark = b.light.clone() }
+}
+
+/// Learns where each name is.
+priv fn Reading.name_all(mut r: Reading, n: u64, page: u64) {
+    for k in r.doc.nodes[n].kids.clone() {
+        let id = r.doc.attr(k, "id")
+        let tag = r.doc.nodes[k].tag.clone()
+        if !id.is_empty() && !r.ids.contains(id) { r.ids.insert(id, (page, level_of(tag) > 0)) }
+        r.name_all(k, page)
+    }
+}
+
+priv fn level_of(tag: str) -> u64 { if tag.len() == 2 && tag.byte(0) == 'h' && tag.byte(1) >= '1' && tag.byte(1) <= '6' { (tag.byte(1) - '0').to_u64() } else { 0 } }
+
+priv fn is_inline(tag: str) -> bool { docgen.is_one_of(tag, ["", "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "img", "input", "ins", "kbd", "label", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr", "button"]) }
+
+/// What is in an element, as parts. Text that stands loose between blocks is a paragraph.
+priv fn Reading.children(mut r: Reading, n: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let loose: Vec<u64> = []
+    for k in r.doc.nodes[n].kids.clone() {
+        if is_inline(r.doc.nodes[k].tag) { loose.push(k); continue }
+        r.text_of(loose, mut out)
+        loose = []
+        r.block(k, mut out)
+    }
+    r.text_of(loose, mut out)
+    out
+}
+
+/// A paragraph of these nodes; only pictures become figures.
+priv fn Reading.text_of(mut r: Reading, nodes: Vec<u64>, mut out: Vec<Part>) {
+    if nodes.len() == 0 { return }
+    let runs: Vec<Run> = []
+    for k in nodes { r.inline(k, Run {}, mut runs) }
+    runs = tidy(runs)
+    if runs.len() == 0 { return }
+    let only = for x in runs { if x.picture is .None && !x.text.trim().is_empty() { break false } } else { true }
+    if !only { out.push(.Text { runs }); return }
+    for x in runs { if x.picture is .Some(p) { out.push(.Picture { figure: Figure { picture: p, caption: r.pictures[p].name.clone() } }) } }
+}
+
+/// Blanks as a browser shows them: one for many, and none at the ends.
+priv fn tidy(runs: Vec<Run>) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let blank = true
+    for x in runs {
+        if x.picture is .Some(_) { out.push(x.clone()); blank = false; continue }
+        let text = std.bytes.Bytes.with_capacity(x.text.len())
+        for i in 0..x.text.len() {
+            let c = x.text.byte(i)
+            // Only `<br>` puts a line end in a text of its own.
+            if x.text == "\n" { text.push_byte('\n'); blank = true; break }
+            if is_blank(c) { if !blank { text.push_byte(' '); blank = true } } else { text.push_byte(c); blank = false }
+        }
+        let y = x.clone()
+        y.text = text.to_str() ?? ""
+        if !y.text.is_empty() { out.push(y) }
+    }
+    while out.len() > 0 {
+        let n = out.len() - 1
+        if out[n].picture is .Some(_) { break }
+        out[n].text = std.text.trim_end(out[n].text).clone()
+        if out[n].text.is_empty() { out.truncate(n) } else { break }
+    }
+    out
+}
+
+priv fn Reading.runs(mut r: Reading, n: u64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for k in r.doc.nodes[n].kids.clone() { r.inline(k, Run {}, mut out) }
+    tidy(out)
+}
+
+priv fn Reading.inline(mut r: Reading, n: u64, look: Run, mut out: Vec<Run>) {
+    let x = r.doc.nodes[n].clone()
+    let y = look.clone()
+    match x.tag {
+        "" => { y.text = x.text.replace("\n", " "); add(y, mut out); return },
+        "br" => { out.push(Run { text: "\n" }); return },
+        "img" => { if r.picture(n) is .Some(p) { y.picture = .Some(p); out.push(y) } else if !r.doc.attr(n, "alt").is_empty() { y.text = r.doc.attr(n, "alt"); y.italic = true; add(y, mut out) }; return },
+        "input" | "wbr" | "button" => return,
+        "code" | "kbd" | "samp" => { y.code = true; y.text = r.doc.text(n); add(y, mut out); return },
+        "strong" | "b" => y.bold = true,
+        "em" | "i" | "cite" | "var" => y.italic = true,
+        "del" | "s" => y.struck = true,
+        "sup" => y.raised = true,
+        "a" => {
+            if r.doc.has(n, "footnote-backref") { return }
+            let to = r.doc.attr(n, "href")
+            if to.starts_with("#fn-") { y.raised = true; y.to = .Some(.Note(to[4..].clone())); y.text = r.doc.text(n); out.push(y); return }
+            y.to = .Some(r.target(to, r.doc.attr(n, "data-missing-link")))
+        },
+        _ => {},
+    }
+    for k in x.kids { r.inline(k, y, mut out) }
+}
+
+priv fn Reading.target(r: Reading, to: str, missing: str) -> Target {
+    if !missing.is_empty() { return .Lost(missing.clone()) }
+    if !to.starts_with("#") { return web(to) }
+    let id: str = docgen.percent_free(to[1..].clone())
+    if r.ids.lookup(id) is .Some((page, heading)) { .Page { page, id: if heading { id.clone() } else { "" } } } else { .Lost(to.clone()) }
+}
+
+/// Keeps the picture of an `img`. One that is on the web is not fetched.
+priv fn Reading.picture(mut r: Reading, n: u64) -> Option<u64> {
+    let src = r.doc.attr(n, "src")
+    if !src.starts_with("data:") { return .None }
+    let words = r.doc.attr(n, "alt")
+    let comma = src.find(",") catch { _ => return .None }
+    let bytes = if src[0..comma].contains("base64") { std.enc.base64_decode_vec(std.bytes.of_str(src[comma + 1..]), .Standard) catch { _ => return .None } } else { bytes_of(docgen.percent_free(src[comma + 1..].clone())) }
+    r.pictures.push(if docgen.mime_of(bytes) == "image/svg+xml" { Picture { name: words, svg: std.text.from_utf8_lossy(bytes) } } else { Picture { name: words, bytes } })
+    .Some(r.pictures.len() - 1)
+}
+
+priv fn Reading.block(mut r: Reading, n: u64, mut out: Vec<Part>) {
+    let tag = r.doc.nodes[n].tag.clone()
+    let level = level_of(tag)
+    if level > 0 {
+        let runs = r.runs(n)
+        r.heads.push(Head { level, id: r.doc.attr(n, "id"), words: plain(runs).trim() })
+        out.push(.Heading { level, nth: r.heads.len() - 1, runs })
+        return
+    }
+    match tag {
+        "p" => r.text_of(r.doc.nodes[n].kids.clone(), mut out),
+        "hr" => out.push(.Rule),
+        "blockquote" => out.push(quoted(r.children(n))),
+        "ul" | "ol" => {
+            let items: Vec<Item> = []
+            for k in r.doc.nodes[n].kids.clone() {
+                if r.doc.nodes[k].tag != "li" { continue }
+                let task = Task.None
+                // The box stands first, or first in the first paragraph.
+                for x in r.doc.nodes[k].kids { if r.doc.nodes[x].tag == "input" { task = r.box(x) } else if r.doc.nodes[x].tag == "p" { for y in r.doc.nodes[x].kids { if r.doc.nodes[y].tag == "input" { task = r.box(y) } } } }
+                items.push(Item { task, parts: r.children(k) })
+            }
+            out.push(.List { start: if tag == "ul" { .None } else { .Some(std.num.parse_u64(r.doc.attr(n, "start")) ?? 1) }, items })
+        },
+        "pre" => {
+            let language = ""
+            for k in r.doc.all(n, "code", "") { for c in std.text.split_whitespace(r.doc.attr(k, "class")) { if c.starts_with("language-") { language = c[9..].clone() } } }
+            let text = r.doc.text(n)
+            if text.starts_with("\n") { text = text[1..].clone() }
+            out.push(.Code { language, text: std.text.trim_end(text).clone() })
+        },
+        "table" => r.table(n, mut out),
+        "dl" => {
+            let terms: Vec<Term> = []
+            for k in r.doc.nodes[n].kids.clone() {
+                if r.doc.nodes[k].tag == "dt" { terms.push(Term { runs: r.runs(k) }) }
+                if r.doc.nodes[k].tag == "dd" && terms.len() > 0 { let i = terms.len() - 1; for p in r.children(k) { terms[i].about.push(p.clone()) } }
+            }
+            out.push(.Terms { terms })
+        },
+        "svg" => { r.pictures.push(Picture { name: r.doc.attr(n, "aria-label"), svg: r.doc.nodes[n].text.clone() }); out.push(.Picture { figure: Figure { picture: r.pictures.len() - 1 } }) },
+        "figure" => r.figure(n, mut out),
+        "details" => {
+            let title = "More"
+            for s in r.doc.all(n, "summary", "") { title = std.text.join(std.text.split_whitespace(r.doc.text(s)), " "); break }
+            out.push(.Folded { title, parts: r.children(n) })
+        },
+        "summary" | "head" | "title" | "template" | "noscript" | "select" | "form" => {},
+        "iframe" | "video" | "audio" | "object" | "canvas" => out.push(.Slide { caption: or_else(r.doc.attr(n, "title"), "Something that only a browser shows"), lines: [] }),
+        "section" if r.doc.has(n, "footnotes") => for li in r.doc.all(n, "li", "") {
+            let name = r.doc.attr(li, "id")
+            if name.starts_with("fn-") { r.notes.push(Note { name: name[3..].clone(), number: 0, parts: r.children(li) }) }
+        },
+        _ => {
+            if r.doc.has(n, "mdbooklet-space") { out.push(.Space { points: points_in(r.doc.attr(n, "style")) }); return }
+            for p in r.children(n) { out.push(p.clone()) }
+        },
+    }
+}
+
+priv fn or_else(a: str, b: str) -> str { if a.is_empty() { b.clone() } else { a.clone() } }
+priv fn points_in(style: str) -> f32 { let at = (style.find("height:") catch { _ => return 14.0 }) + 7; (std.num.parse_f64(style[at..style.find_from("pt", at) ?? at].trim()) ?? 14.0).to_f32() }
+priv fn Reading.box(r: Reading, n: u64) -> Task { if r.doc.attr(n, "type") != "checkbox" { return .None }; for (k, _) in r.doc.nodes[n].attrs { if k == "checked" { return .Done } }; .Open }
+
+priv fn Reading.table(mut r: Reading, n: u64, mut out: Vec<Part>) {
+    let head: Vec<Vec<Run>> = []
+    let sides: Vec<Side> = []
+    let rows: Vec<Vec<Vec<Run>>> = []
+    for tr in r.doc.all(n, "tr", "") {
+        let cells: Vec<Vec<Run>> = []
+        let heading = true
+        for c in r.doc.nodes[tr].kids.clone() {
+            let tag = r.doc.nodes[c].tag.clone()
+            if tag != "td" && tag != "th" { continue }
+            if tag == "td" { heading = false }
+            if cells.len() >= sides.len() {
+                let how = "${r.doc.attr(c, "align")} ${r.doc.attr(c, "style")}"
+                sides.push(if how.contains("right") { .Right } else if how.contains("center") { .Center } else { .Left })
+            }
+            cells.push(r.runs(c))
+        }
+        if heading && head.len() == 0 && rows.len() == 0 { head = cells } else if cells.len() > 0 { rows.push(cells) }
+    }
+    out.push(.Table { sides, head, rows })
+}
+
+/// A drawing, a slide, or a picture with words under it.
+priv fn Reading.figure(mut r: Reading, n: u64, mut out: Vec<Part>) {
+    let caption = ""
+    let source: Vec<Part> = []
+    for c in r.doc.all(n, "figcaption", "") {
+        // The source of a drawing is there for who cannot see it: that is no caption.
+        if r.doc.has(c, "visually-hidden") { continue }
+        if r.doc.all(c, "details", "").len() > 0 { source = r.children(c); continue }
+        caption = std.text.join(std.text.split_whitespace(r.doc.text(c)), " ")
+    }
+    if r.doc.has(n, "mdbooklet-slide") || r.doc.has(n, "mdbooklet-slide-missing") {
+        let lines: Vec<str> = []
+        let now = ""
+        for k in r.doc.nodes[n].kids { if r.doc.nodes[k].tag != "figcaption" { walk(r.doc, k, mut now, mut lines) } }
+        flush(mut now, mut lines)
+        out.push(.Slide { caption, lines })
+        return
+    }
+    let from = out.len()
+    for k in r.doc.nodes[n].kids.clone() {
+        if r.doc.nodes[k].tag == "figcaption" { continue }
+        if r.doc.nodes[k].tag == "img" { r.text_of([k], mut out) } else if !is_inline(r.doc.nodes[k].tag) { r.block(k, mut out) }
+    }
+    let last = out.len()
+    for i in from..last { if out[i] is .Picture { figure } { let f = figure.clone(); f.caption = if i + 1 == last { caption.clone() } else { "" }; out[i] = .Picture { figure: f } } }
+    for p in source { out.push(p.clone()) }
+}

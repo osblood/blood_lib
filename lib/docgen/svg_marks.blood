@@ -1,0 +1,680 @@
+/// An SVG as a list of forms, lines and words, each at its place. PDF and pictures are made from that list.
+/// It knows what the figures in books use: shapes, paths, text with tspan, groups, markers, `use`, gradients,
+/// style sheets with simple selectors, and variables. Shadows, masks, clips and patterns are left out.
+namespace docgen
+
+/// A path is a list of parts: their points, and whether each is closed.
+pub enum Mark {
+    Fill { path: Vec<(Vec<(f32, f32)>, bool)>, ink: pdf_writer.Ink, alpha: f32, holes: bool }
+    Shade { path: Vec<(Vec<(f32, f32)>, bool)>, holes: bool, stops: Vec<(f32, pdf_writer.Ink)>, start: (f32, f32), end: (f32, f32), radius: Option<(f32, f32)> }
+    Stroke { path: Vec<(Vec<(f32, f32)>, bool)>, ink: pdf_writer.Ink, alpha: f32, width: f32, dash: Vec<f32> }
+    /// `m` puts the start of the baseline. `gap` is more room between letters.
+    Words { text: str, face: u64, size: f32, m: pdf_writer.Matrix, ink: pdf_writer.Ink, alpha: f32, gap: f32 }
+    Picture { bytes: Vec<u8>, m: pdf_writer.Matrix, alpha: f32 }
+}
+
+/// Its size in pixels of 1/96 inch.
+pub struct Drawing { pub w: f32, pub h: f32, pub marks: Vec<Mark> = [] }
+
+priv struct Tag { name: str, attrs: Vec<(str, str)> = [], kids: Vec<u64> = [], text: str = "", up: u64 = 0 }
+
+priv enum Paint { None, Ink { ink: pdf_writer.Ink, alpha: f32 }, Url(str) }
+
+priv struct Rule { parts: Vec<str>, set: Vec<(str, str)> }
+
+priv struct Look2 {
+    fill: Paint = .Ink { ink: pdf_writer.Ink {}, alpha: 1.0 }
+    stroke: Paint = .None
+    now: pdf_writer.Ink = pdf_writer.Ink {}
+    width: f32 = 1.0
+    fill_alpha: f32 = 1.0
+    stroke_alpha: f32 = 1.0
+    alpha: f32 = 1.0
+    dash: Vec<f32> = []
+    holes: bool = false
+    size: f32 = 16.0
+    family: str = ""
+    bold: bool = false
+    italic: bool = false
+    anchor: str = "start"
+    base: str = ""
+    gap: f32 = 0.0
+    start_mark: str = ""
+    mid_mark: str = ""
+    end_mark: str = ""
+    m: pdf_writer.Matrix = ONE
+}
+
+const ONE: pdf_writer.Matrix = pdf_writer.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+
+/// First `b`, then `a`.
+pub fn times(a: pdf_writer.Matrix, b: pdf_writer.Matrix) -> pdf_writer.Matrix {
+    pdf_writer.Matrix { a: a.a * b.a + a.c * b.b, b: a.b * b.a + a.d * b.b, c: a.a * b.c + a.c * b.d, d: a.b * b.c + a.d * b.d, e: a.a * b.e + a.c * b.f + a.e, f: a.b * b.e + a.d * b.f + a.f }
+}
+pub fn moved(x: f32, y: f32) -> pdf_writer.Matrix { pdf_writer.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y } }
+pub fn scaled(x: f32, y: f32) -> pdf_writer.Matrix { pdf_writer.Matrix { a: x, b: 0.0, c: 0.0, d: y, e: 0.0, f: 0.0 } }
+pub fn turned(m: pdf_writer.Matrix, p: (f32, f32)) -> (f32, f32) { (m.a * p.0 + m.c * p.1 + m.e, m.b * p.0 + m.d * p.1 + m.f) }
+priv fn grows(m: pdf_writer.Matrix) -> f32 { let d = (m.a * m.d - m.b * m.c).abs(); d.sqrt() }
+
+priv struct Reader { tags: Vec<Tag> = [], rules: Vec<Rule> = [], vars: Map<str, str> = Map.new(), ids: Map<str, u64> = Map.new(), marks: Vec<Mark> = [], deep: u64 = 0 }
+
+/// Reads an SVG. Nothing when it is not one, or has no size.
+pub fn read_svg(source: [u8], mut paper: Paper) -> Option<Drawing> needs { assets.Inside } {
+    let r = Reader {}
+    let ok: Result<(), xml.Error> = try r.parse(source)
+    if ok is .Err(_) || r.tags.len() < 2 { return .None }
+    let top: u64 = 0
+    for k in r.tags[0].kids { if r.tags[k].name == "svg" { top = k } }
+    if top == 0 { return .None }
+    let view = numbers_in(r.attr(top, "viewBox"))
+    let w = length_of(r.attr(top, "width"), 0.0)
+    let h = length_of(r.attr(top, "height"), 0.0)
+    if view.len() == 4 && view[2] > 0.0 && view[3] > 0.0 {
+        if w <= 0.0 && h <= 0.0 { w = view[2]; h = view[3] } else if w <= 0.0 { w = h * view[2] / view[3] } else if h <= 0.0 { h = w * view[3] / view[2] }
+    }
+    if w <= 0.0 || h <= 0.0 { w = 300.0; h = 150.0 }
+    let look = Look2 { m: view_matrix(view, w, h) }
+    look = r.looks(top, look)
+    for k in r.tags[top].kids.clone() { r.walk(k, look, mut paper) }
+    .Some(Drawing { w, h, marks: std.mem.take(mut r.marks) })
+}
+
+/// Fits a view box in a place of `w` by `h`, in the middle.
+priv fn view_matrix(view: Vec<f32>, w: f32, h: f32) -> pdf_writer.Matrix {
+    if view.len() != 4 || view[2] <= 0.0 || view[3] <= 0.0 { return ONE }
+    let s = std.num.min(w / view[2], h / view[3])
+    pdf_writer.Matrix { a: s, b: 0.0, c: 0.0, d: s, e: (w - view[2] * s) / 2.0 - view[0] * s, f: (h - view[3] * s) / 2.0 - view[1] * s }
+}
+
+/// Reads the tags in a list. The first stands for the file itself.
+priv fn Reader.parse(mut r: Reader, source: [u8]) fails { xml.Error } {
+    r.tags.push(Tag { name: "" })
+    let s = xml.Scanner.new()
+    s.push(source)
+    s.finish()
+    let at: u64 = 0
+    while s.next()? is .Token { token } {
+        let b = s.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let attrs: Vec<(str, str)> = []
+                let all = token.attrs(b)
+                while all.next(b) is .Some(a) { attrs.push((std.text.from_utf8_lossy(a.local(b)), a.value(b))) }
+                let n = r.tags.len()
+                for (k, v) in attrs { if k == "id" { r.ids.insert(v.clone(), n) } }
+                r.tags.push(Tag { name: std.text.from_utf8_lossy(token.local(b)), attrs, up: at })
+                r.tags[at].kids.push(n)
+                if token.kind is .StartTag { at = n }
+            },
+            .EndTag => { if r.tags[at].name == "style" { r.styles(at) }; at = r.tags[at].up },
+            .Text | .Cdata => {
+                let text = if token.kind is .Text { xml.decode(token.content(b)) } else { std.text.from_utf8_lossy(token.content(b)) }
+                let n = r.tags.len()
+                r.tags.push(Tag { name: "", text, up: at })
+                r.tags[at].kids.push(n)
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn Reader.attr(r: Reader, n: u64, name: str) -> str {
+    for (k, v) in r.tags[n].attrs { if k == name { return v.clone() } }
+    ""
+}
+
+// ---- Style sheets.
+
+priv fn Reader.styles(mut r: Reader, n: u64) {
+    let css = ""
+    for k in r.tags[n].kids { css.push(r.tags[k].text) }
+    while css.contains("/*") {
+        let at = css.find("/*") ?? 0
+        let end = css.find_from("*/", at) ?? (css.len() - 2)
+        css = "${css[0..at]}${css[end + 2..]}"
+    }
+    let i: u64 = 0
+    while i < css.len() {
+        let open = css.find_from("{", i) catch { _ => return }
+        let head = css[i..open].trim()
+        let end = open + 1
+        let deep: u64 = 1
+        while end < css.len() && deep > 0 { if css.byte(end) == '{' { deep += 1 } else if css.byte(end) == '}' { deep -= 1 }; end += 1 }
+        i = end
+        // Paper is light: what is said for a dark screen is not for us.
+        if head.starts_with("@") || end <= open + 1 { continue }
+        let set: Vec<(str, str)> = settings_in(css[open + 1..end - 1])
+        for one in head.split(",") {
+            if one.contains("dark") { continue }
+            for (k, v) in set { if k.starts_with("--") && !r.vars.contains(k) { r.vars.insert(k.clone(), v.clone()) } }
+            let parts: Vec<str> = [x.clone() for x in std.text.split_whitespace(one)]
+            r.rules.push(Rule { parts, set: set.clone() })
+        }
+    }
+}
+
+/// `a: b; c: d` as pairs.
+priv fn settings_in(s: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for one in s.split(";") {
+        let p = std.text.split_once(one, ":") catch { _ => continue }
+        out.push((std.text.lower(p.before.trim()), p.after.replace("!important", "").trim()))
+    }
+    out
+}
+
+priv fn Reader.fits(r: Reader, rule: Rule, n: u64) -> bool {
+    if rule.parts.len() == 0 { return false }
+    let i = rule.parts.len() - 1
+    if !r.fits_one(rule.parts[i], n) { return false }
+    let at = r.tags[n].up
+    while i > 0 {
+        while at != 0 && !r.fits_one(rule.parts[i - 1], at) { at = r.tags[at].up }
+        if at == 0 { return false }
+        at = r.tags[at].up
+        i -= 1
+    }
+    true
+}
+
+/// `text`, `.a`, `#b`, `text.a.c`.
+priv fn Reader.fits_one(r: Reader, part: str, n: u64) -> bool {
+    if part.contains(":") || part.contains("[") || part == ">" || part == "+" { return false }
+    let classes = r.attr(n, "class")
+    let i: u64 = 0
+    while i < part.len() {
+        let to = i + 1
+        while to < part.len() && part.byte(to) != '.' && part.byte(to) != '#' { to += 1 }
+        let word: str = part[i..to].clone()
+        if word.starts_with(".") {
+            let has = false
+            for c in std.text.split_whitespace(classes) { if c == word[1..] { has = true } }
+            if !has { return false }
+        } else if word.starts_with("#") { if r.attr(n, "id") != word[1..] { return false } } else if word != "*" && word != r.tags[n].name { return false }
+        i = to
+    }
+    true
+}
+
+/// Everything that is said about how a tag looks, the strongest last.
+priv fn Reader.said(r: Reader, n: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = r.tags[n].attrs.clone()
+    // An id is stronger than a class, and a class than a name.
+    for strong in 0..3u64 {
+        for rule in r.rules {
+            let last = if rule.parts.len() > 0 { rule.parts[rule.parts.len() - 1].clone() } else { "" }
+            let mine: u64 = if last.contains("#") { 2 } else if last.contains(".") { 1 } else { 0 }
+            if mine == strong && r.fits(rule, n) { for x in rule.set { out.push(x.clone()) } }
+        }
+    }
+    for (k, v) in r.tags[n].attrs { if k == "style" { for x in settings_in(v) { out.push(x.clone()) } } }
+    for i in 0..out.len() { if out[i].1.contains("var(") { out[i].1 = r.no_vars(out[i].1) } }
+    out
+}
+
+/// Puts the values in for `var(--name, otherwise)`.
+priv fn Reader.no_vars(r: Reader, s: str) -> str {
+    let s = s.clone()
+    for _ in 0..8u64 {
+        let at = s.find("var(") catch { _ => break }
+        let end = at + 4
+        let deep: u64 = 1
+        while end < s.len() && deep > 0 { if s.byte(end) == '(' { deep += 1 } else if s.byte(end) == ')' { deep -= 1 }; end += 1 }
+        let inner: str = s[at + 4..std.num.max(end - 1, at + 4)].clone()
+        let comma = inner.find(",") ?? inner.len()
+        let name = inner[0..comma].trim()
+        let value = r.vars.get_cloned(name) ?? (if comma < inner.len() { inner[comma + 1..].trim() } else { "" })
+        s = "${s[0..at]}$value${s[end..]}"
+    }
+    s
+}
+
+priv fn Reader.looks(r: Reader, n: u64, up: Look2) -> Look2 {
+    let l = up.clone()
+    l.start_mark = ""
+    l.mid_mark = ""
+    l.end_mark = ""
+    if r.tags[n].name == "text" { l.base = "" }
+    for (k, v) in r.said(n) {
+        let v = v.trim()
+        if v == "inherit" || v.is_empty() { continue }
+        match k {
+            "color" => if ink_in(v, l.now) is .Some(c) { l.now = c.0 },
+            "fill" => l.fill = paint_of(v, l.now, l.fill),
+            "stroke" => l.stroke = paint_of(v, l.now, l.stroke),
+            "stroke-width" => l.width = length_of(v, 1.0),
+            "fill-opacity" => l.fill_alpha = share_of(v),
+            "stroke-opacity" => l.stroke_alpha = share_of(v),
+            "stroke-dasharray" => l.dash = numbers_in(v),
+            "fill-rule" => l.holes = v == "evenodd",
+            "font-size" => l.size = if v.ends_with("em") { up.size * (number_at(v) ?? 1.0) } else { length_of(v, up.size) },
+            "font-family" => l.family = v,
+            "font-weight" => l.bold = v == "bold" || v == "bolder" || (number_at(v) ?? 400.0) >= 600.0,
+            "font-style" => l.italic = v == "italic" || v == "oblique",
+            "text-anchor" => l.anchor = v,
+            "dominant-baseline" | "alignment-baseline" => l.base = v,
+            "letter-spacing" => l.gap = if v.ends_with("em") { l.size * (number_at(v) ?? 0.0) } else { length_of(v, 0.0) },
+            "marker-start" => l.start_mark = url_in(v),
+            "marker-mid" => l.mid_mark = url_in(v),
+            "marker-end" => l.end_mark = url_in(v),
+            _ => {},
+        }
+    }
+    // These two add to what is above, so the strongest value counts once.
+    let clear: f32 = 1.0
+    let turn = ""
+    for (k, v) in r.said(n) { if k == "opacity" { clear = share_of(v) } else if k == "transform" { turn = v.clone() } }
+    l.alpha = up.alpha * clear
+    if !turn.is_empty() {
+        let t = svg.parse_transform(turn, svg.Span { start: 0, end: turn.len() })
+        l.m = times(up.m, pdf_writer.Matrix { a: t.a.to_f32(), b: t.b.to_f32(), c: t.c.to_f32(), d: t.d.to_f32(), e: t.e.to_f32(), f: t.f.to_f32() })
+    }
+    l
+}
+
+priv fn url_in(v: str) -> str {
+    let at = v.find("#") catch { _ => return "" }
+    let end = v.find_from(")", at) ?? v.len()
+    v[at + 1..end].trim().replace("\"", "").replace("'", "")
+}
+
+priv fn ink_in(v: str, now: pdf_writer.Ink) -> Option<(pdf_writer.Ink, f32)> {
+    if std.text.lower(v) == "currentcolor" { return .Some((now, 1.0)) }
+    if v == "transparent" { return .Some((now, 0.0)) }
+    let .Some(c) = svg.parse_color(v, svg.Span { start: 0, end: v.len() }) else { return .None }
+    .Some((pdf_writer.Ink { red: c.r, green: c.g, blue: c.b }, c.a.to_f32() / 255.0))
+}
+
+priv fn paint_of(v: str, now: pdf_writer.Ink, otherwise: Paint) -> Paint {
+    if v == "none" { return .None }
+    if v.starts_with("url(") { return .Url(url_in(v)) }
+    if ink_in(v, now) is .Some(c) { .Ink { ink: c.0, alpha: c.1 } } else { otherwise.clone() }
+}
+
+/// The number at the start of a text.
+pub fn number_at(s: str) -> Option<f32> {
+    let i: u64 = 0
+    let t = s.trim()
+    while i < t.len() && (is_digit(t.byte(i)) || t.byte(i) == '.' || ((t.byte(i) == '-' || t.byte(i) == '+') && i == 0)) { i += 1 }
+    let x: Option<f64> = try std.num.parse_f64(t[0..i].clone())
+    if x is .Some(n) { .Some(n.to_f32()) } else { .None }
+}
+
+/// A length in pixels.
+priv fn length_of(s: str, otherwise: f32) -> f32 {
+    let .Some(n) = number_at(s) else { return otherwise }
+    let t = s.trim()
+    if t.ends_with("%") { return otherwise }
+    n * (if t.ends_with("pt") { 96.0 / 72.0 } else if t.ends_with("mm") { 96.0 / 25.4 } else if t.ends_with("cm") { 96.0 / 2.54 } else if t.ends_with("in") { 96.0 } else if t.ends_with("em") { 16.0 } else { 1.0f32 })
+}
+priv fn share_of(s: str) -> f32 { let n = number_at(s) ?? 1.0; std.num.clamp(if s.trim().ends_with("%") { n / 100.0 } else { n }, 0.0, 1.0) }
+priv fn numbers_in(s: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for w in std.text.split_whitespace(s.replace(",", " ")) { if number_at(w) is .Some(n) { out.push(n) } }
+    out
+}
+
+// ---- Forms.
+
+priv fn Reader.walk(mut r: Reader, n: u64, up: Look2, mut paper: Paper) needs { assets.Inside } {
+    let name = r.tags[n].name.clone()
+    match name { "" | "defs" | "marker" | "style" | "title" | "desc" | "metadata" | "symbol" | "linearGradient" | "radialGradient" | "clipPath" | "mask" | "pattern" | "filter" | "script" | "foreignObject" => return, _ => {} }
+    if r.deep > 40 { return }
+    let l = r.looks(n, up)
+    for (k, v) in r.said(n) { if (k == "display" && v == "none") || (k == "visibility" && v == "hidden") { return } }
+    r.deep += 1
+    match name {
+        "g" | "a" | "switch" => for k in r.tags[n].kids.clone() { r.walk(k, l, mut paper) },
+        "svg" => {
+            let w = length_of(r.attr(n, "width"), 100.0)
+            let h = length_of(r.attr(n, "height"), 100.0)
+            l.m = times(times(l.m, moved(r.long(n, "x"), r.long(n, "y"))), view_matrix(numbers_in(r.attr(n, "viewBox")), w, h))
+            for k in r.tags[n].kids.clone() { r.walk(k, l, mut paper) }
+        },
+        "use" => {
+            let id = r.attr(n, "href")
+            if id.starts_with("#") {
+                if r.ids.lookup(id[1..].clone()) is .Some(k) {
+                    l.m = times(l.m, moved(r.long(n, "x"), r.long(n, "y")))
+                    if r.tags[k].name == "symbol" {
+                        l.m = times(l.m, view_matrix(numbers_in(r.attr(k, "viewBox")), length_of(r.attr(n, "width"), 100.0), length_of(r.attr(n, "height"), 100.0)))
+                        for i in r.tags[k].kids.clone() { r.walk(i, l, mut paper) }
+                    } else { r.walk(k, l, mut paper) }
+                }
+            }
+        },
+        "image" => {
+            let src = r.attr(n, "href")
+            if src.starts_with("data:") && src.contains("base64,") {
+                let from = (src.find("base64,") ?? 0) + 7
+                let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(src[from..]), .Standard)
+                if bytes is .Some(b) { r.marks.push(.Picture { bytes: b.clone(), m: times(times(l.m, moved(r.long(n, "x"), r.long(n, "y"))), scaled(r.long(n, "width"), r.long(n, "height"))), alpha: l.alpha }) }
+            }
+        },
+        "text" => r.words(n, l, mut paper),
+        _ => {
+            let p = svg.PathBuf { cmds: [] }
+            match name {
+                "rect" => {
+                    let (rx, ry) = (r.attr(n, "rx"), r.attr(n, "ry"))
+                    let x = length_of(if rx.is_empty() { ry } else { rx }, 0.0)
+                    let y = length_of(if ry.is_empty() { rx } else { ry }, 0.0)
+                    // A width in parts of a hundred is that of the whole drawing.
+                    svg.build_rect_path(mut p, r.long(n, "x").to_f64(), r.long(n, "y").to_f64(), r.full(n, "width").to_f64(), r.full(n, "height").to_f64(), x.to_f64(), y.to_f64())
+                },
+                "circle" => { let c = r.long(n, "r").to_f64(); svg.build_ellipse_path(mut p, r.long(n, "cx").to_f64(), r.long(n, "cy").to_f64(), c, c) },
+                "ellipse" => svg.build_ellipse_path(mut p, r.long(n, "cx").to_f64(), r.long(n, "cy").to_f64(), r.long(n, "rx").to_f64(), r.long(n, "ry").to_f64()),
+                "line" => { p.move_to(r.long(n, "x1").to_f64(), r.long(n, "y1").to_f64()); p.line_to(r.long(n, "x2").to_f64(), r.long(n, "y2").to_f64()) },
+                "polyline" | "polygon" => { let d = r.attr(n, "points"); svg.build_points_path(d, svg.Span { start: 0, end: d.len() }, name == "polygon", mut p) },
+                "path" => { let d = r.attr(n, "d"); svg.parse_path_d(d, svg.Span { start: 0, end: d.len() }, mut p) },
+                _ => {},
+            }
+            if p.cmds.len() > 0 { r.form(flat(p, grows(l.m)), l, name == "line", mut paper) }
+        },
+    }
+    r.deep -= 1
+}
+
+priv fn Reader.long(r: Reader, n: u64, k: str) -> f32 { length_of(r.attr(n, k), 0.0) }
+priv fn Reader.full(r: Reader, n: u64, k: str) -> f32 { if r.attr(n, k).trim().ends_with("%") { 100_000.0 } else { r.long(n, k) } }
+
+/// A path with its curves as short lines. `scale` is how much larger it will be.
+priv fn flat(p: svg.PathBuf, scale: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
+    let out: Vec<(Vec<(f32, f32)>, bool)> = []
+    let (x, y) = (0.0f64, 0.0f64)
+    let (sx, sy) = (0.0f64, 0.0f64)
+    for c in p.cmds {
+        if c is .Move { x: a, y: b } { out.push(([(a.to_f32(), b.to_f32())], false)); x = a; y = b; sx = a; sy = b; continue }
+        if out.len() == 0 { continue }
+        let k = out.len() - 1
+        if out[k].1 { out.push(([(sx.to_f32(), sy.to_f32())], false)); k += 1 }
+        match c {
+            .Line { x: a, y: b } => { out[k].0.push((a.to_f32(), b.to_f32())); x = a; y = b },
+            .Quad { cx, cy, x: a, y: b } => {
+                let n = steps((cx - x).abs() + (cy - y).abs() + (a - cx).abs() + (b - cy).abs(), scale)
+                for i in 1..n + 1 { let t = i.to_f64() / n.to_f64(); let u = 1.0 - t; out[k].0.push(((u * u * x + 2.0 * u * t * cx + t * t * a).to_f32(), (u * u * y + 2.0 * u * t * cy + t * t * b).to_f32())) }
+                x = a
+                y = b
+            },
+            .Cubic { c1x, c1y, c2x, c2y, x: a, y: b } => {
+                let n = steps((c1x - x).abs() + (c1y - y).abs() + (c2x - c1x).abs() + (c2y - c1y).abs() + (a - c2x).abs() + (b - c2y).abs(), scale)
+                for i in 1..n + 1 {
+                    let t = i.to_f64() / n.to_f64()
+                    let u = 1.0 - t
+                    let (p0, p1, p2, p3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+                    out[k].0.push(((p0 * x + p1 * c1x + p2 * c2x + p3 * a).to_f32(), (p0 * y + p1 * c1y + p2 * c2y + p3 * b).to_f32()))
+                }
+                x = a
+                y = b
+            },
+            .Close => { out[k].1 = true; x = sx; y = sy },
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn steps(long: f64, scale: f32) -> u64 { std.num.clamp((long * scale.to_f64()).sqrt().to_u64() + 2, 3, 40) }
+
+priv fn placed(p: Vec<(Vec<(f32, f32)>, bool)>, m: pdf_writer.Matrix) -> Vec<(Vec<(f32, f32)>, bool)> { [([turned(m, q) for q in points], closed) for (points, closed) in p] }
+
+priv fn Reader.form(mut r: Reader, own: Vec<(Vec<(f32, f32)>, bool)>, l: Look2, open: bool, mut paper: Paper) needs { assets.Inside } {
+    let path = placed(own, l.m)
+    if !open {
+        match l.fill {
+            .None => {},
+            .Ink { ink, alpha } => { let a = alpha * l.fill_alpha * l.alpha; if a > 0.003 { r.marks.push(.Fill { path: path.clone(), ink, alpha: a, holes: l.holes }) } },
+            .Url(id) => r.shade(id, own, path, l),
+        }
+    }
+    let width = l.width * grows(l.m)
+    if width > 0.0 {
+        let (ink, alpha) = match l.stroke {
+            .None => (pdf_writer.Ink {}, 0.0f32),
+            .Ink { ink, alpha } => (ink, alpha),
+            // A line with colours that go over: its first colour.
+            .Url(id) => if r.ids.lookup(id) is .Some(n) { let s = r.stops(n, 0); if s.len() > 0 { (s[0].1, 1.0f32) } else { (pdf_writer.Ink {}, 0.0f32) } } else { (pdf_writer.Ink {}, 0.0f32) },
+        }
+        let a = alpha * l.stroke_alpha * l.alpha
+        if a > 0.003 {
+            let dash: Vec<f32> = [d * grows(l.m) for d in l.dash]
+            let sum: f32 = 0.0
+            for d in dash { sum += d }
+            if dash.len() % 2 == 1 { for d in dash.clone() { dash.push(d) } }
+            r.marks.push(.Stroke { path, ink, alpha: a, width, dash: if sum > 0.0 { dash } else { [] } })
+        }
+    }
+    if l.start_mark.is_empty() && l.mid_mark.is_empty() && l.end_mark.is_empty() { return }
+    for (points, closed) in own {
+        let last = points.len()
+        if last < 2 { continue }
+        let _ = closed
+        if !l.start_mark.is_empty() { r.marker(l.start_mark, points[0], angle_between(points[0], other_than(points, 0, true)), true, l, mut paper) }
+        if !l.mid_mark.is_empty() { for i in 1..last - 1 { r.marker(l.mid_mark, points[i], angle_between(points[i - 1], points[i + 1]), false, l, mut paper) } }
+        if !l.end_mark.is_empty() { r.marker(l.end_mark, points[last - 1], angle_between(other_than(points, last - 1, false), points[last - 1]), false, l, mut paper) }
+    }
+}
+
+/// The nearest point that is not the same as the one at `i`.
+priv fn other_than(points: Vec<(f32, f32)>, i: u64, up: bool) -> (f32, f32) {
+    let k = i
+    while (up && k + 1 < points.len()) || (!up && k > 0) {
+        k = if up { k + 1 } else { k - 1 }
+        if (points[k].0 - points[i].0).abs() + (points[k].1 - points[i].1).abs() > 0.01 { return points[k] }
+    }
+    points[i]
+}
+priv fn angle_between(a: (f32, f32), b: (f32, f32)) -> f32 { std.f32.atan2(b.1 - a.1, b.0 - a.0) }
+
+priv fn Reader.marker(mut r: Reader, id: str, at: (f32, f32), turn: f32, start: bool, l: Look2, mut paper: Paper) needs { assets.Inside } {
+    let .Some(n) = r.ids.lookup(id) else { return }
+    if r.tags[n].name != "marker" { return }
+    let w = length_of(r.attr(n, "markerWidth"), 3.0)
+    let h = length_of(r.attr(n, "markerHeight"), 3.0)
+    let orient = r.attr(n, "orient")
+    let angle = if orient == "auto" { turn } else if orient == "auto-start-reverse" { if start { turn + 3.1415927 } else { turn } } else { (number_at(orient) ?? 0.0) * 3.1415927 / 180.0 }
+    let s: f32 = if r.attr(n, "markerUnits") == "userSpaceOnUse" { 1.0 } else { l.width }
+    let (c, d) = (angle.cos(), angle.sin())
+    let m = times(times(l.m, moved(at.0, at.1)), times(pdf_writer.Matrix { a: c, b: d, c: 0.0 - d, d: c, e: 0.0, f: 0.0 }, scaled(s, s)))
+    let view = view_matrix(numbers_in(r.attr(n, "viewBox")), w, h)
+    let ref_at = turned(view, (length_of(r.attr(n, "refX"), 0.0), length_of(r.attr(n, "refY"), 0.0)))
+    let own = Look2 { m: times(times(m, moved(0.0 - ref_at.0, 0.0 - ref_at.1)), view), alpha: l.alpha, now: l.now }
+    own = r.looks(n, own)
+    for k in r.tags[n].kids.clone() { r.walk(k, own, mut paper) }
+}
+
+/// The colours of a gradient. One can take them from another one.
+priv fn Reader.stops(r: Reader, n: u64, deep: u64) -> Vec<(f32, pdf_writer.Ink)> {
+    let out: Vec<(f32, pdf_writer.Ink)> = []
+    for k in r.tags[n].kids {
+        if r.tags[k].name != "stop" { continue }
+        let at: f32 = 0.0
+        let ink = pdf_writer.Ink {}
+        for (name, v) in r.said(k) { if name == "offset" { at = share_of(v) } else if name == "stop-color" { if ink_in(v, ink) is .Some(c) { ink = c.0 } } }
+        out.push((at, ink))
+    }
+    let more = r.attr(n, "href")
+    if out.len() == 0 && deep < 8 && more.starts_with("#") { if r.ids.lookup(more[1..].clone()) is .Some(k) { return r.stops(k, deep + 1) } }
+    if out.len() > 0 && out[0].0 > 0.0 { let first = out[0].1; let _: Option<()> = try out.insert(0, (0.0, first)) }
+    if out.len() > 0 && out[out.len() - 1].0 < 1.0 { let last = out[out.len() - 1].1; out.push((1.0, last)) }
+    out
+}
+
+/// A place in a gradient: a number, or parts of a hundred.
+priv fn Reader.part(r: Reader, n: u64, k: str, otherwise: f32) -> f32 { let v = r.attr(n, k); if v.is_empty() { otherwise } else if v.ends_with("%") { share_of(v) } else { number_at(v) ?? otherwise } }
+
+priv fn Reader.shade(mut r: Reader, id: str, own: Vec<(Vec<(f32, f32)>, bool)>, path: Vec<(Vec<(f32, f32)>, bool)>, l: Look2) {
+    let .Some(n) = r.ids.lookup(id) else { return }
+    let stops = r.stops(n, 0)
+    if stops.len() == 0 { return }
+    let alpha = l.fill_alpha * l.alpha
+    if stops.len() < 2 || alpha < 0.95 { r.marks.push(.Fill { path: path.clone(), ink: stops[0].1, alpha, holes: l.holes }); return }
+    // Places in a gradient are parts of the box around the form, unless it says otherwise.
+    let (x0, y0, x1, y1) = (1e9f32, 1e9f32, -1e9f32, -1e9f32)
+    for (points, _) in own { for q in points { x0 = std.num.min(x0, q.0); y0 = std.num.min(y0, q.1); x1 = std.num.max(x1, q.0); y1 = std.num.max(y1, q.1) } }
+    let box = if r.attr(n, "gradientUnits") == "userSpaceOnUse" { l.m } else { times(l.m, pdf_writer.Matrix { a: x1 - x0, b: 0.0, c: 0.0, d: y1 - y0, e: x0, f: y0 }) }
+    let turn = r.attr(n, "gradientTransform")
+    if !turn.is_empty() {
+        let t = svg.parse_transform(turn, svg.Span { start: 0, end: turn.len() })
+        box = times(box, pdf_writer.Matrix { a: t.a.to_f32(), b: t.b.to_f32(), c: t.c.to_f32(), d: t.d.to_f32(), e: t.e.to_f32(), f: t.f.to_f32() })
+    }
+    if r.tags[n].name == "radialGradient" {
+        let c = (r.part(n, "cx", 0.5), r.part(n, "cy", 0.5))
+        let far = r.part(n, "r", 0.5)
+        let mid = turned(box, c)
+        let (px, py) = (turned(box, (c.0 + far, c.1)), turned(box, (c.0, c.1 + far)))
+        let rx = ((px.0 - mid.0) * (px.0 - mid.0) + (px.1 - mid.1) * (px.1 - mid.1)).sqrt()
+        let ry = ((py.0 - mid.0) * (py.0 - mid.0) + (py.1 - mid.1) * (py.1 - mid.1)).sqrt()
+        r.marks.push(.Shade { path: path.clone(), holes: l.holes, stops, start: mid, end: mid, radius: .Some((rx, ry)) })
+    } else {
+        let from = turned(box, (r.part(n, "x1", 0.0), r.part(n, "y1", 0.0)))
+        let to = turned(box, (r.part(n, "x2", 1.0), r.part(n, "y2", 0.0)))
+        r.marks.push(.Shade { path: path.clone(), holes: l.holes, stops, start: from, end: to, radius: .None })
+    }
+}
+
+// ---- Words.
+
+/// A piece of a text with one look. `x` and `y` begin a new line of text, `dx` and `dy` only move it.
+priv struct Piece2 { text: str, look: Look2, x: Option<f32> = .None, y: Option<f32> = .None, dx: f32 = 0.0, dy: f32 = 0.0 }
+
+priv fn Reader.gather(r: Reader, n: u64, l: Look2, mut out: Vec<Piece2>) {
+    let fresh = true
+    for k in r.tags[n].kids {
+        if r.tags[k].name == "" {
+            let text = r.tags[k].text.clone()
+            let p = Piece2 { text, look: l.clone() }
+            if fresh { r.place(n, mut p); fresh = false }
+            out.push(p)
+        } else if r.tags[k].name == "tspan" || r.tags[k].name == "a" {
+            if fresh && !(r.attr(n, "x").is_empty() && r.attr(n, "y").is_empty() && r.attr(n, "dx").is_empty() && r.attr(n, "dy").is_empty()) { let p = Piece2 { text: "", look: l.clone() }; r.place(n, mut p); out.push(p) }
+            fresh = false
+            r.gather(k, r.looks(k, l), mut out)
+        }
+    }
+}
+
+priv fn Reader.far(r: Reader, n: u64, k: str, em: f32) -> Option<f32> { let v = r.attr(n, k); if v.is_empty() { .None } else if v.trim().ends_with("em") { .Some((number_at(v) ?? 0.0) * em) } else { number_at(v) } }
+
+priv fn Reader.place(r: Reader, n: u64, mut p: Piece2) {
+    let em = p.look.size
+    p.x = r.far(n, "x", em)
+    p.y = r.far(n, "y", em)
+    p.dx = r.far(n, "dx", em) ?? 0.0
+    p.dy = r.far(n, "dy", em) ?? 0.0
+}
+
+priv fn Reader.words(mut r: Reader, n: u64, l: Look2, mut paper: Paper) needs { assets.Inside } {
+    let pieces: Vec<Piece2> = []
+    r.gather(n, l, mut pieces)
+    // Blanks in a row are one, and none is at the start or the end.
+    let blank = true
+    for i in 0..pieces.len() {
+        if pieces[i].x is .Some(_) { blank = true }
+        let out = std.bytes.Bytes.new()
+        for k in 0..pieces[i].text.len() {
+            let c = pieces[i].text.byte(k)
+            if c == ' ' || c == '\n' || c == '\t' || c == '\r' { if !blank { out.push_byte(' ') }; blank = true } else { out.push_byte(c); blank = false }
+        }
+        pieces[i].text = out.to_str() ?? ""
+    }
+    for i in 0..pieces.len() { let k = pieces.len() - 1 - i; if !pieces[k].text.is_empty() { pieces[k].text = pieces[k].text.trim_end().clone(); break } }
+    let (x, y) = (0.0f32, 0.0f32)
+    let i: u64 = 0
+    while i < pieces.len() {
+        let end = i + 1
+        while end < pieces.len() && pieces[end].x is .None { end += 1 }
+        if pieces[i].x is .Some(v) { x = v }
+        // The words of this line, with the font that has them, and how wide each is.
+        let line: Vec<(u64, u64, str, f32)> = []
+        let sum: f32 = 0.0
+        for k in i..end {
+            sum += pieces[k].dx
+            let p = pieces[k].look.clone()
+            let face = paper.face(text_face(p.family, p.bold, p.italic))
+            let split = paper.pieces(pieces[k].text, face)
+            for (f, text) in split {
+                let w = paper.wide(text, f, p.size) + p.gap * std.text.char_count(text).to_f32()
+                line.push((k, f, text.clone(), w))
+                sum += w
+            }
+        }
+        x -= match pieces[i].look.anchor { "middle" => sum / 2.0, "end" => sum, _ => 0.0f32 }
+        let of: u64 = 0
+        for k in i..end {
+            let p = pieces[k].look.clone()
+            if pieces[k].y is .Some(v) { y = v }
+            x += pieces[k].dx
+            y += pieces[k].dy
+            let low = match p.base { "middle" | "central" => p.size * 0.35, "hanging" | "text-before-edge" | "text-top" => p.size * 0.8, "text-after-edge" | "ideographic" => 0.0 - p.size * 0.2, _ => 0.0f32 }
+            let (ink, alpha) = match p.fill { .Ink { ink, alpha } => (ink, alpha), .Url(_) => (pdf_writer.Ink {}, 1.0f32), .None => (pdf_writer.Ink {}, 0.0f32) }
+            while of < line.len() && line[of].0 == k {
+                let a = alpha * p.fill_alpha * p.alpha
+                if a > 0.003 && !line[of].2.trim().is_empty() { r.marks.push(.Words { text: line[of].2.clone(), face: line[of].1, size: p.size, m: times(p.m, moved(x, y + low)), ink, alpha: a, gap: p.gap }) }
+                x += line[of].3
+                of += 1
+            }
+        }
+        i = end
+    }
+}
+
+/// The file of the first font of a list that is in the program, or of one that looks like it.
+priv fn text_face(list: str, bold: bool, italic: bool) -> str {
+    for one in list.split(",") {
+        let n = std.text.lower(one.replace("'", "").replace("\"", "").trim())
+        if n.is_empty() || n.starts_with("-") || n == "system-ui" || n.contains("segoe") || n.contains("fallback") || n.contains("blinkmac") { continue }
+        for f in FIGURE_NAMES { if f.0 == n { if (try figure_font(f.1)).ok() is .Some(own) { return own.file(own.face(if bold { 700 } else { 400 }, italic)) } } }
+        return face_file(family_of(n), bold, italic)
+    }
+    face_file(.Sans, bold, italic)
+}
+
+// ---- On a page.
+
+/// Puts a drawing on the page: `m` turns its places into those of the page.
+pub fn Drawing.on(d: Drawing, mut paper: Paper, m: pdf_writer.Matrix) {
+    let s = grows(m)
+    for x in d.marks {
+        match x {
+            .Fill { path, ink, alpha, holes } => paper.pdf.shape(placed(path, m), ink, alpha, holes),
+            .Shade { path, holes, stops, start, end, radius } => paper.pdf.shade(placed(path, m), holes, stops, turned(m, start), turned(m, end), if radius is .Some(q) { .Some((q.0 * s, q.1 * s)) } else { .None }),
+            .Stroke { path, ink, alpha, width, dash } => paper.pdf.lines(placed(path, m), ink, alpha, width * s, [v * s for v in dash]),
+            .Words { text, face, size, m: own, ink, alpha, gap } => paper.pdf.text_in(text, face, size, times(m, own), ink, alpha, paper.spread(text, face, size, gap)),
+            .Picture { bytes, m: own, alpha } => if paper.picture(bytes, 4000) is .Some(p) { paper.pdf.picture_in([([turned(times(m, own), q) for q in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]], true)], false, p.0, times(m, own), alpha) },
+        }
+    }
+}
+
+/// Where each letter goes when there is more room between them.
+priv fn Paper.spread(p: Paper, text: str, face: u64, size: f32, gap: f32) -> Vec<pdf_writer.Place> {
+    let out: Vec<pdf_writer.Place> = []
+    if gap == 0.0 { return out }
+    let at: u64 = 0
+    let x: f32 = 0.0
+    for c in text.chars() {
+        out.push(pdf_writer.Place { at, x })
+        x += (p.step(face, c) ?? 0.0) * size + gap
+        at += std.text.from_scalar(c).len()
+    }
+    out
+}
+
+/// Keeps a photo for the page, not wider than `most` pixels: its number, and its size in pixels.
+pub fn Paper.picture(mut p: Paper, bytes: Vec<u8>, most: u64) -> Option<(u64, f32, f32)> {
+    let kind = mime_of(bytes)
+    let .Some(h) = image.probe(bytes, image.Caps { max_pixels: 100_000_000 }) else { return .None }
+    let (w, high) = (h.w.to_u64(), h.h.to_u64())
+    if kind == "image/jpeg" && w <= most && h.channels == 3 { return .Some((p.pdf.image(.Jpeg { data: bytes.clone() }, w, high), w.to_f32(), high.to_f32())) }
+    let made: Option<(pdf_writer.Image, u64, u64)> = try as_pixels(bytes, w, high, most, kind)
+    let .Some((picture, a, b)) = made else { return .None }
+    .Some((p.pdf.image(picture.clone(), a, b), w.to_f32(), high.to_f32()))
+}
+
+priv fn as_pixels(bytes: Vec<u8>, w: u64, h: u64, most: u64, kind: str) -> (pdf_writer.Image, u64, u64) fails { image.Error } {
+    let p = image.decode(bytes, image.Caps { max_pixels: 100_000_000 })?
+    let (a, b) = (w, h)
+    if w > most { a = most; b = std.num.max(h * most / w, 1); p = image.resample(p, a.to_u32(), b.to_u32(), .Lanczos)? }
+    if kind == "image/jpeg" { return (.Jpeg { data: image.jpeg_encode(p, 88)? }, a, b) }
+    (.Pixels { data: p.pixels.clone() }, a, b)
+}

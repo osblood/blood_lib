@@ -1,0 +1,211 @@
+/// Small things with text and paths that the whole engine uses.
+namespace docgen
+
+/// What stops a build: a sentence for the person who asked.
+pub struct Trouble { pub text: str }
+
+pub fn trouble_io(path: str, e: std.sys.IoError) -> Trouble { Trouble { text: "$path: ${e.kind}" } }
+
+/// Text for HTML, also between quotes.
+pub fn esc(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    push_esc(mut out, s)
+    out.to_str() ?? ""
+}
+
+pub fn push_esc(mut out: std.bytes.Bytes, s: str) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let with = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => "",
+        }
+        if with.is_empty() && !(c < 32 && c != '\n' && c != '\t') { continue }
+        if i > from { out.push_str(s[from..i]) }
+        out.push_str(with)
+        from = i + 1
+    }
+    if from < s.len() { out.push_str(s[from..]) }
+}
+
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn is_alnum(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// A name of a file or folder with its extension, a path without its last part.
+pub fn base_name(path: str) -> str { std.path.file_name(path) ?? "" }
+pub fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+/// The name without its last extension. `.hidden` has none.
+pub fn stem_of(path: str) -> str {
+    let name = base_name(path)
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { name } else { name[0..dot].clone() }
+}
+
+/// The extension in small letters, without the point.
+pub fn ext_of(path: str) -> str {
+    let name = base_name(path)
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { "" } else { std.text.lower(name[dot + 1..]) }
+}
+
+/// The folders of `file` below `base`, from the top.
+pub fn folders_below(file: str, base: str) -> Vec<str> {
+    let rest = below(file, base)
+    let parts = rest.split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() { if i + 1 < parts.len() && !parts[i].is_empty() && parts[i] != "." { out.push(parts[i].clone()) } }
+    out
+}
+
+/// `file` as seen from `base`, or as it is when it lies elsewhere.
+pub fn below(file: str, base: str) -> str {
+    let root = if base.ends_with("/") { base.clone() } else { "$base/" }
+    if file.starts_with(root) { file[root.len()..].clone() } else { file.clone() }
+}
+
+pub fn capital(word: str) -> str {
+    if word.is_empty() { return "" }
+    let first = std.text.decode_char(word, 0)
+    let n = std.text.scalar_len(word.byte(0))
+    let _ = first
+    "${std.text.upper(word[0..n])}${word[n..]}"
+}
+
+/// `my-first_page` to `My First Page`.
+pub fn title_words(s: str) -> str {
+    let words = s.replace("-", " ").replace("_", " ")
+    let out: Vec<str> = []
+    for w in std.text.split_whitespace(words) { out.push(capital(w)) }
+    std.text.join(out, " ")
+}
+
+priv fn is_order_sep(c: u8) -> bool { c == '-' || c == '_' || c == '.' || c == ')' || c == ' ' || c == '\t' }
+
+/// A name of a folder or page as a title: without the number in front, `01_`.
+pub fn clean_label(raw: str) -> str {
+    let s = raw.trim()
+    let n: u64 = 0
+    while n < s.len() && is_digit(s.byte(n)) { n += 1 }
+    let m = n
+    while m < s.len() && is_order_sep(s.byte(m)) { m += 1 }
+    title_words(if n > 0 && m > n { s[m..] } else { s[0..] })
+}
+
+/// As `clean_label`, but digits go also when nothing separates them. A name of only a number stays.
+pub fn humanize(raw: str) -> str {
+    let n: u64 = 0
+    while n < raw.len() && is_digit(raw.byte(n)) { n += 1 }
+    while n < raw.len() && (raw.byte(n) == ' ' || raw.byte(n) == '-' || raw.byte(n) == '_' || raw.byte(n) == '.' || raw.byte(n) == ')') { n += 1 }
+    title_words(if n == raw.len() { raw[0..] } else { raw[n..] })
+}
+
+/// The name of the files that are made, from the title.
+pub fn slug_of(title: str) -> str {
+    let words: Vec<str> = []
+    let now: Vec<u8> = []
+    for i in 0..title.len() {
+        let c = title.byte(i)
+        if is_alnum(c) { now.push(std.text.ascii_lower(c)) } else if now.len() > 0 { words.push(std.text.from_utf8_lossy(now)); now.clear() }
+    }
+    if now.len() > 0 { words.push(std.text.from_utf8_lossy(now)) }
+    if words.len() == 0 { "document" } else { std.text.join(words, "-") }
+}
+
+/// Without a number in front of a title: `2.1. Text` is `Text`.
+pub fn without_number(title: str) -> str {
+    let n: u64 = 0
+    while n < title.len() && is_digit(title.byte(n)) { n += 1 }
+    if n == 0 { return title.clone() }
+    while n + 1 < title.len() && title.byte(n) == '.' && is_digit(title.byte(n + 1)) {
+        n += 1
+        while n < title.len() && is_digit(title.byte(n)) { n += 1 }
+    }
+    if n < title.len() && title.byte(n) == '.' { n += 1 }
+    let m = n
+    while m < title.len() && (title.byte(m) == ' ' || title.byte(m) == '\t') { m += 1 }
+    if m == n { title.clone() } else { title[m..].trim() }
+}
+
+/// The lines of a text as Rust counts them: no empty one behind the last line feed, and no carriage return.
+pub fn lines_of(s: str) -> Vec<view str> from { s } { std.text.lines_views(s) }
+
+/// `key="value"` pairs of a directive. A value may have spaces when it stands in quotes.
+pub fn attributes(args: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        while i < n && std.text.is_ascii_space(args.byte(i)) { i += 1 }
+        let from = i
+        while i < n && !std.text.is_ascii_space(args.byte(i)) && args.byte(i) != '=' { i += 1 }
+        if i == from { i += 1; continue }
+        let key = args[from..i].clone()
+        if i >= n || args.byte(i) != '=' { continue }
+        i += 1
+        if i < n && (args.byte(i) == '"' || args.byte(i) == '\'') {
+            let q = args.byte(i)
+            i += 1
+            let at = i
+            while i < n && args.byte(i) != q { i += 1 }
+            out.push((key, args[at..i].clone()))
+            if i < n { i += 1 }
+        } else {
+            let at = i
+            while i < n && !std.text.is_ascii_space(args.byte(i)) { i += 1 }
+            out.push((key, args[at..i].clone()))
+        }
+    }
+    out
+}
+
+pub fn attribute(of: Vec<(str, str)>, name: str) -> Option<str> {
+    let got: Option<str> = .None
+    for (k, v) in of { if k == name { got = .Some(v.clone()) } }
+    got
+}
+
+/// `<!-- mdbooklet:NAME ARGS -->` in a line: the name and what follows it.
+pub fn directive(line: str) -> Option<(str, str)> {
+    let at = line.find("<!--") catch { _ => return .None }
+    let i = at + 4
+    while i < line.len() && std.text.is_ascii_space(line.byte(i)) { i += 1 }
+    if !line[i..].starts_with("mdbooklet:") { return .None }
+    i += 10
+    let from = i
+    while i < line.len() && (line.byte(i) == '-' || (line.byte(i) >= 'a' && line.byte(i) <= 'z')) { i += 1 }
+    // `-->` straight behind the name belongs to the end, not to the name.
+    let end = line.find_from("-->", from) catch { _ => return .None }
+    if i > end { i = end }
+    if i == from { return .None }
+    .Some((line[from..i].clone(), line[i..end].trim()))
+}
+
+pub fn data_uri(bytes: [u8], mime: str) -> str {
+    let out = "data:$mime;base64,"
+    std.enc.push_base64(mut out, bytes, bytes.len, .Standard)
+    out
+}
+
+/// What kind of picture these bytes are.
+pub fn mime_of(b: [u8]) -> str {
+    if b.len > 3 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
+    if b.len > 1 && b[0] == 0xFF && b[1] == 0xD8 { return "image/jpeg" }
+    if b.len > 2 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' { return "image/gif" }
+    if b.len > 0 && b[0] == '<' { return "image/svg+xml" }
+    if b.len > 11 && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "image/webp" }
+    "application/octet-stream"
+}
+
+/// Bytes as small hexadecimal digits.
+pub fn hex_text(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for b in bytes { out.push(digits.byte((b >> 4).to_u64())); out.push(digits.byte((b & 15).to_u64())) }
+    std.text.from_utf8_lossy(out)
+}

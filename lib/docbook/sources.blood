@@ -1,0 +1,33 @@
+/// Which books there are, and opening one, whatever it is.
+namespace docbook
+
+/// A book that can be opened. `group` is its collection, or the folder in which its file is.
+pub struct Source { pub name: str, pub group: str, pub path: str, pub packed: bool = false }
+
+/// Every book of the collections below `code`, and every ebook that was made, in `made` and the folders in it.
+pub fn sources(code: str, made: Vec<str>) -> Vec<Source> needs { std.sys.Fs } {
+    let out: Vec<Source> = []
+    if !code.is_empty() {
+        for c in docgen.collections_below(code) {
+            for b in docgen.books_in(c.path) catch { _ => [] } { out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone() }) }
+        }
+    }
+    for m in made { ebooks_in(m, 0, mut out) }
+    out
+}
+
+priv fn ebooks_in(dir: str, deep: u64, mut out: Vec<Source>) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { if !e.name.starts_with(".") { names.push(e.name.clone()) } }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    for n in names {
+        let path = "$dir/$n"
+        if n.ends_with("-ebook.html") { out.push(Source { name: docgen.clean_label(n[0..n.len() - 11]), group: docgen.base_name(dir), path, packed: true }) } else if deep < 1 && !n.contains(".") && n != "node_modules" { ebooks_in(path, deep + 1, mut out) }
+    }
+}
+
+/// Opens a folder of Markdown, one Markdown file, or an ebook that was made.
+pub fn open(path: str, wishes: docgen.Wishes) -> Book needs { std.sys.Fs, docgen.Elsewhere } fails { docgen.Trouble } {
+    let low = std.text.lower(path)
+    if low.ends_with(".html") || low.ends_with(".htm") { open_packed(path)? } else { open_source(path, wishes)? }
+}

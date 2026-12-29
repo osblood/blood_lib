@@ -1,0 +1,40 @@
+/// Which of the fonts in the program stands for a font of a template.
+namespace docgen
+
+@derive(Copy, Eq)
+pub enum Family { Sans, Serif, Courier, Code, Carlito, Inter, Cormorant, Plex }
+
+pub fn family_of(name: str) -> Family {
+    let n = std.text.lower(name)
+    if n.contains("calibri") { return .Carlito }
+    if n.contains("courier") { return .Courier }
+    if n.contains("cormorant") { return .Cormorant }
+    if n.contains("plex") && !n.contains("sans") && !n.contains("serif") { return .Plex }
+    if n.contains("inter") { return .Inter }
+    if n.contains("mono") || n.contains("consol") || n.contains("jetbrains") { return .Code }
+    if n.contains("sans") { return .Sans }
+    if n.contains("times") || n.contains("serif") || n.contains("georgia") || n.contains("cambria") || n.contains("garamond") { return .Serif }
+    .Sans
+}
+
+/// The name of a font that an ebook brings with it. The others are on every machine, or have a good stand-in.
+priv fn book_family(name: str) -> str {
+    if name.is_empty() { return "" }
+    match family_of(name) { .Inter => "Inter", .Cormorant => "Cormorant Garamond", .Plex => "IBM Plex Mono", _ => "" }
+}
+
+/// Its file in `assets`.
+pub fn face_file(f: Family, bold: bool, italic: bool) -> str {
+    let style = if bold && italic { "BoldItalic" } else if bold { "Bold" } else if italic { "Italic" } else { "Regular" }
+    let small = std.text.lower(style)
+    match f {
+        .Sans => "svg_fonts/liberationsans/$small.ttf",
+        .Serif => "svg_fonts/liberationserif/$small.ttf",
+        .Courier => "svg_fonts/liberationmono/$small.ttf",
+        .Inter => "svg_fonts/inter/$small.ttf",
+        .Code => "book_fonts/JetBrainsMono-$style.ttf",
+        .Carlito => "book_fonts/Carlito-$style.ttf",
+        .Cormorant => "book_fonts/CormorantGaramond-$style.ttf",
+        .Plex => "book_fonts/IBMPlexMono-$style.ttf",
+    }
+}

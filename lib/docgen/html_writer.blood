@@ -1,0 +1,413 @@
+/// The tree as HTML, in the form that comrak gives it.
+namespace docgen
+
+pub struct Writing {
+    pub settings: Settings
+    pub template: Template
+    /// The folder of the book: pictures are found from there.
+    pub folder: str
+    pub colours: Colours
+    /// An ebook opens links to elsewhere in a new tab, and takes `{.class key=value}` behind a link.
+    pub ebook: bool
+    pub to: Map2
+    pub out: std.bytes.Bytes
+    /// Where each heading begins in `out`.
+    pub offsets: Vec<u64> = []
+    /// Links that lead nowhere.
+    pub lost: Vec<str> = []
+    /// Pictures that go beside the page when they are not in it.
+    pub files: Vec<(str, Vec<u8>)> = []
+    /// Empty: pictures go in the page. Else the folder beside it.
+    pub beside: str = ""
+    pub pictures: Map<str, str> = Map.new()
+    /// An EPUB: well-formed XML, pictures in the form that every reader knows.
+    pub xml: bool = false
+    /// How many slides stand in the page.
+    pub slides: u64 = 0
+}
+
+pub fn Writing.new(settings: Settings, template: Template, folder: str, move to: Map2, ebook: bool) -> Writing {
+    Writing { settings: settings.clone(), template: template.clone(), folder: folder.clone(), colours: if ebook { .Both } else if template.dark { .Dark } else { .Light }, ebook, to, out: std.bytes.Bytes.with_capacity(65536) }
+}
+
+pub fn Writing.text(w: Writing) -> str { w.out.to_str() ?? "" }
+
+pub fn Writing.tree(mut w: Writing, t: Tree) needs { std.sys.Fs } {
+    w.blocks(t.blocks)
+    if t.notes.len() == 0 { return }
+    w.out.push_str("<section class=\"footnotes\" data-footnotes${if w.xml { "=\"\"" } else { "" }}>\n<ol>\n")
+    for n in t.notes {
+        let id = esc(n.name)
+        w.out.push_str("<li id=\"fn-$id\">\n")
+        let last = n.blocks.len()
+        for i in 0..last {
+            if i + 1 == last && n.blocks[i] is .Para { kids, .. } {
+                w.out.push_str("<p>")
+                w.line(kids)
+                w.back(id, n.used)
+                w.out.push_str("</p>\n")
+            } else { w.block(n.blocks[i]) }
+        }
+        w.out.push_str("</li>\n")
+    }
+    w.out.push_str("</ol>\n</section>\n")
+}
+
+priv fn Writing.back(mut w: Writing, id: str, used: u64) {
+    for k in 1..used + 1 {
+        let nth = if k == 1 { "" } else { "-$k" }
+        w.out.push_str(" <a href=\"#fnref-$id$nth\" class=\"footnote-backref\" data-footnote-backref${if w.xml { "=\"\"" } else { "" }} aria-label=\"Back to reference\">↩</a>")
+    }
+}
+
+pub fn Writing.blocks(mut w: Writing, blocks: Vec<Block>) needs { std.sys.Fs } { for b in blocks { w.block(b) } }
+
+priv fn Writing.block(mut w: Writing, b: Block) needs { std.sys.Fs } {
+    match b {
+        .Heading { level, kids } => {
+            let n = w.offsets.len()
+            w.offsets.push(w.out.len())
+            let id = if n < w.to.heads.len() { w.to.heads[n].id.clone() } else { "" }
+            if id.is_empty() { w.out.push_str("<h$level>") } else { w.out.push_str("<h$level id=\"$id\">") }
+            w.line(kids)
+            w.out.push_str("</h$level>\n")
+        },
+        .Para { kids, .. } => { w.out.push_str("<p>"); w.line(kids); w.out.push_str("</p>\n") },
+        .Quote { blocks } => { w.out.push_str("<blockquote>\n"); w.blocks(blocks); w.out.push_str("</blockquote>\n") },
+        .Rule => w.out.push_str("<hr />\n"),
+        .Html { text } => w.raw(text),
+        .Code { info, text } => w.code(info, text),
+        .List { start, items } => {
+            match start {
+                .None => w.out.push_str("<ul>\n"),
+                .Some(1) => w.out.push_str("<ol>\n"),
+                .Some(n) => w.out.push_str("<ol start=\"$n\">\n"),
+            }
+            for i in items { w.item(i) }
+            w.out.push_str(if start is .None { "</ul>\n" } else { "</ol>\n" })
+        },
+        .Table { sides, head, rows } => {
+            w.out.push_str("<div class=\"mdbooklet-table-scroll\"><table>\n<thead>\n<tr>\n")
+            for i in 0..head.len() { w.cell("th", sides[i], head[i]) }
+            w.out.push_str("</tr>\n</thead>\n")
+            if rows.len() > 0 {
+                w.out.push_str("<tbody>\n")
+                for r in rows {
+                    w.out.push_str("<tr>\n")
+                    for i in 0..r.len() { w.cell("td", sides[i], r[i]) }
+                    w.out.push_str("</tr>\n")
+                }
+                w.out.push_str("</tbody>\n")
+            }
+            w.out.push_str("</table></div>\n")
+        },
+        .Terms { terms } => {
+            w.out.push_str("<dl>\n")
+            for t in terms {
+                w.out.push_str("<dt>")
+                w.line(t.kids)
+                w.out.push_str("</dt>\n")
+                for a in t.about { w.out.push_str("<dd>\n"); w.block(a); w.out.push_str("</dd>\n") }
+            }
+            w.out.push_str("</dl>\n")
+        },
+    }
+}
+
+priv fn Writing.item(mut w: Writing, item: Item) needs { std.sys.Fs } {
+    w.out.push_str("<li>")
+    match item.task {
+        .None => {},
+        .Open => w.out.push_str("<input type=\"checkbox\" disabled=\"\" /> "),
+        .Done => w.out.push_str("<input type=\"checkbox\" checked=\"\" disabled=\"\" /> "),
+    }
+    let line = true
+    for b in item.blocks {
+        if b is .Para { kids, tight } && tight { w.line(kids); line = false } else {
+            if line { w.out.push_byte('\n') } else { w.out.push_byte('\n'); line = true }
+            w.block(b)
+        }
+        if !(b is .Para { .. }) { line = false }
+    }
+    w.out.push_str("</li>\n")
+}
+
+priv fn Writing.cell(mut w: Writing, tag: str, side: md.Align, kids: Vec<Inline>) needs { std.sys.Fs } {
+    let how = match side { .Left => " align=\"left\"", .Center => " align=\"center\"", .Right => " align=\"right\"", _ => "" }
+    w.out.push_str("<$tag$how>")
+    w.line(kids)
+    w.out.push_str("</$tag>\n")
+}
+
+/// HTML in a page is left out, as anything could be in it. What we made ourselves is a directive.
+priv fn Writing.raw(mut w: Writing, text: str) needs { std.sys.Fs } {
+    let done = false
+    for line in lines_of(text) {
+        if directive(line) is .Some(d) {
+            if d.0 == "space" { if space_points(d.1) is .Some(pt) { w.out.push_str("<div class=\"mdbooklet-space\" style=\"height:${tenths(pt)}pt\"></div>\n"); done = true } }
+            if d.0 == "file" { done = true }
+            if d.0 == "slide" { w.slide(d.1); done = true }
+        }
+    }
+    if done { return }
+    if w.xml { if picture_tag(text) is .Some(p) { w.out.push_str("<p>"); w.line([.Picture { src: p.0.clone(), title: "", alt: p.1.clone() }]); w.out.push_str("</p>\n"); return } }
+    if w.ebook && w.settings.embeds { w.out.push_str(text); if !text.ends_with("\n") { w.out.push_byte('\n') } } else { w.out.push_str("<!-- raw HTML omitted -->\n") }
+}
+
+/// `space height="1.5cm"` or `space lines=3` in points.
+pub fn space_points(args: str) -> Option<f32> {
+    let a = attributes(args)
+    let pt: f32 = 14.0
+    if attribute(a, "height") is .Some(h) {
+        let mm = millimetres(h, -1.0)
+        if mm < 0.0 { return .None }
+        pt = mm * 72.0 / 25.4
+    } else if attribute(a, "lines") is .Some(n) { pt = (std.num.parse_f64(n.trim()) ?? 1.0).to_f32() * 14.0 }
+    .Some(std.num.clamp(pt, 0.0, 600.0))
+}
+
+pub fn tenths(x: f32) -> str { std.text.fmt_f64_fixed(x.to_f64(), 1) }
+
+priv fn Writing.code(mut w: Writing, info: str, text: str) needs { std.sys.Fs } {
+    let words = std.text.split_whitespace(info)
+    let name = if words.len() > 0 { words[0].clone() } else { "" }
+    if is_drawing(info) {
+        let made = draw(name, text, w.template, w.ebook && !w.template.dark)
+        if made.len() > 0 {
+            let source = if name == "oschema_diagram" { text[(text.find("\n") ?? 0)..].clone() } else { text.clone() }
+            for d in made { w.figure(name, source, d) }
+            return
+        }
+    }
+    if name.is_empty() { w.out.push_str("<pre><code>") } else { w.out.push_str("<pre><code class=\"language-${esc(name)}\">") }
+    push_code(mut w.out, text, info, w.colours)
+    w.out.push_str("</code></pre>\n")
+}
+
+priv const HIDDEN: str = "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);border:0"
+
+/// A drawing in a page. Its source is there for who cannot see it.
+priv fn Writing.figure(mut w: Writing, kind: str, source: str, svg: str) {
+    let flat = std.text.join(std.text.split_whitespace(source), " ")
+    let short = if flat.len() > 400 { "${flat[0..flat.floor_char_boundary(400)]}…" } else { flat }
+    let name = "${esc(kind)} diagram. Source: ${esc(short)}"
+    w.out.push_str("<figure class=\"mdbooklet-diagram\" style=\"text-align:center;margin:1.2em 0;overflow-x:auto\">")
+    let end = svg.find(">") ?? 0
+    w.out.push_str("<svg role=\"img\" aria-label=\"$name\" style=\"max-width:100%;height:auto\"")
+    w.out.push_str(svg[4..end + 1])
+    w.out.push_str("<title>$name</title>")
+    w.out.push_str(svg[end + 1..])
+    if w.settings.show_source {
+        w.out.push_str("<figcaption class=\"mdbooklet-diagram-caption\"><details><summary>Diagram source (${esc(kind)})</summary><pre>")
+        push_esc(mut w.out, source.trim_end())
+        w.out.push_str("</pre></details></figcaption>")
+    } else { w.out.push_str("<figcaption class=\"mdbooklet-diagram-caption visually-hidden\" style=\"$HIDDEN\">Diagram source (${esc(kind)}): ${esc(short)}</figcaption>") }
+    w.out.push_str("</figure>\n")
+}
+
+priv fn Writing.line(mut w: Writing, kids: Vec<Inline>) needs { std.sys.Fs } {
+    let skip: u64 = 0
+    for i in 0..kids.len() {
+        match kids[i] {
+            .Text(s) => { push_esc(mut w.out, s[std.num.min(skip, s.len())..]); skip = 0 },
+            .Code(s) => { w.out.push_str("<code>"); push_esc(mut w.out, s); w.out.push_str("</code>") },
+            .Html(s) => if w.ebook && w.settings.embeds { w.out.push_str(s) } else { w.out.push_str("<!-- raw HTML omitted -->") },
+            .Soft => w.out.push_byte('\n'),
+            .Hard => w.out.push_str("<br />\n"),
+            .Styled { style, kids: inner } => {
+                let tag = match style { .Em => "em", .Strong => "strong", .Del => "del", .Sup => "sup" }
+                w.out.push_str("<$tag>")
+                w.line(inner)
+                w.out.push_str("</$tag>")
+            },
+            .Link { to, title, kids: inner } => {
+                let more = ""
+                if w.ebook && i + 1 < kids.len() && kids[i + 1] is .Text(s) { if link_marks(s) is .Some(m) { more = m.0.clone(); skip = m.1 } }
+                w.anchor(to, title, more)
+                w.line(inner)
+                w.out.push_str("</a>")
+            },
+            .Picture { src, title, alt } => {
+                w.out.push_str("<img src=\"")
+                let got = w.picture(src)
+                push_esc(mut w.out, got)
+                w.out.push_str("\" alt=\"")
+                push_esc(mut w.out, alt)
+                if !title.is_empty() { w.out.push_str("\" title=\""); push_esc(mut w.out, title) }
+                w.out.push_str("\" />")
+            },
+            .Note { note, nth, name } => {
+                let id = esc(name)
+                let mark = if nth == 1 { "" } else { "-$nth" }
+                w.out.push_str("<sup class=\"footnote-ref\"><a href=\"#fn-$id\" id=\"fnref-$id$mark\" data-footnote-ref${if w.xml { "=\"\"" } else { "" }}>$note</a></sup>")
+            },
+        }
+    }
+}
+
+priv fn Writing.anchor(mut w: Writing, to: str, title: str, more: str) {
+    let at = if w.offsets.len() > 0 { w.offsets.len() - 1 } else { 0 }
+    // Only addresses that a reader can trust: no `javascript:`.
+    let low = std.text.lower(to.trim())
+    let safe = !(low.starts_with("javascript:") || low.starts_with("vbscript:") || low.starts_with("file:") || (low.starts_with("data:") && !low.starts_with("data:image/")))
+    match w.to.goes(to, at) {
+        .AsItIs => w.out.push_str("<a href=\"${if safe { esc(to) } else { "" }}\""),
+        .To(id) => w.out.push_str("<a href=\"#$id\""),
+        .Nowhere => {
+            if to.starts_with("#") {
+                w.out.push_str("<a href=\"${esc(to)}\"")
+                w.lost.push("link to a section that does not exist: $to")
+            } else {
+                w.out.push_str("<a data-missing-link=\"${esc(to)}\"")
+                w.lost.push("link to a page that is not in the book: $to")
+            }
+        },
+    }
+    if !title.is_empty() { w.out.push_str(" title=\"${esc(title)}\"") }
+    w.out.push_str(more)
+    if w.ebook && w.settings.new_tab && (to.starts_with("http://") || to.starts_with("https://")) && !more.contains("target=") { w.out.push_str(" target=\"_blank\" rel=\"noopener noreferrer\"") }
+    w.out.push_byte('>')
+}
+
+/// `{.class #id key=value}` behind a link, as attributes, and how long it was.
+priv fn link_marks(s: str) -> Option<(str, u64)> {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    if i >= s.len() || s.byte(i) != '{' { return .None }
+    let end = s.find_from("}", i) catch { _ => return .None }
+    let classes: Vec<str> = []
+    let out = ""
+    let tab = false
+    let rel = false
+    for word in std.text.split_whitespace(s[i + 1..end]) {
+        if word.starts_with(".") { classes.push(word[1..].clone()) } else if word.starts_with("#") { out.push(" id=\"${esc(word[1..])}\"") } else if word.contains("=") {
+            let p = std.text.split_once(word, "=") catch { _ => continue }
+            let value = std.text.trim_matches(std.text.trim_matches(p.after, "\""), "'")
+            if std.text.lower(p.before).starts_with("on") || p.before.contains("\"") || p.before.contains(">") { continue }
+            if p.before == "target" && value == "_blank" { tab = true }
+            if p.before == "rel" { rel = true }
+            out.push(" ${p.before}=\"${esc(value)}\"")
+        }
+    }
+    if classes.len() > 0 { out = " class=\"${esc(std.text.join(classes, " "))}\"$out" }
+    if tab && !rel { out.push(" rel=\"noopener noreferrer\"") }
+    .Some((out, end + 1))
+}
+
+/// The address of a picture in the page: the picture itself, made smaller for a screen.
+priv fn Writing.picture(mut w: Writing, src: str) -> str needs { std.sys.Fs } {
+    if src.starts_with("http://") || src.starts_with("https://") { return src.clone() }
+    if w.pictures.get_cloned(src) is .Some(known) { return known.clone() }
+    let made = ""
+    if picture_bytes(w.folder, percent_free(src)) is .Some(bytes) {
+        let (small, kind) = if src.starts_with("data:") { (bytes.clone(), mime_of(bytes)) } else if w.xml { for_a_reader(bytes) } else { for_screen(bytes, w.settings.screen_width) }
+        if w.beside.is_empty() { made = data_uri(small, kind) } else {
+            let stem = name_fix(stem_of(src))
+            let base = if stem.is_empty() || src.starts_with("data:") { "image" } else { stem }
+            let name = "$base.${ext_of_mime(kind)}"
+            let n: u64 = 2
+            while taken(w.files, name) { name = "${base}_$n.${ext_of_mime(kind)}"; n += 1 }
+            w.files.push((name.clone(), small))
+            made = "${w.beside}/$name"
+        }
+    } else { made = src.clone(); w.lost.push("picture that is not there: $src") }
+    w.pictures.insert(src.clone(), made.clone())
+    made
+}
+
+priv fn taken(files: Vec<(str, Vec<u8>)>, name: str) -> bool { for f in files { if f.0 == name { return true } }; false }
+
+pub fn ext_of_mime(mime: str) -> str {
+    match mime { "image/webp" => "webp", "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/svg+xml" => "svg", _ => "bin" }
+}
+
+/// `<img src="a.png" alt="x">` that stands alone: the address and the words.
+priv fn picture_tag(html: str) -> Option<(str, str)> {
+    let t = html.trim()
+    if !std.text.lower(t).starts_with("<img ") || (t.find(">") ?? 0) != t.len() - 1 { return .None }
+    let a = attributes(t[5..t.len() - 1])
+    let .Some(src) = attribute(a, "src") else { return .None }
+    .Some((src, attribute(a, "alt") ?? ""))
+}
+
+/// WebP is new to readers of books: those pictures become PNG.
+priv fn for_a_reader(bytes: Vec<u8>) -> (Vec<u8>, str) {
+    if mime_of(bytes) == "image/webp" {
+        let p: Option<image.Image> = try image.decode(bytes, image.Caps { max_pixels: 100_000_000 })
+        if p is .Some(img) { let png: Option<Vec<u8>> = try image.png_encode(img); if png is .Some(b) { return (b.clone(), "image/png") } }
+    }
+    (bytes.clone(), mime_of(bytes))
+}
+
+/// Not wider than a screen needs, and in the form that is smallest.
+pub fn for_screen(bytes: Vec<u8>, widest: u64) -> (Vec<u8>, str) {
+    let kind = mime_of(bytes)
+    if kind != "image/png" && kind != "image/jpeg" { return (bytes.clone(), kind) }
+    let made: Option<Vec<u8>> = try smaller(bytes, widest, kind)
+    if made is .Some(b) { if b.len() < bytes.len() { return (b.clone(), mime_of(b)) } }
+    (bytes.clone(), kind)
+}
+
+priv fn smaller(bytes: Vec<u8>, widest: u64, kind: str) -> Vec<u8> fails { image.Error } {
+    let picture = image.decode(bytes, image.Caps { max_pixels: 100_000_000 })?
+    let shrunk = picture.w.to_u64() > widest && widest > 0
+    // A JPEG that is small enough stays as it is: writing it again only makes it worse.
+    if !shrunk && kind == "image/jpeg" { fail image.Error.Unsupported }
+    if shrunk { picture = image.resample(picture, widest.to_u32(), (picture.h.to_u64() * widest / picture.w.to_u64()).to_u32(), .Lanczos)? }
+    let (few, clear) = colours_in(picture)
+    if few || clear { image.webp_encode(picture)? } else { image.jpeg_encode_420(picture, 82)? }
+}
+
+/// Whether a picture is a drawing, with few colours, and whether one can see through it.
+priv fn colours_in(p: image.Image) -> (bool, bool) {
+    let total = p.pixels.len() / 4
+    let step = total / 20000 + 1
+    let seen: Set<u32> = Set.new()
+    let clear = false
+    let i: u64 = 0
+    while i < total {
+        let a = p.pixels[i * 4 + 3]
+        if a != 255 { clear = true }
+        if seen.len() <= 256 { let _ = seen.insert(p.pixels[i * 4].to_u32() * 65536 + p.pixels[i * 4 + 1].to_u32() * 256 + p.pixels[i * 4 + 2].to_u32()) }
+        i += step
+    }
+    (seen.len() <= 256, clear)
+}
+
+/// A slide of its own file, in a frame. Its pictures go with it.
+priv fn Writing.slide(mut w: Writing, args: str) needs { std.sys.Fs } {
+    let a = attributes(args)
+    let src = attribute(a, "src") ?? ""
+    let bytes: Option<Vec<u8>> = if src.is_empty() || w.xml { .None } else { picture_bytes(w.folder, percent_free(src)) }
+    if bytes is .Some(b) {
+        let html = (try std.text.from_utf8(b)).ok() ?? ""
+        let home = w.folder.clone()
+        w.folder = folder_of(std.path.normalize(std.path.join(home, percent_free(src))))
+        let whole = w.with_pictures(html)
+        w.folder = home
+        if slide_figure(whole, a, w.slides) is .Some(f) { w.slides += 1; w.out.push_str("$f\n"); return }
+    }
+    if !w.xml { w.lost.push(if bytes is .None { "slide that is not there: $src" } else { "slide without a page in it: $src" }) }
+    w.out.push_str("<p class=\"mdbooklet-slide-missing\"><em>Slide: ${esc(attribute(a, "caption") ?? src)}</em></p>\n")
+}
+
+/// HTML with the pictures of `src="..."` in it, when they are files here.
+priv fn Writing.with_pictures(mut w: Writing, html: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    let i: u64 = 0
+    while i < html.len() {
+        let at = html.find_from(" src=\"", i) catch { _ => break }
+        let end = html.find_from("\"", at + 6) catch { _ => break }
+        let src = html[at + 6..end].clone()
+        out.push(html[i..at + 6])
+        let there = !src.is_empty() && !src.contains(":") && picture_bytes(w.folder, percent_free(src)) is .Some(_)
+        if there {
+            // Two slides may each have their own `logo.png`.
+            let key = std.path.normalize(std.path.join(w.folder, percent_free(src)))
+            out.push(if key.starts_with("/") { w.picture(key) } else { w.picture(src) })
+        } else { out.push(src) }
+        i = end
+    }
+    out.push(html[i..])
+    out
+}

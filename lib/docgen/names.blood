@@ -1,0 +1,86 @@
+/// Names of files, and finding a file by what it is called.
+namespace docgen
+
+/// The one form of a name in Hero: small letters of ASCII, with `_` for what is not a letter, a digit or a point.
+pub fn name_fix(name: str) -> str {
+    let out: Vec<u8> = []
+    let last = false
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 128 { continue }
+        let sep = match c {
+            ' ' | '\t' | '\n' | '\r' | 11 | 12 | ',' | '-' | '"' | '\'' | '#' | '!' | '(' | ')' | '[' | ']' | '=' | '+' | '<' | '>' | '@' | '$' | '%' | '^' | '&' | '*' => true,
+            _ => false,
+        }
+        if sep { if !last { out.push('_'); last = true } } else { out.push(std.text.ascii_lower(c)); last = false }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `name_fix` without numbers in front: what a link may still mean when somebody put the page in another place.
+pub fn loose_key(name: str) -> str {
+    let s = name_fix(name)
+    let at: u64 = 0
+    while at < s.len() {
+        let n = at
+        while n < s.len() && is_digit(s.byte(n)) { n += 1 }
+        if n == at || n >= s.len() || s.byte(n) != '_' { break }
+        at = n + 1
+    }
+    if at >= s.len() || s.byte(at) == '.' { "" } else { s[at..].clone() }
+}
+
+priv fn is_hidden(name: str) -> bool { name.starts_with(".") }
+
+/// A link is what it leads to: `.File` or `.Dir`, or nothing.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let s: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return .None }
+    .Some(s.kind)
+}
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(k) && k is .Dir }
+/// The same for what a list of a folder gave: asks the disk only for a link.
+pub fn leads_to_folder(e: std.sys.DirEntry, path: str) -> bool needs { std.sys.Fs } { match e.kind { .Dir => true, .File => false, _ => is_folder(path) } }
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(k) && k is .File }
+
+/// All files below a folder, but for hidden ones and folders that begin with `_`.
+pub fn files_below(folder: str) -> Vec<str> needs { std.sys.Fs } { all_below(folder, false) }
+
+priv fn all_below(folder: str, work_too: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let todo: Vec<str> = [folder.clone()]
+    while (try todo.pop()).ok() is .Some(dir) {
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if is_hidden(e.name) { continue }
+            let path = "$dir/${e.name}"
+            if leads_to_folder(e, path) { if work_too || !e.name.starts_with("_") { todo.push(path) } } else { out.push(path) }
+        }
+    }
+    out
+}
+
+/// The one file below `folder` that has this name when names are written the Hero way, or without its number.
+pub fn find_named(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let wanted = name_fix(name)
+    if wanted.is_empty() { return .None }
+    let all = files_below(folder)
+    let exact = all.filter { p => name_fix(base_name(p)) == wanted }
+    if exact.len() == 1 { return .Some(exact[0].clone()) }
+    let loose = loose_key(wanted)
+    if loose.is_empty() { return .None }
+    let near = all.filter { p => loose_key(base_name(p)) == loose }
+    if near.len() == 1 { .Some(near[0].clone()) } else { .None }
+}
+
+/// The bytes of a picture that a page names. Nothing for one on the web, or one that is not there.
+pub fn picture_bytes(folder: str, src: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if src.starts_with("data:") {
+        let at = src.find("base64,") catch { _ => return .None }
+        return .Some(std.enc.base64_decode_vec(std.bytes.of_str(src[at + 7..]), .Standard) catch { _ => return .None })
+    }
+    if src.starts_with("http://") || src.starts_with("https://") { return .None }
+    let path = if src.starts_with("/") { src.clone() } else { "$folder/$src" }
+    if (try std.sys.Fs.read(path)) is .Ok(b) { return .Some(b.clone()) }
+    let .Some(found) = find_named(folder, base_name(src)) else { return .None }
+    .Some(std.sys.Fs.read(found) catch { _ => return .None })
+}
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(_) }

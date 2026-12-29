@@ -1,0 +1,8 @@
+/// The files of a book that are in the program: fonts, and the style sheets and scripts of the ebook.
+Package {
+    name: "docgen_assets"
+    ffi: .Some { value: Ffi {
+        symbols: ["docgen_assets_*"]
+        common: Link { c_sources: ["assets.c"], include_dirs: ["."] }
+    } }
+}

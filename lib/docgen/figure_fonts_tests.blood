@@ -1,0 +1,30 @@
+/// Fonts in an SVG.
+namespace docgen
+
+test "an SVG gets just the letters that it uses, and says when one is missing" {
+    provide { assets.Inside } {
+        let f = figure_font("Poppins ")?
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><text font-family='Arial'>Aé→</text><text font-weight=\"bold\" style=\"font-family: serif; fill:red\">B</text></svg>"
+        assert font_problems(svg, f)?.len() > 0
+        let one = embed_font(svg, f)?
+        assert font_problems(one, f)?.len() == 0
+        // Regular, bold, and the arrow from the other font.
+        assert one.split("@font-face").len() == 4 && one.contains("'Hero Fallback';font-weight:400") && one.len() < 12_000
+        assert !one.contains("Arial'") && one.contains("fill:red")
+        // Again: the same, not twice as much.
+        assert embed_font(one, f)? == one
+        assert font_problems(one.replace(">B<", ">BC<"), f)?.len() == 1
+        assert without_fonts(one).contains("<style>") == false
+    }
+}
+
+test "every font has the faces that it says, and a width" {
+    provide { assets.Inside } {
+        for f in figure_fonts() {
+            for (_, asset) in f.files() { assert assets.has(asset) }
+            let w = f.char_width(400)
+            assert w > 0.3 && w < 0.8
+        }
+        assert figure_font("lato")?.face(600, false) == "bold" && figure_font("selawik")?.face(700, true) == "bold"
+    }
+}

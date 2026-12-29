@@ -1,0 +1,19 @@
+/// Slides in the pages of a book.
+namespace docgen
+
+test "the style of a slide counts only inside its frame" {
+    assert scoped(":root{--a:1}\n[data-bs-theme=\"dark\"] .x, body.big > p{color:red}\n*{margin:0}", "s") == ".s{--a:1}\n[data-bs-theme=\"dark\"] .s .x,.big .s > p{color:red}\n.s *{margin:0}"
+    assert scoped("@import url(\"a;b\");@media (max-width:9px){h1{x:y}}@keyframes k{from{a:b}to{c:d}}", "s") == "@import url(\"a;b\");\n@media (max-width:9px){.s h1{x:y}}\n@keyframes k{from{a:b}to{c:d}}"
+    assert scoped("a[href=\"}\"]:is(b,c){content:\"{é\"}", "s") == ".s a[href=\"}\"]:is(b,c){content:\"{é\"}"
+}
+
+test "a slide is a frame in the page, and a picture on paper" {
+    let f = slide_figure("<!DOCTYPE html><html><head><style>/* no */h1{color:red}</style></head><body class=\"b\"><h1>Hi</h1></body></html>", [("width", "50%"), ("caption", "One <b>")], 3) ?? ""
+    assert f.contains(".hero-slide-embed-3 h1{color:red}") && f.contains("--hero-slide-scale:0.1800") && f.contains("<h1>Hi</h1></div>") && f.contains("One &lt;b&gt;") && !f.contains("no */")
+    assert (slide_figure("<html><head><title>x</title></head><p>Bare</p></html>", [], 0) ?? "").contains("<p>Bare</p>")
+    assert slide_figure("<html><body> </body></html>", [], 0) is .None
+    let text = "<!-- mdbooklet:slide src=\"a.html\" fallback=\"a.png\" width=\"90%\" caption=\"C\" -->\n```\n<!-- mdbooklet:slide src=\"b.png\" -->\n```"
+    assert slides_as_pictures(text, false) == text
+    assert slides_as_pictures(text, true).starts_with("<!-- mdbooklet:image width=\"90%\" caption_text=\"C\" -->\n\n![C](<a.png>)\n```\n<!-- mdbooklet:slide")
+    assert slides_as_pictures("<!-- mdbooklet:slide src=\"b.png\" -->", false).contains("![Slide](<b.png>)")
+}

@@ -1,0 +1,258 @@
+/// The book as one HTML file that reads as a website: a sidebar, one page at a time, and a dark side.
+namespace docgen
+
+/// One entry of the sidebar: a page, or a folder with what is in it.
+pub struct Nav { pub label: str, pub page: Option<u64> = .None, pub inner: Vec<Nav> = [] }
+
+/// How a book falls apart in pages, as an ebook shows them.
+pub struct Paging {
+    /// The heading with which each page begins, after the cover and what stands before the first heading.
+    pub begins: Vec<u64>
+    /// The part of the book that is that page.
+    pub of_part: Vec<u64>
+    /// All is one file, and its chapters are the pages.
+    pub split: bool = false
+    /// 1 when there is a cover, and 1 when something stands before the first heading: both are pages too.
+    pub cover: u64
+    pub before: u64
+    /// For the links: `goes_to` is `page-N`.
+    pub places: Vec<PageAt> = []
+}
+
+priv struct Leaf { title: str, body: str, inside: Vec<(u64, str, str)> = [], folders: Vec<str> = [], label: str = "", hidden: bool = false }
+
+pub fn ebook(book: Book) -> Made needs { std.sys.Fs, assets.Inside } {
+    let s = book.settings
+    let tree = read_markdown(slides_as_pictures(book.whole.content, false))
+    let heads = heads_of(tree.blocks)
+    for i in 0..heads.len() { heads[i].id = "sec-$i" }
+    let p = paging_of(book, tree.blocks, heads)
+    let (begins, cover, before, pages) = (p.begins.clone(), p.cover, p.before, p.places.clone())
+    let w = Writing.new(s, book.template, book.folder, Map2 { heads: heads.clone(), pages: pages.clone() }, true)
+    if !s.embed_images { w.beside = "${book.stem}-ebook_files" }
+    w.tree(tree)
+    let body = w.text()
+    let leaves: Vec<Leaf> = []
+    let lost = w.lost.clone()
+    let files = w.files.clone()
+    if cover == 1 {
+        let c = Writing.new(s, book.template, book.folder, Map2 { heads: [], pages }, true)
+        c.tree(read_markdown(book.cover))
+        leaves.push(Leaf { title: s.title.clone(), body: "<div class=\"ebook-intro\">\n${c.text()}\n</div>", hidden: true })
+        for l in c.lost { lost.push(l.clone()) }
+    }
+    if begins.len() == 0 { leaves.push(Leaf { title: s.title.clone(), body: body.clone(), label: s.title.clone() }) } else {
+        if before == 1 { leaves.push(Leaf { title: s.title.clone(), body: body[0..w.offsets[begins[0]]].clone(), label: s.title.clone() }) }
+        for k in 0..begins.len() {
+            let first = begins[k]
+            let end = if k + 1 < begins.len() { begins[k + 1] } else { heads.len() }
+            let to = if end < heads.len() { w.offsets[end] } else { body.len() }
+            let top = heads[first].level
+            let inside: Vec<(u64, str, str)> = []
+            for i in first..end { if heads[i].level > top && heads[i].level <= top + 2 { inside.push((heads[i].level - top, heads[i].id.clone(), heads[i].words.clone())) } }
+            let (label, folders) = p.label(book, heads, k)
+            leaves.push(Leaf { title: heads[first].words.clone(), body: body[w.offsets[first]..to].clone(), inside, label, folders })
+        }
+    }
+    let nav = nav_of([(i, leaves[i].folders.clone(), leaves[i].label.clone()) for i in 0..leaves.len() if !leaves[i].hidden])
+    Made { text: ebook_shell(book, leaves, nav), lost, files }
+}
+
+/// Which pages an ebook of this book has. `blocks` is all of it, and `heads` its headings.
+pub fn paging_of(book: Book, blocks: Vec<Block>, heads: Vec<Head>) -> Paging {
+    // Which heading begins a page: that of each file, or the chapters when all is one file.
+    let begins: Vec<u64> = []
+    let of_part: Vec<u64> = []
+    let places = places_of(book, blocks)
+    for i in 0..places.len() { if places[i].end > places[i].first && places[i].first < heads.len() { begins.push(places[i].first); of_part.push(i) } }
+    let split = false
+    if begins.len() == 1 {
+        for level in 1u64..3 {
+            let these: Vec<u64> = []
+            for i in 0..heads.len() { if heads[i].level == level { these.push(i) } }
+            if these.len() >= 2 { begins = []; if these[0] > 0 { begins.push(0) }; for x in these { begins.push(x) }; split = true; break }
+            if level == 1 && these.len() == 0 { break }
+        }
+    }
+    let cover: u64 = if book.cover.is_empty() { 0 } else { 1 }
+    // What stands before the first heading gets a page of its own.
+    let before: u64 = if starts_with_heading(blocks) { 0 } else { 1 }
+    if begins.len() == 0 { before = 0 }
+    let pages: Vec<PageAt> = []
+    let at = cover + before
+    for p in places { pages.push(PageAt { stem: p.stem.clone(), first: p.first, end: p.end, goes_to: "page-$at" }); if p.end > p.first { at += 1 } }
+    Paging { begins, of_part, split, cover, before, places: pages }
+}
+
+/// What the sidebar calls the page that begins with `begins[k]`, and the folders in which it stands.
+pub fn Paging.label(p: Paging, book: Book, heads: Vec<Head>, k: u64) -> (str, Vec<str>) {
+    if p.split { return (without_number(heads[p.begins[k]].words), []) }
+    let part = p.of_part[k]
+    let stem = stem_of(book.parts[part].path)
+    let words = stem.split("__")
+    (clean_label(words[words.len() - 1]), book.parts[part].folders.clone())
+}
+
+/// The sidebar: each page with its folders and its label.
+pub fn nav_of(pages: Vec<(u64, Vec<str>, str)>) -> Vec<Nav> {
+    let nav: Vec<Nav> = []
+    for (i, folders, label) in pages { put_nav(mut nav, folders, 0, i, label) }
+    without_lonely(nav)
+}
+
+priv fn starts_with_heading(blocks: Vec<Block>) -> bool {
+    for b in blocks { match b { .Heading { .. } => return true, .Html { .. } => {}, _ => return false } }
+    true
+}
+
+priv fn put_nav(mut level: Vec<Nav>, folders: Vec<str>, depth: u64, page: u64, label: str) {
+    if depth >= folders.len() { level.push(Nav { label: label.clone(), page: .Some(page) }); return }
+    let key = clean_label(folders[depth])
+    let found = level.len()
+    for i in 0..level.len() { if level[i].page is .None && level[i].label == key { found = i; break } }
+    if found == level.len() { level.push(Nav { label: key }) }
+    put_nav(mut level[found].inner, folders, depth + 1, page, label)
+}
+
+/// A folder with one page is that page.
+priv fn without_lonely(nodes: Vec<Nav>) -> Vec<Nav> {
+    let out: Vec<Nav> = []
+    for n in nodes {
+        let m = Nav { label: n.label.clone(), page: n.page, inner: without_lonely(n.inner) }
+        if m.page is .None && m.inner.len() == 1 && m.inner[0].page is .Some(_) { let only = m.inner[0].clone(); out.push(only) } else { out.push(m) }
+    }
+    out
+}
+
+priv fn short_label(s: str) -> str {
+    let n: u64 = 0
+    let cut: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) >= 128 && s.byte(i) < 192 { continue }
+        if n == 31 { cut = i }
+        n += 1
+    }
+    if n <= 32 { s.clone() } else { "${s[0..cut].trim_end()}…" }
+}
+
+priv fn push_nav(nodes: Vec<Nav>, mut out: str) {
+    for n in nodes {
+        let full = esc(n.label)
+        let label = esc(short_label(n.label))
+        if n.page is .Some(p) {
+            let active = if p == 0 { " active" } else { "" }
+            out.push("<a class=\"ebook-nav-link$active\" data-page=\"page-$p\" href=\"#page-$p\" title=\"$full\">$label</a>\n")
+        } else {
+            out.push("<details class=\"ebook-nav-group\" open><summary class=\"ebook-nav-summary\" title=\"$full\"><i class=\"bi bi-chevron-right ebook-nav-caret\"></i><span>$label</span></summary>\n<div class=\"ebook-nav-children\">\n")
+            push_nav(n.inner, mut out)
+            out.push("</div></details>\n")
+        }
+    }
+}
+
+/// The characters of a book, and all that a keyboard has.
+priv fn letters_in(text: str) -> Vec<u32> {
+    let seen: Set<u32> = Set.new()
+    for c in 32..127u32 { let _ = seen.insert(c) }
+    let last: u32 = 32
+    for c in text.chars() { let x: u32 = c; if x > 126 && x != last { let _ = seen.insert(x); last = x } }
+    let out: Vec<u32> = []
+    for c in seen.items_view() { out.push(c) }
+    out
+}
+
+priv fn ebook_shell(book: Book, leaves: Vec<Leaf>, nav: Vec<Nav>) -> str needs { assets.Inside } {
+    let t = book.template
+    let s = book.settings
+    let sidebar = ""
+    push_nav(nav, mut sidebar)
+    let pages = std.bytes.Bytes.new()
+    let tocs = ""
+    for i in 0..leaves.len() {
+        let l = leaves[i]
+        let active = if i == 0 { " active" } else { "" }
+        pages.push_str("<section class=\"doc-page$active\" id=\"page-$i\" data-title=\"${esc(l.title)}\">\n")
+        pages.push_str(l.body)
+        pages.push_str("\n</section>\n")
+        tocs.push("<nav class=\"page-toc$active\" id=\"toc-$i\">")
+        if l.inside.len() > 0 { tocs.push("<div class=\"toc-title\">On this page</div>") }
+        for (depth, id, words) in l.inside { tocs.push("<a class=\"toc-link toc-l${depth + 1}\" href=\"#$id\">${esc(words)}</a>\n") }
+        tocs.push("</nav>\n")
+    }
+    let primary = or(t.primary, "#2da6a0")
+    let css = assets.text("web/book.css").replace("__PRIMARY__", primary).replace("__DIAG_BG__", or(t.background, "#ffffff")).replace("__DIAG_BG_DARK__", or(t.in_dark().background, "#0e1116"))
+    let title = esc(s.title)
+    let all = pages.to_str() ?? ""
+    css.push(ebook_style(t, letters_in(all)))
+    css = css.replace("__DIAGRAM_VARS__", drawing_colours(t, all))
+    let values: Vec<(str, str)> = [
+        ("EMBED_THEME_JS", assets.text("web/embed_theme.js")), ("TITLE", title.clone()),
+        ("AUTHOR_META", if s.author.is_empty() { "" } else { "<meta name=\"author\" content=\"${esc(s.author)}\">" }),
+        ("FAVICON", favicon(primary)), ("BOOTSTRAP_CSS", "<style>\n${assets.text("web/bootstrap.min.css")}\n</style>"),
+        ("ICONS_CSS", "<style>\n${icons_css()}\n</style>"), ("CSS", css), ("BRAND", title.clone()),
+        ("SUBTITLE", if s.subtitle.is_empty() { "" } else { "<span class=\"ebook-brand-sub\">${esc(s.subtitle)}</span>" }),
+        ("SIDEBAR", sidebar), ("PAGES", all.clone()), ("TOCS", tocs), ("BOOTSTRAP_JS", "<script>\n${assets.text("web/bootstrap.bundle.min.js")}\n</script>"),
+        ("HIGHLIGHT", "<style>\npre code{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}.hl{color:var(--l)}[data-bs-theme=\"dark\"] .hl{color:var(--d)}\n</style>"),
+        ("VIEWER_JS", assets.text("web/viewer.js")), ("UPDATE_JS", assets.text("web/update.js")),
+    ]
+    fill_in(assets.text("web/shell.html"), values)
+}
+
+/// Puts values in the places `__NAME__` of a form, once: what is in a value is never looked at.
+pub fn fill_in(form: str, values: Vec<(str, str)>) -> str {
+    let out = std.bytes.Bytes.with_capacity(form.len())
+    let i: u64 = 0
+    while i < form.len() {
+        let at = form.find_from("__", i) ?? form.len()
+        out.push_str(form[i..at])
+        if at == form.len() { break }
+        let end = form.find_from("__", at + 2) ?? form.len()
+        let found = false
+        if end < form.len() {
+            for (name, value) in values { if name == form[at + 2..end] { out.push_str(value); found = true; break } }
+        }
+        if found { i = end + 2 } else { out.push_str("__"); i = at + 2 }
+    }
+    out.to_str() ?? ""
+}
+
+/// The style sheet of the icons with its font in it.
+priv fn icons_css() -> str needs { assets.Inside } {
+    let css = assets.text("web/bootstrap-icons.min.css")
+    let a = css.find("src:") ?? 0
+    let b = css.find_from("}", a) ?? a
+    "${css[0..a]}src:url(\"${data_uri(assets.bytes("web/bootstrap-icons.woff2"), "font/woff2")}\") format(\"woff2\")${css[b..]}"
+}
+
+/// The colours and fonts of the template, for the light side. Of a font only these letters go in.
+priv fn ebook_style(t: Template, letters: Vec<u32>) -> str needs { assets.Inside } {
+    let out = ""
+    let roles: [str; 3] = [book_family(t.body_font), book_family(t.heading_font), book_family(t.mono_font)]
+    if roles[0].is_empty() && roles[1].is_empty() && roles[2].is_empty() { return "" }
+    out.push("\n")
+    let done: Set<str> = Set.new()
+    for i in 0..3 {
+        if roles[i].is_empty() { continue }
+        for (bold, italic) in [(false, false), (false, true), (true, false)] {
+            if (i > 0 && bold) || (i == 2 && italic) { continue }
+            let file = face_file(family_of(match i { 0 => t.body_font.clone(), 1 => t.heading_font.clone(), _ => t.mono_font.clone() }), bold, italic)
+            if !done.insert(file.clone()) { continue }
+            let whole = assets.bytes(file)
+            let small: Option<Vec<u8>> = if pdf_writer.Font.open(whole.clone()) is .Some(font) { font.web(letters) } else { .None }
+            let src = if small is .Some(b) { "url(${data_uri(b, "font/woff2")}) format(\"woff2\")" } else { "url(${data_uri(whole, "font/ttf")}) format(\"truetype\")" }
+            out.push("@font-face { font-family: \"${roles[i]}\"; src: $src; font-weight: ${if bold { "700" } else { "400" }}; font-style: ${if italic { "italic" } else { "normal" }}; font-display: swap; }\n")
+        }
+    }
+    if !roles[0].is_empty() { out.push("html, body { font-family: \"${roles[0]}\", system-ui, -apple-system, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif; }\n") }
+    if !roles[1].is_empty() { out.push(".ebook-content h1, .ebook-content h2, .ebook-content h3, .ebook-content h4 { font-family: \"${roles[1]}\", Georgia, \"Times New Roman\", serif; font-weight: 400; }\n") }
+    if !roles[2].is_empty() { out.push(".ebook-content code { font-family: \"${roles[2]}\", ui-monospace, \"SFMono-Regular\", Menlo, Consolas, monospace; }\n") }
+    if t.dark { return out }
+    let vars = ""
+    if !t.background.is_empty() { vars.push("  --ebook-bg: ${t.background};\n  --ebook-panel: ${t.background};\n  --ebook-navbar: ${t.background};\n  --ebook-hover: color-mix(in srgb, var(--ebook-text) 6%, ${t.background});\n  --ebook-code-bg: color-mix(in srgb, var(--ebook-text) 4%, ${t.background});\n") }
+    if !t.text.is_empty() { vars.push("  --ebook-text: ${t.text};\n") }
+    if !t.muted.is_empty() { vars.push("  --ebook-muted: ${t.muted};\n") }
+    if !t.border.is_empty() { vars.push("  --ebook-border: ${t.border};\n") }
+    out.push("[data-bs-theme=\"light\"] {\n$vars}\n")
+    if !t.head_background.is_empty() { out.push("[data-bs-theme=\"light\"] .ebook-content thead th { background: ${t.head_background}; color: ${or(t.head_text, "#ffffff")}; }\n") }
+    out
+}

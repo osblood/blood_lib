@@ -1,0 +1,219 @@
+/// Charts from a fence with TOML: bar, line, pie and radar, and the form with `kind` that figures use.
+namespace docgen
+
+pub struct Series { name: str, values: Vec<f64> }
+pub struct Chart { kind: str, title: str = "", labels: Vec<str> = [], series: Vec<Series> = [], y_label: str = "", max: f64 = 0.0, unit: str = "" }
+
+priv fn number_of(v: toml.Value) -> f64 { match v { .Int(n) => n.to_f64(), .Float(x) => x, _ => 0.0 } }
+priv fn numbers_of(v: toml.Value, name: str) -> Vec<f64> { let out: Vec<f64> = []; for x in v.get_array(name) ?? [] { out.push(number_of(x)) }; out }
+priv fn texts_of(v: toml.Value, name: str) -> Vec<str> { let out: Vec<str> = []; for x in v.get_array(name) ?? [] { if x is .Str(s) { out.push(s.clone()) } }; out }
+
+priv fn read_chart(text: str) -> Option<Chart> {
+    let read: Option<toml.Value> = try toml.parse(text)
+    let .Some(v) = read else { return .None }
+    let c = Chart { kind: v.get_str("type") ?? (v.get_str("kind") ?? "line") }
+    c.title = v.get_str("title") ?? ""
+    c.y_label = v.get_str("y_label") ?? ""
+    c.unit = v.get_str("unit") ?? ""
+    c.labels = texts_of(v, "x")
+    if c.labels.len() == 0 { c.labels = texts_of(v, "labels") }
+    if v.get("max") is .Some(m) { c.max = number_of(m) }
+    for s in v.get_array("series") ?? [] {
+        let values = numbers_of(s, "data")
+        c.series.push(Series { name: s.get_str("name") ?? "", values: if values.len() > 0 { values } else { numbers_of(s, "values") } })
+    }
+    if c.series.len() == 0 { c.series.push(Series { name: "", values: numbers_of(v, "values") }) }
+    if c.labels.len() == 0 { return .None }
+    for s in c.series { if s.values.len() == 0 || (c.kind != "bar" && s.values.len() != c.labels.len()) { return .None } }
+    .Some(c)
+}
+
+priv fn draw_chart(text: str) -> Option<str> {
+    let .Some(c) = read_chart(text) else { return .None }
+    match c.kind { "bar" | "line" => .Some(columns_or_lines(c)), "hbar" => .Some(lying_bars(c)), "pie" => .Some(pie(c)), "radar" => if c.labels.len() < 3 { .None } else { .Some(radar(c)) }, _ => .None }
+}
+
+/// A round step for an axis with about five lines.
+priv fn step_of(most: f64) -> f64 {
+    let p: f64 = 1.0
+    while p * 10.0 <= most { p *= 10.0 }
+    while p > most && p > 0.000001 { p /= 10.0 }
+    for m in [0.1f64, 0.2, 0.25, 0.5, 1.0, 2.0] { if p * m * 5.5 >= most { return p * m } }
+    p * 2.0
+}
+
+pub fn plain_number(x: f64) -> str {
+    let s = std.text.fmt_f64_fixed(x, 2)
+    while s.ends_with("0") { s = s[0..s.len() - 1].clone() }
+    if s.ends_with(".") { s[0..s.len() - 1].clone() } else { s }
+}
+
+priv fn most_of(c: Chart) -> f64 { let m: f64 = 0.0; for s in c.series { for v in s.values { if v > m { m = v } } }; if c.max > 0.0 { c.max } else if m <= 0.0 { 1.0 } else { m } }
+
+pub fn Pen.legend(mut p: Pen, c: Chart, x: f32, y: f32) {
+    if c.series.len() < 2 { return }
+    let at = x
+    for i in 0..c.series.len() {
+        p.box(at, y - 9.0, 11.0, 11.0, 2.0, accent(i), "none")
+        p.words(at + 16.0, y, 12.0, INK, "", c.series[i].name)
+        at += wide(c.series[i].name, 12.0) + 36.0
+    }
+}
+
+priv fn columns_or_lines(c: Chart) -> str {
+    let w: f32 = 720.0
+    let h: f32 = 384.0
+    let p = Pen {}
+    let top: f32 = if c.title.is_empty() { 20.0 } else { 48.0 }
+    if !c.title.is_empty() { p.words(w / 2.0, 26.0, 17.0, INK, " font-weight=\"700\" text-anchor=\"middle\"", c.title) }
+    if c.series.len() > 1 { p.legend(c, 62.0, top + 6.0); top += 24.0 }
+    let step = step_of(most_of(c))
+    let lines = std.f64.ceil(most_of(c) / step - 0.0001)
+    let left: f32 = std.num.max(wide("${plain_number(step * lines)}${c.unit}", 11.0) + 18.0, 40.0)
+    if !c.y_label.is_empty() { left += 18.0 }
+    let bottom = h - 46.0
+    let high = bottom - top
+    let full = (step * lines).to_f32()
+    for i in 0..lines.to_u64() + 1 {
+        let v = step * i.to_f64()
+        let y = bottom - high * v.to_f32() / full
+        p.rule((left, y), (w - 16.0, y), LINE, 1.0)
+        p.words(left - 7.0, y + 4.0, 11.0, MUTED, " text-anchor=\"end\"", "${plain_number(v)}${c.unit}")
+    }
+    if !c.y_label.is_empty() { p.words(13.0, (top + bottom) / 2.0, 12.0, MUTED, " text-anchor=\"middle\" transform=\"rotate(-90 13 ${n2((top + bottom) / 2.0)})\"", c.y_label) }
+    let n = c.labels.len()
+    let room = w - 16.0 - left
+    let slot = room / n.to_f32()
+    let bars = c.kind == "bar"
+    let every: u64 = 1
+    let widest: f32 = 0.0
+    for l in c.labels { widest = std.num.max(widest, wide(l, 11.0)) }
+    // Labels that do not fit get two lines, or every second one is shown.
+    if !bars { while widest + 8.0 > slot * every.to_f32() && every < n { every += 1 } }
+    for i in 0..n {
+        if i % every != 0 { continue }
+        let x = if bars || n == 1 { left + slot * (i.to_f32() + 0.5) } else { left + 12.0 + (room - 24.0) * i.to_f32() / (n - 1).to_f32() }
+        let rows: Vec<str> = if bars { in_lines(c.labels[i], 11.0, slot - 4.0) } else { [c.labels[i].clone()] }
+        for r in 0..std.num.min(rows.len(), 3) { p.words(x, bottom + 16.0 + r.to_f32() * 13.0, 11.0, INK, " text-anchor=\"middle\"", rows[r]) }
+    }
+    for k in 0..c.series.len() {
+        if bars {
+            let bw = slot * 0.8 / c.series.len().to_f32()
+            for i in 0..std.num.min(n, c.series[k].values.len()) {
+                let v = std.num.max(c.series[k].values[i].to_f32(), 0.0)
+                let x = left + slot * (i.to_f32() + 0.1) + bw * k.to_f32()
+                p.box(x, bottom - high * v / full, bw * 0.92, high * v / full, 1.5, accent(k), "none")
+                if c.series.len() == 1 && slot > 30.0 { p.words(x + bw * 0.46, bottom - high * v / full - 5.0, 10.5, MUTED, " text-anchor=\"middle\"", plain_number(c.series[k].values[i])) }
+            }
+        } else {
+            let points: Vec<str> = []
+            let dots = Pen {}
+            for i in 0..n {
+                let x = if n == 1 { left + room / 2.0 } else { left + 12.0 + (room - 24.0) * i.to_f32() / (n - 1).to_f32() }
+                let y = bottom - high * c.series[k].values[i].to_f32() / full
+                points.push("${n2(x)},${n2(y)}")
+                dots.out.push_str("<circle cx=\"${n2(x)}\" cy=\"${n2(y)}\" r=\"3\" fill=\"${accent(k)}\"/>")
+            }
+            p.out.push_str("<polyline points=\"${std.text.join(points, " ")}\" fill=\"none\" stroke=\"${accent(k)}\" stroke-width=\"2.2\"/>")
+            p.out.push_bytes(dots.out)
+        }
+    }
+    p.svg(w, h, 1.0)
+}
+
+priv fn lying_bars(c: Chart) -> str {
+    let w: f32 = 720.0
+    let p = Pen {}
+    let y: f32 = if c.title.is_empty() { 12.0 } else { 44.0 }
+    if !c.title.is_empty() { p.words(w / 2.0, 26.0, 17.0, INK, " font-weight=\"700\" text-anchor=\"middle\"", c.title) }
+    if c.series.len() > 1 { p.legend(c, 16.0, y + 8.0); y += 26.0 }
+    let left: f32 = 60.0
+    for l in c.labels { left = std.num.max(left, wide(l, 12.0) + 26.0) }
+    left = std.num.min(left, 300.0)
+    let room = w - left - 70.0
+    let full = most_of(c).to_f32()
+    for i in 0..c.labels.len() {
+        let high = 18.0 * c.series.len().to_f32()
+        p.words(left - 10.0, y + high / 2.0 + 4.0, 12.0, INK, " text-anchor=\"end\"", c.labels[i])
+        for k in 0..c.series.len() {
+            let v = c.series[k].values[i]
+            let bw = room * std.num.max(v.to_f32(), 0.0) / full
+            p.box(left, y + 18.0 * k.to_f32() + 1.0, bw, 16.0, 1.5, accent(k), "none")
+            p.words(left + bw + 6.0, y + 18.0 * k.to_f32() + 13.0, 11.0, MUTED, "", "${plain_number(v)}${c.unit}")
+        }
+        y += high + 12.0
+    }
+    p.svg(w, y + 6.0, 1.0)
+}
+
+priv fn pie(c: Chart) -> str {
+    let w: f32 = 720.0
+    let h: f32 = 340.0
+    let p = Pen {}
+    if !c.title.is_empty() { p.words(w / 2.0, 26.0, 17.0, INK, " font-weight=\"700\" text-anchor=\"middle\"", c.title) }
+    let values = c.series[0].values.clone()
+    let sum: f64 = 0.0
+    for v in values { sum += std.num.max(v, 0.0) }
+    if sum <= 0.0 { sum = 1.0 }
+    let cx: f32 = 210.0
+    let cy: f32 = 188.0
+    let r: f32 = 128.0
+    let from: f64 = 0.0
+    for i in 0..std.num.min(values.len(), c.labels.len()) {
+        let part = std.num.max(values[i], 0.0) / sum
+        let to = from + part * 6.283185307
+        let a = (cx + r * std.f64.sin(from).to_f32(), cy - r * std.f64.cos(from).to_f32())
+        let b = (cx + r * std.f64.sin(to).to_f32(), cy - r * std.f64.cos(to).to_f32())
+        let big: u64 = if part > 0.5 { 1 } else { 0 }
+        if part > 0.9999 { p.out.push_str("<circle cx=\"${n2(cx)}\" cy=\"${n2(cy)}\" r=\"${n2(r)}\" fill=\"${accent(i)}\"/>") } else { p.out.push_str("<path d=\"M ${n2(cx)} ${n2(cy)} L ${n2(a.0)} ${n2(a.1)} A ${n2(r)} ${n2(r)} 0 $big 1 ${n2(b.0)} ${n2(b.1)} Z\" fill=\"${accent(i)}\" stroke=\"$PAGE\" stroke-width=\"1.5\"/>") }
+        let mid = (from + to) / 2.0
+        if part >= 0.04 { p.words(cx + r * 0.66 * std.f64.sin(mid).to_f32(), cy - r * 0.66 * std.f64.cos(mid).to_f32() + 4.0, 12.0, ON_ACCENT, " font-weight=\"700\" text-anchor=\"middle\"", "${plain_number(std.f64.round(part * 1000.0) / 10.0)}%") }
+        let y = cy - 11.0 * values.len().to_f32() + 22.0 * i.to_f32() + 14.0
+        p.box(400.0, y - 11.0, 13.0, 13.0, 2.0, accent(i), "none")
+        p.words(421.0, y, 13.0, INK, "", c.labels[i])
+        from = to
+    }
+    p.svg(w, h, 1.0)
+}
+
+priv fn radar(c: Chart) -> str {
+    let w: f32 = 720.0
+    let h: f32 = 440.0
+    let p = Pen {}
+    if !c.title.is_empty() { p.words(w / 2.0, 26.0, 17.0, INK, " font-weight=\"700\" text-anchor=\"middle\"", c.title) }
+    let many = c.series.len() > 1
+    let cx: f32 = if many { 290.0 } else { 360.0 }
+    let cy: f32 = 236.0
+    let r: f32 = 150.0
+    let n = c.labels.len()
+    let full = if c.max > 0.0 { c.max } else { std.f64.ceil(most_of(c)) }
+    let rings: u64 = if full <= 10.0 && std.f64.floor(full) == full { full.to_u64() } else { 5 }
+    for l in 1..rings + 1 {
+        let part = l.to_f32() / rings.to_f32()
+        let ps: Vec<str> = []
+        for i in 0..n { let at = spoke(cx, cy, r * part, i, n); ps.push("${n2(at.0)},${n2(at.1)}") }
+        p.out.push_str("<polygon points=\"${std.text.join(ps, " ")}\" fill=\"none\" stroke=\"$LINE\"/>")
+        p.words(cx + 5.0, cy - r * part + 4.0, 10.0, MUTED, "", plain_number(full * part.to_f64()))
+    }
+    for i in 0..n {
+        p.rule((cx, cy), spoke(cx, cy, r, i, n), LINE, 1.0)
+        let at = spoke(cx, cy, r + 14.0, i, n)
+        let how = if at.0 > cx + 20.0 { "" } else if at.0 < cx - 20.0 { " text-anchor=\"end\"" } else { " text-anchor=\"middle\"" }
+        p.words(at.0, at.1 + 4.0, 12.0, INK, how, c.labels[i])
+    }
+    for k in 0..c.series.len() {
+        let ps: Vec<str> = []
+        for i in 0..n {
+            let at = spoke(cx, cy, r * std.num.clamp((c.series[k].values[i] / full).to_f32(), 0.0, 1.2), i, n)
+            ps.push("${n2(at.0)},${n2(at.1)}")
+        }
+        p.out.push_str("<polygon points=\"${std.text.join(ps, " ")}\" fill=\"${accent(k)}\" fill-opacity=\"0.18\" stroke=\"${accent(k)}\" stroke-width=\"2.2\"/>")
+        if many { p.box(560.0, 70.0 + 22.0 * k.to_f32(), 13.0, 13.0, 2.0, accent(k), "none"); p.words(580.0, 81.0 + 22.0 * k.to_f32(), 12.0, INK, "", c.series[k].name) }
+    }
+    p.svg(w, h, 1.0)
+}
+
+priv fn spoke(cx: f32, cy: f32, r: f32, i: u64, n: u64) -> (f32, f32) {
+    let a = 6.283185307 * i.to_f64() / n.to_f64()
+    (cx + r * std.f64.sin(a).to_f32(), cy - r * std.f64.cos(a).to_f32())
+}

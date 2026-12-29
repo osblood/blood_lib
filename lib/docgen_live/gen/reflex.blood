@@ -1,0 +1,38 @@
+/// The calls to hero_reflex that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace reflex
+
+/// tomlflow=canonical OTOML; hflow/jsflow/pyflow=text views
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum DocFormat {
+    Tomlflow,
+    Json,
+    Hflow,
+    Jsflow,
+    Pyflow,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct FlowConvertArgs {
+    pub r#from: DocFormat,
+    pub to: DocFormat,
+    pub content: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct FlowConvertResult {
+    /// "" on error
+    pub content: str = "",
+    /// "<path>: <message> @<line>:<col>"
+    pub errors: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "define")
+pub shareable service DefineCalls {
+    @rpcbin.Op(reads: true)
+    fn flow_convert(req: FlowConvertArgs) -> FlowConvertResult fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_reflex`: a test holds ours against it.
+pub const IDS: [(str, str, str); 1] = [("define", "flow_convert", "ebc8d298b63b86eb")]

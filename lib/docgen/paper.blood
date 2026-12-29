@@ -1,0 +1,79 @@
+/// Fonts for outputs that place every letter themselves: PDF, and pictures of drawings.
+namespace docgen
+
+/// A PDF with the fonts that were asked for so far. A font is read when it is first used.
+pub struct Paper {
+    pub pdf: pdf_writer.Pdf = pdf_writer.Pdf.new()
+    priv faces: Map<str, u64> = Map.new()
+    /// How far the first 256 characters move the pen, for each font; below 0 when the font does not have it.
+    priv widths: Vec<Vec<f32>> = []
+}
+
+pub fn Paper.new() -> Paper { Paper {} }
+
+/// The number of a font, from its file in `assets`.
+pub fn Paper.face(mut p: Paper, file: str) -> u64 needs { assets.Inside } {
+    if p.faces.lookup(file) is .Some(n) { return n }
+    let .Some(font) = pdf_writer.Font.open(assets.bytes(file)) else { return if file == PLAIN { 0 } else { p.face(PLAIN) } }
+    let n = p.pdf.font(font)
+    p.faces.insert(file.clone(), n)
+    let all: Vec<f32> = []
+    for c in 0..256u64 { all.push(p.pdf.advance(n, c.to_u32()) ?? -1.0) }
+    p.widths.push(all)
+    n
+}
+
+const PLAIN: str = "svg_fonts/liberationsans/regular.ttf"
+
+/// How far a character moves the pen, in parts of the size; nothing when the font does not have it.
+pub fn Paper.step(p: Paper, face: u64, c: u32) -> Option<f32> {
+    if c < 256 { let w = p.widths[face][c.to_u64()]; return if w < 0.0 { .None } else { .Some(w / 1000.0) } }
+    if p.pdf.advance(face, c) is .Some(w) { .Some(w / 1000.0) } else { .None }
+}
+
+/// How wide a text is at a size.
+pub fn Paper.wide(p: Paper, text: str, face: u64, size: f32) -> f32 {
+    let sum: f32 = 0.0
+    for c in text.chars() { sum += p.step(face, c) ?? 0.0 }
+    sum * size
+}
+
+/// A text in pieces, each with a font that has its characters. What no font has becomes plain letters, or goes.
+pub fn Paper.pieces(mut p: Paper, text: str, face: u64) -> Vec<(u64, str)> needs { assets.Inside } {
+    let out: Vec<(u64, str)> = []
+    let all = for c in text.chars() { if c >= 32 && p.step(face, c) is .None { break false } } else { true }
+    if all { return [(face, text.clone())] }
+    for c in text.chars() {
+        let own = std.text.from_scalar(c)
+        let (with, shown) = if c < 32 || !(p.step(face, c) is .None) { (face, own) } else {
+            let found: Option<u64> = .None
+            for file in ["svg_fonts/dejavusans/regular.ttf", "book_fonts/JetBrainsMono-Regular.ttf"] {
+                let other = p.face(file)
+                if found is .None && !(p.step(other, c) is .None) { found = .Some(other) }
+            }
+            if found is .Some(n) { (n, own) } else { (face, instead_of(c)) }
+        }
+        if shown.is_empty() { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].0 == with { out[n - 1].1.push(shown) } else { out.push((with, shown)) }
+    }
+    out
+}
+
+/// Plain letters for a character that no font here has.
+priv fn instead_of(c: u32) -> str {
+    match c {
+        0x2705 | 0x2714 => "[x]",
+        0x274C | 0x2716 => "[-]",
+        0x26A0 => "(!)",
+        0x200B | 0x200C | 0x200D | 0xFE0E | 0xFE0F => "",
+        // Pictures of people and things say nothing that the text does not say.
+        c if c >= 0x1F000 && c < 0x1FB00 => "",
+        _ => "?",
+    }
+}
+
+pub fn ink_from(hex: str, otherwise: str) -> pdf_writer.Ink {
+    let c = rgb_of(hex) ?? (rgb_of(otherwise) ?? (0u8, 0u8, 0u8))
+    pdf_writer.Ink { red: c.0, green: c.1, blue: c.2 }
+}

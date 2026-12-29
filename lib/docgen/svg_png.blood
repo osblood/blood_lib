@@ -1,0 +1,91 @@
+/// A drawing as a picture, for programs that do not show SVG. `svg` of Blood fills the forms but knows no text:
+/// here letters are forms too.
+namespace docgen
+
+/// A PNG that is `scale` times as large as the drawing. Nothing when it cannot be made.
+pub fn Drawing.png(d: Drawing, paper: Paper, scale: f32) -> Option<Vec<u8>> {
+    let .Some(p) = d.picture(paper, scale) else { return .None }
+    let png: Option<Vec<u8>> = try image.png_encode(p)
+    png
+}
+
+/// The same as pixels, for a window.
+pub fn Drawing.picture(d: Drawing, paper: Paper, scale: f32) -> Option<image.Image> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${n3(d.w)} ${n3(d.h)}\">")
+    let grads: u64 = 0
+    for m in d.marks {
+        match m {
+            .Fill { path, ink, alpha, holes } => out.push_str("<path d=\"${path_words(path)}\" fill=\"${hex_of(ink.red, ink.green, ink.blue)}\" fill-opacity=\"${n3(alpha)}\"${if holes { " fill-rule=\"evenodd\"" } else { "" }}/>"),
+            .Stroke { path, ink, alpha, width, dash } => {
+                // A dash is cut here, so that it is the same everywhere.
+                let lines = if dash.len() > 0 { dashed(path, dash) } else { path.clone() }
+                out.push_str("<path d=\"${path_words(lines)}\" fill=\"none\" stroke=\"${hex_of(ink.red, ink.green, ink.blue)}\" stroke-opacity=\"${n3(alpha)}\" stroke-width=\"${n3(width)}\" stroke-linejoin=\"round\"/>")
+            },
+            .Shade { path, stops, start, end, radius, .. } => {
+                grads += 1
+                let colours = ""
+                for (at, ink) in stops { colours.push("<stop offset=\"${n3(at)}\" stop-color=\"${hex_of(ink.red, ink.green, ink.blue)}\"/>") }
+                if radius is .Some(r) {
+                    out.push_str("<defs><radialGradient id=\"g$grads\" gradientUnits=\"userSpaceOnUse\" cx=\"${n3(start.0)}\" cy=\"${n3(start.1)}\" r=\"${n3(std.num.max(r.0, r.1))}\">$colours</radialGradient></defs>")
+                } else { out.push_str("<defs><linearGradient id=\"g$grads\" gradientUnits=\"userSpaceOnUse\" x1=\"${n3(start.0)}\" y1=\"${n3(start.1)}\" x2=\"${n3(end.0)}\" y2=\"${n3(end.1)}\">$colours</linearGradient></defs>") }
+                out.push_str("<path d=\"${path_words(path)}\" fill=\"url(#g$grads)\"/>")
+            },
+            .Words { text, face, size, m: own, ink, alpha, gap } => {
+                let x: f32 = 0.0
+                let all: Vec<(Vec<(f32, f32)>, bool)> = []
+                for c in text.chars() {
+                    for part in paper.pdf.outline(face, c) { if part.len() > 1 { all.push(([turned(own, (x + p.0 * size, 0.0 - p.1 * size)) for p in part], true)) } }
+                    x += (paper.step(face, c) ?? 0.0) * size + gap
+                }
+                if all.len() > 0 { out.push_str("<path d=\"${path_words(all)}\" fill=\"${hex_of(ink.red, ink.green, ink.blue)}\" fill-opacity=\"${n3(alpha)}\"/>") }
+            },
+            .Picture { .. } => {},
+        }
+    }
+    out.push_str("</svg>")
+    let (w, h) = (std.num.clamp((d.w * scale).to_u64(), 1, 4000), std.num.clamp((d.h * scale).to_u64(), 1, 6000))
+    let made: Option<svg.Surface> = try svg.render(out.view_of(), w, h)
+    let .Some(s) = made else { return .None }
+    .Some(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: s.pixels.clone() })
+}
+
+priv fn n3(x: f32) -> str { std.text.fmt_f64_fixed(x.to_f64(), 3) }
+
+priv fn path_words(path: Vec<(Vec<(f32, f32)>, bool)>) -> str {
+    let out = std.bytes.Bytes.new()
+    for (points, closed) in path {
+        for i in 0..points.len() { out.push_str("${if i == 0 { "M" } else { "L" }}${std.text.fmt_f64_fixed(points[i].0.to_f64(), 2)} ${std.text.fmt_f64_fixed(points[i].1.to_f64(), 2)}") }
+        if closed { out.push_byte('Z') }
+    }
+    out.to_str() ?? ""
+}
+
+/// Cuts lines in pieces: drawn, left open, drawn.
+priv fn dashed(path: Vec<(Vec<(f32, f32)>, bool)>, dash: Vec<f32>) -> Vec<(Vec<(f32, f32)>, bool)> {
+    let out: Vec<(Vec<(f32, f32)>, bool)> = []
+    for (points, closed) in path {
+        let all = points.clone()
+        if closed && all.len() > 0 { let first = all[0]; all.push(first) }
+        let k: u64 = 0
+        let left = dash[0]
+        let now: Vec<(f32, f32)> = if all.len() > 0 { [all[0]] } else { [] }
+        for i in 1..all.len() {
+            let (a, b) = (all[i - 1], all[i])
+            let long = ((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1)).sqrt()
+            let done: f32 = 0.0
+            while long - done > left && out.len() < 20_000 {
+                done += std.num.max(left, 0.01)
+                let p = (a.0 + (b.0 - a.0) * done / long, a.1 + (b.1 - a.1) * done / long)
+                if k % 2 == 0 { now.push(p); out.push((std.mem.take(mut now), false)) }
+                now = [p]
+                k = (k + 1) % dash.len()
+                left = dash[k]
+            }
+            left -= long - done
+            if k % 2 == 0 { now.push(b) }
+        }
+        if k % 2 == 0 && now.len() > 1 { out.push((now, false)) }
+    }
+    out
+}

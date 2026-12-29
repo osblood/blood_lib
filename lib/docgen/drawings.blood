@@ -1,0 +1,410 @@
+/// Drawings that are written as text in a fence, as SVG.
+///
+/// While one is drawn, its colours are names of roles: the hex colour `#0a0bNN` stands for role NN. At the end each
+/// becomes a colour of the template, or, in an ebook, a name that the page gives one value by day and one by night.
+namespace docgen
+
+/// Whether a fence with this info is drawn. `tomlflow source` is shown as it is.
+pub fn is_drawing(info: str) -> bool {
+    let words = std.text.split_whitespace(info)
+    if words.len() == 0 || words.len() > 1 && words[1] == "source" { return false }
+    match words[0] { "mermaid" | "kanban" | "mindmap" | "chart" | "oschema_diagram" | "tomlflow" => true, _ => false }
+}
+
+pub struct Role { pub name: str, pub light: str, pub dark: str }
+
+priv const ACCENTS: [str; 6] = ["#4C59CE", "#177E72", "#A8730F", "#BB4159", "#7E4BC4", "#52647A"]
+priv const NIGHT_ACCENTS: [str; 6] = ["#8f99f0", "#4fc2b3", "#dcab4c", "#ea8296", "#b490ea", "#96a8be"]
+priv const ACCENT_AT: u64 = 9
+
+/// The roles of a template, in the order of their numbers.
+pub fn roles_of(t: Template) -> Vec<Role> {
+    let d = t.in_dark()
+    let card = if t.dark { or(t.accent, "#2A2A2A") } else { "#FFFFFF" }
+    let out: Vec<Role> = [
+        Role { name: "ink", light: or(t.text, "#1E2733"), dark: d.text.clone() },
+        Role { name: "muted", light: or(t.muted, "#627181"), dark: d.muted.clone() },
+        Role { name: "line", light: or(t.border, "#D8DEE6"), dark: d.border.clone() },
+        Role { name: "surface", light: or(t.accent, "#ECF0F4"), dark: d.accent.clone() },
+        Role { name: "card", light: card, dark: "#21262d" },
+        Role { name: "page", light: or(t.background, "#FFFFFF"), dark: d.background.clone() },
+        Role { name: "primary", light: or(t.primary, "#4C59CE"), dark: or(d.primary, "#8f99f0") },
+        Role { name: "on-ink", light: or(t.background, "#FFFFFF"), dark: d.background.clone() },
+        Role { name: "on-accent", light: if t.dark { "#10141a" } else { "#FFFFFF" }, dark: "#10141a" },
+    ]
+    for i in 0..6 { out.push(Role { name: "accent-$i", light: if t.dark { NIGHT_ACCENTS[i] } else { ACCENTS[i] }, dark: NIGHT_ACCENTS[i] }) }
+    out[ACCENT_AT].light = or(t.primary, ACCENTS[0])
+    out[ACCENT_AT].dark = or(d.primary, NIGHT_ACCENTS[0])
+    out
+}
+
+priv const INK: str = "#0a0b00"
+priv const MUTED: str = "#0a0b01"
+priv const LINE: str = "#0a0b02"
+priv const SURFACE: str = "#0a0b03"
+priv const CARD: str = "#0a0b04"
+priv const PAGE: str = "#0a0b05"
+priv const PRIMARY: str = "#0a0b06"
+priv const ON_INK: str = "#0a0b07"
+priv const ON_ACCENT: str = "#0a0b08"
+priv fn accent(i: u64) -> str { hex_of(10, 11, (ACCENT_AT + i % 6).to_u8()) }
+
+/// The drawing as SVG. Nothing when the text is not understood: then the page shows the text.
+pub fn draw(name: str, text: str, template: Template, themed: bool) -> Vec<str> needs { std.sys.Fs } {
+    if name == "oschema_diagram" { return [coloured(x, roles_of(template), themed) for x in draw_schema(text)] }
+    let made: Option<str> = match name {
+        "mermaid" => draw_mermaid(text, width_of(template)),
+        "kanban" => draw_board(text, width_of(template)),
+        "mindmap" => draw_mindmap(text, width_of(template)),
+        "chart" => draw_chart(text),
+        "tomlflow" => draw_flow(text, width_of(template)),
+        _ => .None,
+    }
+    let .Some(svg) = made else { return [] }
+    [coloured(svg, roles_of(template), themed)]
+}
+
+/// More than this, and the letters of a flow are too small to read on a page.
+priv const WIDE: f32 = 1100.0
+
+/// A flow goes down the page. One with many steps beside each other goes to the right, when that is narrower.
+priv fn draw_flow(text: str, width: f32) -> Option<str> {
+    let .Some(chart) = flow_chart(text) else { return .None }
+    let .Some(down) = draw_mermaid(chart, width) else { return .None }
+    if drawn_width(down) <= WIDE { return .Some(down) }
+    let .Some(right) = draw_mermaid(chart.replace("flowchart TD", "flowchart LR"), width) else { return .Some(down) }
+    .Some(if drawn_width(right) < drawn_width(down) { right } else { down })
+}
+
+priv fn drawn_width(svg: str) -> f32 {
+    let at = svg.find("viewBox=\"") catch { _ => return 0.0 }
+    let all = numbers_in(svg[at + 9..svg.find_from("\"", at + 9) ?? svg.len()])
+    if all.len() == 4 { all[2] } else { 0.0 }
+}
+
+/// How wide the text of a page is, in pixels.
+priv fn width_of(t: Template) -> f32 { std.num.max(page_size(t.page).0 - millimetres(t.left, 25.0) - millimetres(t.right, 25.0), 40.0) * 96.0 / 25.4 }
+
+/// Width and height of a paper in millimetres.
+pub fn page_size(name: str) -> (f32, f32) {
+    match std.text.upper(name.trim()) {
+        "A3" => (297.0, 420.0),
+        "A5" => (148.0, 210.0),
+        "LETTER" | "US-LETTER" => (215.9, 279.4),
+        "LEGAL" | "US-LEGAL" => (215.9, 355.6),
+        _ => (210.0, 297.0),
+    }
+}
+
+/// Gives the roles their colour.
+priv fn coloured(svg: str, roles: Vec<Role>, themed: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(svg.len() + 1024)
+    let i: u64 = 0
+    while i < svg.len() {
+        let at = svg.find_from("#0a0b", i) ?? svg.len()
+        out.push_str(svg[i..at])
+        if at + 7 > svg.len() { out.push_str(svg[at..]); break }
+        let n = (std.enc.hex_nibble(svg.byte(at + 5)) ?? 15).to_u64() * 16 + (std.enc.hex_nibble(svg.byte(at + 6)) ?? 15).to_u64()
+        if n < roles.len() { if themed { out.push_str("var(--mdbk-d-${roles[n].name})") } else { out.push_str(roles[n].light) } } else { out.push_str(svg[at..at + 7]) }
+        i = at + 7
+    }
+    out.to_str() ?? ""
+}
+
+/// The style sheet that gives the colours of drawings their value, when a drawing in `html` asks for them.
+pub fn drawing_colours(t: Template, html: str) -> str {
+    if !html.contains("var(--mdbk-d-") { return "" }
+    let light = ""
+    let dark = ""
+    for r in roles_of(t) {
+        if !html.contains("var(--mdbk-d-${r.name})") { continue }
+        light.push("  --mdbk-d-${r.name}: ${r.light};\n")
+        dark.push("  --mdbk-d-${r.name}: ${r.dark};\n")
+    }
+    ":root {\n$light}\n[data-bs-theme=\"dark\"] {\n$dark}\n"
+}
+
+priv fn ink_of(hex: str, a: f32) -> color.Rgba {
+    let c = rgb_of(hex) ?? (0u8, 0u8, 0u8)
+    color.Rgba { r: color.from_srgb_u8(c.0), g: color.from_srgb_u8(c.1), b: color.from_srgb_u8(c.2), a }
+}
+
+priv fn draw_mermaid(text: str, width: f32) -> Option<str> {
+    if draw_plan(text) is .Some(plan) { return .Some(plan) }
+    let style = mermaid.Style {
+        text: ink_of(INK, 1.0), muted: ink_of(MUTED, 1.0), surface: ink_of(PAGE, 1.0), surface_border: ink_of(LINE, 1.0),
+        node_fill: ink_of(SURFACE, 1.0), node_border: ink_of(PRIMARY, 1.0), line: ink_of(INK, 1.0),
+        cluster_fill: ink_of(SURFACE, 0.45), cluster_border: ink_of(PRIMARY, 0.5), label_bg: ink_of(PAGE, 1.0), max_width: width,
+    }
+    let made: Option<str> = try mermaid.render_svg_bare(text, style)
+    if made is .Some(_) || !text.contains("; ") { return made }
+    // A `;` ends a line of Mermaid. In a sentence it is meant as one.
+    let again: Option<str> = try mermaid.render_svg_bare(text.replace("; ", "#59; "), style)
+    again
+}
+
+/// How wide a text is, about: letters of a sans serif at `size`.
+pub fn wide(text: str, size: f32) -> f32 {
+    let sum: f32 = 0.0
+    for c in text.chars() {
+        sum += if c >= 0x2E80 { 1.0 } else if c >= 128 { 0.6 } else {
+            match c.to_u8() {
+                'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.26,
+                'f' | 't' | 'r' | ' ' | '(' | ')' | '[' | ']' | '-' | '/' | 'I' => 0.32,
+                'm' | 'M' | 'W' | '%' | '@' => 0.87,
+                'w' | 'A' | 'B' | 'C' | 'D' | 'E' | 'G' | 'H' | 'K' | 'N' | 'O' | 'P' | 'Q' | 'R' | 'S' | 'U' | 'V' | 'X' | 'Y' => 0.7,
+                _ => 0.55,
+            }
+        }
+    }
+    sum * size * 1.06
+}
+
+/// Text in lines that are not wider than `room`.
+pub fn in_lines(text: str, size: f32, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in std.text.split_whitespace(text) {
+        let more = if line.is_empty() { word.clone() } else { "$line $word" }
+        if wide(more, size) > room && !line.is_empty() { out.push(line); line = word.clone() } else { line = more }
+    }
+    out.push(line)
+    out
+}
+
+pub fn n2(x: f32) -> str {
+    let s = std.text.fmt_f64_fixed(x.to_f64(), 1)
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
+pub struct Pen { out: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub fn Pen.box(mut p: Pen, x: f32, y: f32, w: f32, h: f32, round: f32, fill: str, stroke: str) {
+    p.out.push_str("<rect x=\"${n2(x)}\" y=\"${n2(y)}\" width=\"${n2(w)}\" height=\"${n2(h)}\" rx=\"${n2(round)}\" fill=\"$fill\" stroke=\"$stroke\"/>")
+}
+/// `how` are more attributes: weight, anchor.
+pub fn Pen.words(mut p: Pen, x: f32, y: f32, size: f32, fill: str, how: str, text: str) {
+    p.out.push_str("<text x=\"${n2(x)}\" y=\"${n2(y)}\" font-size=\"${n2(size)}\" fill=\"$fill\"$how>${esc(text)}</text>")
+}
+pub fn Pen.rule(mut p: Pen, a: (f32, f32), b: (f32, f32), stroke: str, width: f32) {
+    p.out.push_str("<line x1=\"${n2(a.0)}\" y1=\"${n2(a.1)}\" x2=\"${n2(b.0)}\" y2=\"${n2(b.1)}\" stroke=\"$stroke\" stroke-width=\"${n2(width)}\"/>")
+}
+pub fn Pen.svg(p: Pen, w: f32, h: f32, scale: f32) -> str {
+    let size = "width=\"${n2(w * scale)}\" height=\"${n2(h * scale)}\" viewBox=\"0 0 ${n2(w)} ${n2(h)}\""
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" $size font-family=\"Liberation Sans, Helvetica, Arial, sans-serif\">${p.out.to_str() ?? ""}</svg>"
+}
+
+/// What stands in a card or a branch besides its text: `@who #tag ~2h !2026-01-31 !!high [text](link)`.
+pub struct Marks { text: str = "", link: str = "", who: Vec<str> = [], tags: Vec<str> = [], due: str = "", effort: str = "", minutes: u64 = 0, priority: u64 = 0 }
+
+priv fn read_marks(source: str) -> Marks {
+    let m = Marks {}
+    let s = source.clone()
+    let open = s.find("[") ?? s.len()
+    let mid = if open < s.len() { s.find_from("](", open) ?? s.len() } else { s.len() }
+    if mid < s.len() {
+        let end = s.find_from(")", mid) ?? s.len()
+        if end < s.len() { m.link = s[mid + 2..end].trim(); s = "${s[0..open]}${s[open + 1..mid]}${s[end + 1..]}" }
+    }
+    let words: Vec<str> = []
+    for w in std.text.split_whitespace(s) {
+        let clean: str = std.text.trim_matches(w, ",").clone()
+        if w.starts_with("!!") {
+            let p: u64 = match std.text.lower(w[2..]) { "high" | "hi" | "h" | "1" => 1, "med" | "medium" | "m" | "2" => 2, "low" | "lo" | "l" | "3" => 3, _ => 0 }
+            if p > 0 { m.priority = p; continue }
+        } else if w.starts_with("!") && clean.len() >= 9 && is_digit(clean.byte(1)) { m.due = clean[1..].clone(); continue }
+        if w.starts_with("~") && clean.len() > 2 {
+            let unit: f64 = match clean.byte(clean.len() - 1) { 'm' => 1.0, 'h' => 60.0, 'd' => 480.0, 'w' => 2400.0, _ => 0.0 }
+            let n = std.num.parse_f64(clean[1..clean.len() - 1]) ?? -1.0
+            if unit > 0.0 && n >= 0.0 { m.effort = clean[1..].clone(); m.minutes = (n * unit).to_u64(); continue }
+        }
+        if w.starts_with("@") && clean.len() > 1 { m.who.push(clean[1..].clone()); continue }
+        if w.starts_with("#") && clean.len() > 1 && !is_digit(clean.byte(1)) { m.tags.push(clean[1..].clone()); continue }
+        words.push(w.clone())
+    }
+    m.text = std.text.join(words, " ")
+    m
+}
+
+/// The text without `---` options in front.
+priv fn without_options(text: str) -> str {
+    if !text.starts_with("---") { return text.clone() }
+    let end = text.find_from("\n---", 3) catch { _ => return text.clone() }
+    text[end + 4..].clone()
+}
+
+priv fn indent_of(line: str) -> u64 { let n: u64 = 0; while n < line.len() && (line.byte(n) == ' ' || line.byte(n) == '\t') { n += 1 }; n }
+
+pub struct Card { marks: Marks, done: bool, notes: str = "", steps: u64 = 0, steps_done: u64 = 0 }
+pub struct Column { name: str, most: u64 = 0, cards: Vec<Card> = [] }
+
+/// `[x] text`: done or not, and the text.
+priv fn ticked(item: str) -> (bool, str) {
+    if item.starts_with("[x]") || item.starts_with("[X]") { return (true, item[3..].trim()) }
+    if item.starts_with("[ ]") { return (false, item[3..].trim()) }
+    (false, item.clone())
+}
+
+priv fn draw_board(text: str, room: f32) -> Option<str> {
+    let title = ""
+    let columns: Vec<Column> = []
+    for raw in lines_of(without_options(text)) {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("<!--") { continue }
+        if line.starts_with("# ") { title = line[2..].trim(); continue }
+        if line.starts_with("## ") {
+            let name = line[3..].trim()
+            let open = name.rfind("[") ?? 0
+            let most: u64 = if open > 0 && name.ends_with("]") { std.num.parse_u64(name[open + 1..name.len() - 1].trim()) ?? 0 } else { 0 }
+            columns.push(Column { name: if most > 0 { name[0..open].trim() } else { name }, most })
+            continue
+        }
+        if columns.len() == 0 { if line.starts_with("- ") { return .None }; continue }
+        let c = columns.len() - 1
+        let k = columns[c].cards.len()
+        if line.starts_with("- ") || line.starts_with("* ") {
+            let (done, item) = ticked(line[2..].trim())
+            if indent_of(raw) >= 2 && k > 0 { columns[c].cards[k - 1].steps += 1; if done { columns[c].cards[k - 1].steps_done += 1 } } else { columns[c].cards.push(Card { marks: read_marks(item), done }) }
+        } else if line.starts_with(">") && k > 0 { columns[c].cards[k - 1].notes.push(line[1..]) }
+    }
+    if columns.len() == 0 { return .None }
+    let column: f32 = 268.0
+    let step = column + 16.0
+    let per_row = std.num.clamp(std.f32.floor((room / 0.62 - 16.0) / step).to_u64(), 1, columns.len())
+    let p = Pen {}
+    let cards: u64 = 0
+    let minutes: u64 = 0
+    for c in columns { cards += c.cards.len(); for k in c.cards { minutes += k.marks.minutes } }
+    p.words(16.0, 32.0, 19.0, INK, " font-weight=\"700\"", title)
+    p.words(16.0, 50.0, 10.5, MUTED, "", if minutes > 0 { "$cards cards · Σ ${spent(minutes)}" } else { "$cards cards" })
+    let top: f32 = 70.0
+    let i: u64 = 0
+    while i < columns.len() {
+        let bottom = top + 60.0
+        for k in i..std.num.min(i + per_row, columns.len()) {
+            let x = 16.0 + (k - i).to_f32() * step
+            let inner = Pen {}
+            let y = top + 38.0
+            for card in columns[k].cards { y = inner.card(card, x + 10.0, y, column - 20.0) + 8.0 }
+            if columns[k].cards.len() == 0 { inner.words(x + 12.0, y + 12.0, 11.0, MUTED, " font-style=\"italic\"", "empty"); y += 24.0 }
+            p.box(x, top, column, y - top + 4.0, 10.0, SURFACE, "none")
+            p.box(x, top, column, 3.0, 1.5, accent(k), "none")
+            p.words(x + 12.0, top + 23.0, 12.5, INK, " font-weight=\"700\" letter-spacing=\"0.4\"", std.text.upper(columns[k].name))
+            let n = columns[k].cards.len()
+            let count = if columns[k].most > 0 { "$n/${columns[k].most}" } else { "$n" }
+            p.words(x + column - 14.0, top + 23.0, 10.5, if columns[k].most > 0 && n > columns[k].most { accent(3) } else { MUTED }, " text-anchor=\"end\"", count)
+            p.out.push_bytes(inner.out)
+            bottom = std.num.max(bottom, y + 4.0)
+        }
+        top = bottom + 22.0
+        i += per_row
+    }
+    let w = 32.0 + per_row.to_f32() * step - 16.0
+    .Some(p.svg(w, top - 6.0, std.num.min(1.0, room / w)))
+}
+
+/// `2h`, `3d`, `90m`.
+priv fn spent(minutes: u64) -> str { if minutes % 480 == 0 { "${minutes / 480}d" } else if minutes % 60 == 0 { "${minutes / 60}h" } else { "${minutes}m" } }
+
+/// Draws a card, and gives where it ends.
+pub fn Pen.card(mut p: Pen, c: Card, x: f32, y: f32, w: f32) -> f32 {
+    let inside = w - 29.0
+    let title = in_lines(c.marks.text, 13.0, inside)
+    let notes: Vec<str> = if c.notes.is_empty() { [] } else { in_lines(c.notes, 11.0, inside) }
+    let chips: Vec<(str, str)> = []
+    if !c.marks.due.is_empty() { chips.push(("⚑ ${c.marks.due}", MUTED)) }
+    if !c.marks.effort.is_empty() { chips.push(("~${c.marks.effort}", MUTED)) }
+    if c.steps > 0 { chips.push(("☑ ${c.steps_done}/${c.steps}", MUTED)) }
+    for t in c.marks.tags { chips.push(("#$t", accent(hash_of(t)))) }
+    for a in c.marks.who { chips.push(("@$a", accent(hash_of(a)))) }
+    let body = Pen {}
+    let at = y + 9.0
+    for l in title { at += 17.0; body.words(x + 17.0, at, 13.0, if c.done { MUTED } else { INK }, if c.done { " font-weight=\"600\" text-decoration=\"line-through\"" } else { " font-weight=\"600\"" }, l) }
+    for i in 0..std.num.min(notes.len(), 2) { at += 15.0; body.words(x + 17.0, at, 11.0, MUTED, "", if i == 1 && notes.len() > 2 { "${notes[i]}…" } else { notes[i].clone() }) }
+    let cx = x + 17.0
+    if chips.len() > 0 { at += 20.0 }
+    for (text, ink) in chips {
+        let cw = wide(text, 10.0) + 8.0
+        if cx + cw > x + w - 8.0 && cx > x + 17.0 { cx = x + 17.0; at += 16.0 }
+        body.words(cx, at, 10.0, ink, " font-weight=\"600\"", text)
+        cx += cw
+    }
+    let end = at + 11.0
+    p.box(x, y, w, end - y, 8.0, CARD, LINE)
+    if c.marks.priority > 0 { p.box(x + 6.0, y + 8.0, 3.5, end - y - 16.0, 1.7, accent(match c.marks.priority { 1 => 3, 2 => 2, _ => 5 }), "none") }
+    p.out.push_bytes(body.out)
+    end
+}
+
+priv fn hash_of(s: str) -> u64 { let h: u64 = 7; for i in 0..s.len() { h = (h * 31 + s.byte(i).to_u64()) % 1000003 }; h }
+
+pub struct Branch { marks: Marks, depth: u64, inner: Vec<Branch> = [], indent: u64 = 0 }
+
+/// The lines below `at` that are deeper than `indent`, as branches.
+priv fn branches(lines: Vec<(u64, str)>, mut at: u64, indent: i64, depth: u64) -> Vec<Branch> {
+    let out: Vec<Branch> = []
+    while at < lines.len() && lines[at].0.to_i64() > indent {
+        let (mine, text) = lines[at].clone()
+        at += 1
+        let inner = branches(lines, mut at, mine.to_i64(), depth + 1)
+        out.push(Branch { marks: read_marks(text), depth, inner })
+    }
+    out
+}
+
+priv fn draw_mindmap(text: str, room: f32) -> Option<str> {
+    let root = Marks { text: "mindmap" }
+    let lines: Vec<(u64, str)> = []
+    for raw in lines_of(without_options(text)) {
+        let line = raw.trim()
+        if line.starts_with("# ") { root = read_marks(line[2..].trim()) } else if line.starts_with("- ") || line.starts_with("* ") { lines.push((indent_of(raw), line[2..].trim())) }
+    }
+    if lines.len() == 0 && root.text == "mindmap" { return .None }
+    let at: u64 = 0
+    let tree = Branch { marks: root, depth: 0, inner: branches(lines, mut at, -1, 1) }
+    let p = Pen {}
+    let right: f32 = 0.0
+    let h = p.branch(tree, 24.0, 24.0, 0, mut right)
+    let w = right + 24.0
+    .Some(p.svg(w, h + 48.0, std.num.min(1.0, room / w)))
+}
+
+priv fn more_of(m: Marks) -> str {
+    let parts: Vec<str> = []
+    for a in m.who { parts.push("@$a") }
+    if !m.effort.is_empty() { parts.push("~${m.effort}") }
+    if !m.due.is_empty() { parts.push("⚑ ${m.due}") }
+    if m.priority > 0 { parts.push(match m.priority { 1 => "!!high", 2 => "!!med", _ => "!!low" }) }
+    for t in m.tags { parts.push("#$t") }
+    std.text.join(parts, " · ")
+}
+
+/// Draws a branch with its top at `y`, and gives how high it is with all below it.
+pub fn Pen.branch(mut p: Pen, b: Branch, x: f32, y: f32, nth: u64, mut right: f32) -> f32 {
+    let more = more_of(b.marks)
+    let w = std.num.max(wide(b.marks.text, 13.0) * 1.08, wide(more, 9.5)) + 26.0
+    let h: f32 = if more.is_empty() { 30.0 } else { 42.0 }
+    right = std.num.max(right, x + w)
+    let next = Pen {}
+    let ends: Vec<f32> = []
+    let below: f32 = 0.0
+    for i in 0..b.inner.len() {
+        if i > 0 { below += 10.0 }
+        let n = if b.depth == 0 { i } else { nth }
+        let ih = next.branch(b.inner[i], x + w + 56.0, y + below, n, mut right)
+        ends.push(y + below + ih / 2.0)
+        below += ih
+    }
+    let all = std.num.max(below, h)
+    let mid = y + all / 2.0
+    for i in 0..ends.len() {
+        let c = accent(if b.depth == 0 { i } else { nth })
+        p.out.push_str("<path d=\"M ${n2(x + w)} ${n2(mid)} C ${n2(x + w + 31.0)} ${n2(mid)} ${n2(x + w + 25.0)} ${n2(ends[i])} ${n2(x + w + 56.0)} ${n2(ends[i])}\" fill=\"none\" stroke=\"$c\" stroke-opacity=\"0.55\" stroke-width=\"1.7\"/>")
+    }
+    let (fill, stroke, ink) = match b.depth { 0 => (INK, "none", ON_INK), 1 => (accent(nth), "none", ON_ACCENT), 2 => (SURFACE, "none", INK), _ => (CARD, accent(nth), INK) }
+    p.box(x, mid - h / 2.0, w, h, 9.0, fill, stroke)
+    p.words(x + 13.0, if more.is_empty() { mid + 4.7 } else { mid - 3.0 }, 13.0, ink, if b.depth < 3 { " font-weight=\"600\"" } else { "" }, b.marks.text)
+    if !more.is_empty() { p.words(x + 13.0, mid + 12.0, 9.5, if b.depth < 2 { ink } else { MUTED }, "", more) }
+    p.out.push_bytes(next.out)
+    all
+}

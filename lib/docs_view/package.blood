@@ -1,0 +1,14 @@
+/// `docs_view`: shows a book of `docbook` in a window, drawn by the program itself, without a browser. How: README.md.
+Package {
+    name: "docs_view"
+    // The window is native code of `ui`. No symbols of its own.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "ui_debug", source: .Path { path: "../ui_debug" }, allow_ffi: true }
+        Dep { name: "docgen", source: .Path { path: "../docgen" }, caps: [.Fs, .Clock], allow_ffi: true }
+        Dep { name: "docgen_assets", source: .Path { path: "../docgen_assets" }, allow_ffi: true }
+        Dep { name: "docbook", source: .Path { path: "../docbook" }, caps: [.Fs, .Clock], allow_ffi: true }
+    ]
+}

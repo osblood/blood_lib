@@ -1,0 +1,127 @@
+/// `!!forge_*`: what people did on the forge, as pages. hero_forge_api makes them, from a snapshot that it has.
+namespace docgen
+
+/// What is asked of `report_md` there. Empty or nothing: what the service takes by itself.
+pub struct ForgeAsk {
+    /// `all`, `group` or `user`.
+    pub scope: str
+    /// Of the group or the person.
+    pub name: str = ""
+    /// Also the pages below it.
+    pub book: bool = false
+    pub days: Option<i64> = .None
+    pub start: str = ""
+    pub end: str = ""
+    pub snapshot: str = ""
+    pub title: str = ""
+    pub overview: str = ""
+}
+
+priv const FORGE: [str; 7] = ["forge_report", "forge_team", "forge_repos", "forge_groups", "forge_group", "forge_users", "forge_user"]
+
+priv fn forge_ask(name: str, args: Args) -> ForgeAsk fails { Trouble } {
+    args.only(["days", "start", "end", "snapshot", "name", "title", "overview", "group", "user"])?
+    let (group, user) = (args.get("group"), args.get("user"))
+    if !group.is_empty() && !is_one_of(name, ["forge_group", "forge_users"]) { fail trouble("group: does not apply to !!$name") }
+    if !user.is_empty() && name != "forge_user" { fail trouble("user: only applies to !!forge_user") }
+    if name == "forge_group" && group.is_empty() { fail trouble("missing group:<name>") }
+    if name == "forge_user" && user.is_empty() { fail trouble("missing user:<forge login>") }
+    let ask = ForgeAsk { scope: if !user.is_empty() { "user" } else if !group.is_empty() { "group" } else { "all" }, name: if user.is_empty() { group } else { user } }
+    ask.book = !is_one_of(name, ["forge_team", "forge_group", "forge_user"])
+    let days = args.get("days")
+    if !days.is_empty() { ask.days = .Some(std.num.parse_i64(days) catch { _ => fail trouble("days:$days is not a number") }) }
+    ask.start = args.get("start")
+    ask.end = args.get("end")
+    ask.snapshot = args.get("snapshot")
+    ask.title = args.get("title")
+    ask.overview = args.get("overview")
+    ask
+}
+
+/// Whether a macro shows this page of the report.
+priv fn forge_keeps(name: str, path: str) -> bool {
+    if !path.ends_with(".md") { return false }
+    match name {
+        "forge_report" => true,
+        "forge_team" => path == "00_overview.md",
+        "forge_repos" => path == "05_repositories.md",
+        "forge_groups" | "forge_group" => path.starts_with("10_groups/"),
+        _ => path.starts_with("20_people/"),
+    }
+}
+
+priv fn forge_pages(name: str, args: Args, page: str) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    let files = Elsewhere.forge_report(forge_ask(name, args)?) catch { Trouble { text } => fail trouble("$text (a snapshot must cover the period: see snapshot_list and snapshot_collect of hero_forge_api_server)") }
+    let kept: Vec<str> = [f.0.clone() for f in files if forge_keeps(name, f.0)]
+    if kept.len() == 0 { fail trouble("the report has no page for this macro (is the group or person in the period of the snapshot?)") }
+    let title = or(args.get("name").trim(), match name { "forge_groups" => "Groups", "forge_users" => "People", _ => "Forge activity" })
+    let prefix = slug(title, "forge")
+    let out: Vec<Extra> = []
+    let alone = kept.len() == 1
+    let folder = if alone { folder_of(page) } else { chapter(page, title)? }
+    if !alone {
+        let (start, end) = forge_period(files)
+        out.push(Extra { path: "$folder/00_$prefix.md", content: "# $title\n\n${if start.is_empty() { "Forge activity." } else { "Forge activity $start to $end." }}\n", had_heading: false })
+    }
+    for (path, text) in files {
+        if !kept.contains(path) { continue }
+        let to = forge_name(path, prefix)
+        out.push(Extra { path: if alone { "$folder/${stem_of(page)}__${to.replace("/", "_")}" } else { "$folder/$to" }, content: forge_text(text, path, kept, files, prefix), had_heading: true })
+    }
+    out
+}
+
+/// The first and the last day, as the first page that says them has it.
+priv fn forge_period(files: Vec<(str, str)>) -> (str, str) {
+    for (path, text) in files {
+        if !path.ends_with(".md") { continue }
+        let words = std.text.split_whitespace(text)
+        for i in 0..words.len() {
+            if i + 2 < words.len() && is_day(words[i]) && is_one_of(words[i + 1], ["to", "–", "-", "→"]) && is_day(words[i + 2]) { return (words[i][0..10].clone(), words[i + 2][0..10].clone()) }
+        }
+    }
+    ("", "")
+}
+
+/// `2026-01-31`, also with a point or a comma behind it.
+priv fn is_day(w: str) -> bool {
+    if w.len() < 10 || (w.len() > 10 && is_alnum(w.byte(10))) { return false }
+    for i in 0..10u64 { if (i == 4 || i == 7) != (w.byte(i) == '-') || (i != 4 && i != 7 && !is_digit(w.byte(i))) { return false } }
+    true
+}
+
+/// Names of files are unique in a book, so each has the name of the chapter: `20_people/01_a-b.md` is
+/// `20_people/01_<chapter>_a_b.md`.
+pub fn forge_name(path: str, prefix: str) -> str {
+    let stem = stem_of(path)
+    let mid = stem.find("_") ?? 0
+    let name = "${stem[0..mid]}_${prefix}_${slug(stem[if mid == 0 { 0 } else { mid + 1 }..], "page")}.md"
+    let dir = folder_of(path)
+    if dir.is_empty() || dir == "." { name } else { "$dir/$name" }
+}
+
+/// The charts go in the page. A link leads to the page by its new name, or is only its words when that page is not in the book.
+pub fn forge_text(text: str, path: str, kept: Vec<str>, files: Vec<(str, str)>, prefix: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let open = text.find_from("[", i) ?? text.len()
+        let picture = open > i && open < text.len() && text.byte(open - 1) == '!'
+        out.push(text[i..if picture { open - 1 } else { open }])
+        if open == text.len() { break }
+        let shut = text.find_from("]", open) ?? text.len()
+        let end = if shut + 1 < text.len() && text.byte(shut + 1) == '(' { text.find_from(")", shut) ?? text.len() } else { text.len() }
+        if end == text.len() { out.push(text[if picture { open - 1 } else { open }..open + 1]); i = open + 1; continue }
+        let (words, to) = (text[open + 1..shut].clone(), text[shut + 2..end].clone())
+        i = end + 1
+        let there = std.path.normalize(std.path.join(folder_of(path), to))
+        if picture && to.ends_with(".svg") && !is_external(to) {
+            let svg = ""
+            for (p, content) in files { if p == there { svg = content.clone() } }
+            out.push(if svg.is_empty() { words } else { "![$words](${data_uri(std.bytes.of_str(svg), "image/svg+xml")})" })
+        } else if !picture && to.ends_with(".md") && !is_external(to) {
+            out.push(if kept.contains(there) { "[$words](${base_name(forge_name(there, prefix))})" } else { words })
+        } else { out.push("${if picture { "!" } else { "" }}[$words]($to)") }
+    }
+    out
+}

@@ -32,7 +32,7 @@ priv fn run_seen<S, Msg: std.Clone + std.Storable>(a: command_line.Debug, title:
     let probe = Probe.new(a, theme)
     scope {
         let task = fork { ui_debug_api.debug.serve(asks, answers, turns, server) }
-        go_round(mut probe, asks, answers, mut sh, ui.Size { w, h }, mut state, watch, draw, on, { mut _s => Turn {} })
+        go_round(mut probe, asks, answers, mut sh, ui.Size { w, h }, mut state, watch, draw, on, { mut _s, move _news => Turn {} })
         asks.close()
         answers.close()
         std.tasks.Task.cancel(move task)
@@ -46,12 +46,67 @@ pub struct Turn {
     pub changed: bool = false
     /// Input that nobody gave, for after the drawing: a wheel far down shows the end of what was just added.
     pub then: Option<ui.Input> = .None
+    /// What only the window can do. When something is asked here that has an answer, the next round comes at once, with it.
+    pub wish: Wish = Wish {}
+}
+
+/// A text of which the width is asked.
+pub struct Measure { pub text: str, pub size: f32, pub face: u8 }
+/// 4 bytes for each pixel.
+pub struct Pixels { pub rgba: Vec<u8>, pub wide: u64, pub high: u64 }
+/// A font for a face of its own, `ui.FACE_USER` or above: the first of these files or families that is there.
+pub struct Font { pub face: u8, pub sources: Vec<str>, pub weight: u8 = 0 }
+
+pub struct Wish {
+    pub measure: Vec<Measure> = []
+    pub images: Vec<Pixels> = []
+    /// Images that are not drawn any more.
+    pub release: Vec<ui.ImageId> = []
+    pub fonts: Vec<Font> = []
+    /// For the clipboard.
+    pub copy: Option<str> = .None
+    pub theme: Option<ui.tokens.Theme> = .None
+}
+
+/// What a round begins with: the size of the window in points, the pixels to a point, and the answers to the `Wish` of
+/// the round before, in the same order.
+pub struct News { pub w: f32, pub h: f32, pub scale: f32 = 1.0, pub widths: Vec<f32> = [], pub images: Vec<ui.ImageId> = [] }
+
+/// One round, and as many more as it takes until nothing is asked that has an answer.
+priv fn take_turns<S>(mut sh: ui.Window, w: f32, h: f32, mut state: S, turn: |mut S, move News| -> Turn from {}) -> Turn needs { ui.WindowHost } {
+    let pixels = sh.pixel_size()
+    let scale: f32 = if pixels.w > 0 && w > 0.0 { std.num.clamp(pixels.w.to_f32() / w, 1.0, 4.0) } else { 1.0 }
+    let widths: Vec<f32> = []
+    let images: Vec<ui.ImageId> = []
+    let out = Turn {}
+    for _ in 0..12u64 {
+        let t = turn(mut state, News { w, h, scale, widths: std.mem.replace(mut widths, []), images: std.mem.replace(mut images, []) })
+        if t.changed { out.changed = true }
+        if t.then is .Some(e) { out.then = .Some(e.clone()) }
+        for f in t.wish.fonts { for name in f.sources { if sh.font(f.face, name, f.weight) { break } } }
+        for i in t.wish.release { sh.release_image(i) }
+        if t.wish.copy is .Some(text) { let _ = sh.clipboard_write(text) }
+        if t.wish.theme is .Some(x) { let _ = sh.set_theme(x) }
+        if t.wish.measure.len() == 0 && t.wish.images.len() == 0 { break }
+        // The window draws no text under 6 points, and measures it as 6.
+        for m in t.wish.measure { let real = std.num.max(m.size, 6.0); widths.push(sh.measure_text(m.text, real, m.face, "") * m.size / real) }
+        for p in t.wish.images { images.push(sh.upload_image(p.rgba, p.wide, p.high)) }
+    }
+    out
 }
 
 /// The same for a program with work beside its window, that other tasks do. `turn` runs in each round, and says whether
 /// what is shown changed: there it takes in what those tasks found. `watch` comes from `rpcbin.stop_signals()`, called
 /// before the first `fork`. With or without `--debug`.
 pub fn run_with<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, theme: ui.tokens.Theme, watch: std.sys.SignalWatcher, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {}) -> u8
+    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    run_with_window(title, w, h, theme, watch, mut state, draw, on, { mut s, move _news => turn(mut s) })
+}
+
+/// `run_with` for a program that lays out text or shows pictures by itself: `turn` hears the size of the window, and can ask
+/// it for `Wish`: how wide words are, room for a picture, the clipboard.
+pub fn run_with_window<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, theme: ui.tokens.Theme, watch: std.sys.SignalWatcher, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S, move News| -> Turn from {}) -> u8
     needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let debug = command_line.debug_of(std.os.args(), std.text.replace(title.lower(), " ", "_"))
@@ -78,14 +133,15 @@ pub fn run_with<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, th
 }
 
 /// `go_round` without the debug side.
-priv fn rounds<S, Msg: std.Clone + std.Storable>(mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {})
+priv fn rounds<S, Msg: std.Clone + std.Storable>(mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S, move News| -> Turn from {})
     needs { ui.WindowHost, std.sys.Signals }
 {
     let scene = ui.Scene.new<Msg>(first.w, first.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let open = true
     while open {
-        let t = turn(mut state)
+        let (wide, high) = (scene.vp().w, scene.vp().h)
+        let t = take_turns(mut sh, wide, high, mut state, turn)
         if t.changed { scene.invalidate() }
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
@@ -97,14 +153,15 @@ priv fn rounds<S, Msg: std.Clone + std.Storable>(mut sh: ui.Window, first: ui.Si
 }
 
 /// Drawing, the debug side and input, in turn, until the window closes or the program is told to stop.
-priv fn go_round<S, Msg: std.Clone + std.Storable>(mut probe: Probe, asks: std.sync.Channel<ui_debug_api.debug.Ask>, answers: std.sync.Channel<ui_debug_api.debug.Answer>, mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {})
+priv fn go_round<S, Msg: std.Clone + std.Storable>(mut probe: Probe, asks: std.sync.Channel<ui_debug_api.debug.Ask>, answers: std.sync.Channel<ui_debug_api.debug.Answer>, mut sh: ui.Window, first: ui.Size, mut state: S, watch: std.sys.SignalWatcher, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S, move News| -> Turn from {})
     needs { ui.WindowHost, std.sys.Signals }
 {
     let scene = ui.Scene.new<Msg>(first.w, first.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let open = true
     while open {
-        let t = turn(mut state)
+        let (wide, high) = (scene.vp().w, scene.vp().h)
+        let t = take_turns(mut sh, wide, high, mut state, turn)
         if t.changed { scene.invalidate() }
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
