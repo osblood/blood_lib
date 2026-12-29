@@ -49,3 +49,10 @@ test "links and the outline name the right pages" {
     assert text.contains("/Parent 7 0 R /Dest [4 0 R /XYZ null 100 null] /Next 9 0 R >>")
     assert text.contains("/Title <FEFF00E9>")
 }
+
+test "what is not a WOFF2 file is no font" {
+    assert Font.from_web([1, 2, 3]) is .None
+    let b = [0u8 for _ in 0..60]
+    b[0] = 0x77; b[1] = 0x4F; b[2] = 0x46; b[3] = 0x32; b[13] = 3
+    assert Font.from_web(b) is .None
+}

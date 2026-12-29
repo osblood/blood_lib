@@ -1,2 +1,2 @@
 /// Writes PDF files: text in embedded fonts, forms, pictures, links and an outline. And reads the fonts for that.
-Package { name: "pdf_writer" }
+Package { name: "pdf_writer", deps: [Dep { name: "brotli", source: .Blood }] }
