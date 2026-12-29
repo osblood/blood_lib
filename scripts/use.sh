@@ -4,7 +4,7 @@
 #   use.sh REPO          fills REPO/lib with the libraries that its workspace.blood names as "lib/..."
 #   use.sh REPO check    fails when lib/ is not what blood_lib has committed
 #   use.sh REPO pin      writes in REPO/lib.rev which commit of blood_lib this is; it must be pushed
-# It takes what lies in blood_lib, on any branch, also when that is not committed. LIB_REV=<commit>
+# It first brings blood_lib up to date (newest.sh), then takes what lies there, on any branch, also when that is not committed. LIB_REV=<commit>
 # takes that commit, and LIB_REV=pinned the one in lib.rev.
 # A repo can have libraries of its own in lib/ too: it names them in REPO/lib.own, one on a line, and has
 # them in Git. Those are never taken from here, never compared, and never removed.
@@ -84,6 +84,10 @@ take() {
 }
 case ${2:-fill} in
 fill)
+    if [ -z "$rev" ]; then
+        "$from/scripts/newest.sh" "$from"
+        if grep -qE "^(poraui|hero)(_|$)" <<< "$names"; then "$from/scripts/newest.sh" "$poraui_dir"; fi
+    fi
     mkdir -p "$lib"
     touch "$lib/.from"
     mirrors=()

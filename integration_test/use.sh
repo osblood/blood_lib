@@ -64,4 +64,17 @@ rm -rf lib/ours lib.own; edit 's/, "lib\/ours"//'
 # A lib/ that somebody made is never written over.
 rm -rf lib; mkdir -p lib/mine; touch lib/mine/x
 m libs > /dev/null 2>&1 && bad "it wrote over a lib/ of ours"; [ -e lib/mine/x ] || bad "a file is lost"
+# What is newer on the Forge comes in by itself. Not over open work, not with LIB_NEWEST=0, not with LIB_REV.
+rm -rf lib; git clone -q --bare ../blood_lib ../forge.git; branch=$(g branch --show-current)
+g remote set-url origin "$at/forge.git"; g fetch -q; g branch -q -u "origin/$branch"
+git clone -q ../forge.git ../other; o() { git -C ../other -c user.name=test -c user.email=test@localhost "$@"; }
+newer() { echo "// $1" >> ../other/lib/rpcbin/proto.blood; o commit -qam "$1"; o push -q; }
+has() { grep -q "// $1" lib/rpcbin/proto.blood; }
+newer one; m libs LIB_NEWEST=0; ! has one || bad "LIB_NEWEST=0 took it"
+m libs LIB_REV="$first"; ! has one || bad "LIB_REV took it"
+m libs LIB_NEWEST=1 > /dev/null; has one || bad "the newest is not taken"
+newer two; echo "// open" >> ../blood_lib/README.md
+out=$(m libs LIB_NEWEST=1 2>&1); [[ $out == *"1 commits behind"* ]] && ! has two || bad "over open work: $out"
+g checkout -q -- README.md; g remote set-url origin "$at/nowhere.git"
+out=$(m libs LIB_NEWEST=1 2>&1) || bad "it does not build without the Forge"; [[ $out == *"cannot ask"* ]] || bad "it said: $out"
 echo "ok: a repo gets its libraries"

@@ -2,11 +2,14 @@
 
 | You want | Command |
 |---|---|
-| what lies next to you, on any branch, also what is not committed | `make build` |
+| the newest of the branch that lies next to you, with what is not committed there | `make build` |
+| the same, without asking the Forge | `make build LIB_NEWEST=0` |
 | `blood_lib` on a certain branch, and up to date | `make build LIB_BRANCH=development` |
 | the same, and make the branch when the Forge does not have it | `make build LIB_BRANCH=my_idea LIB_FORCE=1` |
 | exactly what this repo was pushed with | `make build LIB_REV=pinned` |
 | a certain commit | `make build LIB_REV=<commit>` |
+
+**Every build takes the newest `blood_lib` first** (`scripts/newest.sh`), at most once in 5 minutes. When somebody has open work in it, nothing is changed there and the build says how far behind it is. Without network it builds with what is here.
 
 These go with every target. To have a repo always use one branch, write `LIB_BRANCH ?= development` above `include lib.mk` in its Makefile.
 
