@@ -23,8 +23,51 @@ if [ -d "$lib" ] && [ ! -e "$lib/.from" ] && [ -n "$(ls -A "$lib" | while read -
     echo "$lib has files that are not from blood_lib: move them first" >&2; exit 1
 fi
 here() { git -C "$from" "$@"; }
+poraui_dir=${PORAUI_DIR:-$(cd "$from/.." && pwd)/poraui}
+poraui_git() { git -C "$poraui_dir" "$@"; }
+# Map lib/<name> -> "<ref>:<path>" in ../poraui, or empty if this is a blood_lib package.
+#   hero_*   -> legacy v0.2.0 hero.* namespace (branch v0.2.0-blood-0.0.26)
+#   poraui_* -> current poraui.* namespace (branch development / HEAD)
+poraui_spec() {
+    case "$1" in
+        hero_core)      echo "v0.2.0-blood-0.0.26:packages/core" ;;
+        hero_theme)     echo "v0.2.0-blood-0.0.26:packages/theme" ;;
+        hero)           echo "v0.2.0-blood-0.0.26:packages/components" ;;
+        hero_scene)     echo "v0.2.0-blood-0.0.26:packages/scene" ;;
+        hero_capture)   echo "v0.2.0-blood-0.0.26:packages/headless" ;;
+        poraui_core)    echo "HEAD:bindings/blood/packages/core" ;;
+        poraui_theme)   echo "HEAD:bindings/blood/packages/theme" ;;
+        poraui)         echo "HEAD:bindings/blood/packages/components" ;;
+        poraui_scene)   echo "HEAD:bindings/blood/packages/scene" ;;
+        poraui_capture) echo "HEAD:bindings/blood/packages/headless" ;;
+        *)              echo "" ;;
+    esac
+}
+ensure_poraui() {
+    [ -d "$poraui_dir/.git" ] || lab repo pull blood_code/poraui
+    [ -d "$poraui_dir/.git" ] || { echo "poraui is not in $poraui_dir: run lab repo pull blood_code/poraui" >&2; exit 1; }
+}
 # take NAME FOLDER [REV]: one library as it lies there, or of a commit
 take() {
+    local pspec
+    pspec=$(poraui_spec "$1")
+    if [ -n "$pspec" ]; then
+        ensure_poraui
+        mkdir -p "$2"
+        local pref=${pspec%%:*} ppath=${pspec#*:}
+        if [ "$pref" = "HEAD" ] && [ -f "$poraui_dir/$ppath/package.blood" ]; then
+            mirrors+=("$poraui_dir/$ppath" "$2")
+        else
+            poraui_git rev-parse --verify -q "$pref" >/dev/null || poraui_git fetch -q origin "$pref:$pref" 2>/dev/null || true
+            poraui_git cat-file -e "$pref:$ppath" 2>/dev/null || { echo "poraui has no $ppath at $pref" >&2; exit 1; }
+            local new=$lib/.new
+            rm -rf "$new"; mkdir -p "$new"
+            poraui_git archive "$pref:$ppath" | tar -x -C "$new"
+            "$from/scripts/mirror.py" --read-only "$new" "$2"
+            rm -rf "$new"
+        fi
+        return
+    fi
     mkdir -p "$2"
     if [ -n "${3:-}" ]; then
         here cat-file -e "$3:lib/$1" 2>/dev/null || { echo "blood_lib has no lib/$1 at $3 (fetch it first?)" >&2; exit 1; }
@@ -52,6 +95,16 @@ fill)
     ;;
 check)
     for n in $names; do
+        pspec=$(poraui_spec "$n")
+        if [ -n "$pspec" ]; then
+            ensure_poraui
+            pref=${pspec%%:*} ppath=${pspec#*:}
+            poraui_git cat-file -e "$pref:$ppath" 2>/dev/null || { echo "lib/$n ($ppath) is not committed in poraui ($pref)" >&2; exit 1; }
+            there=$(poraui_git ls-tree -r --name-only "$pref:$ppath" | sort)
+            ours=$(cd "$lib/$n" 2>/dev/null && find . -type f | sed 's|^\./||' | sort) || true
+            [ "$there" = "$ours" ] || { echo "lib/$n has other files than poraui ($pref) has committed" >&2; exit 1; }
+            continue
+        fi
         here cat-file -e "HEAD:lib/$n" 2>/dev/null || { echo "lib/$n is not committed in blood_lib" >&2; exit 1; }
         there=$(here ls-tree -r --name-only "HEAD:lib/$n" | sort)
         ours=$(cd "$lib/$n" 2>/dev/null && find . -type f | sed 's|^\./||' | sort) || true
