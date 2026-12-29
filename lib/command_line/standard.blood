@@ -43,7 +43,8 @@ priv const SERVER: str = "
 
 priv const STANDARD: str = "
   --start | --stop | --restart
-                       under hero_proc, or in screen when that does not answer. What else
+                       under hero_proc, by the name of this program file, or in screen
+                       when that does not answer. What else
                        stands after --start and --restart goes to the program
   --status             does it run? 0 yes, 3 no
   --list               all that runs of this program
@@ -72,8 +73,10 @@ pub fn wrong_command(name: str) -> u8 needs { std.sys.Stdio } {
 
 /// What was asked, after the word.
 priv struct Asked {
-    /// The name in hero_proc and of the socket: of the service, or of the window for tests.
+    /// The name of the service and of its socket, or of the window for tests.
     pub name: str,
+    /// The name in hero_proc: that of the program file, so that one name finds both. Of a window: `name`.
+    pub kept: str,
     pub debug: Option<Debug> = .None,
     pub json: bool = false,
     pub screen: bool = false,
@@ -99,8 +102,8 @@ pub fn standard(a: About, args: Vec<str>) -> Option<u8>
         return if word.starts_with("-") && !a.window { .Some(wrong_command(a.name)) } else { .None }
     }
     if !a.serves && (word == "--register" || word == "--health") { return .Some(wrong_command(a.name)) }
-    let asked = Asked { name: a.name.clone(), debug: debug_of(args, a.name) }
-    if asked.debug is .Some(d) { asked.name = "$WINDOW${d.name}" }
+    let asked = Asked { name: a.name.clone(), kept: program_name(a), debug: debug_of(args, a.name) }
+    if asked.debug is .Some(d) { asked.name = "$WINDOW${d.name}"; asked.kept = asked.name.clone() }
     let with_json: Vec<str> = ["--status", "--list", "--health", "--version", "--info"]
     let with_rest: Vec<str> = ["--start", "--restart", "--logs"]
     let i: u64 = 1
@@ -118,13 +121,38 @@ pub fn standard(a: About, args: Vec<str>) -> Option<u8>
     .Some(try { obey(a, word, asked)? } catch { Trouble { text } => { wail(text); 1 } })
 }
 
+/// The file name of this program. The name of the service when that can not be a name in hero_proc.
+pub fn program_name(a: About) -> str needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    let parts = std.text.split(me, "/")
+    let file = parts[parts.len() - 1].clone()
+    if a.serves && is_name(file) { file } else { a.name.clone() }
+}
+
+/// Where it is kept now. Before December 2026 that was under the name of the service.
+priv fn place(q: Asked) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if q.kept != q.name && find(q.kept) is .None && find(q.name) is .Some(_) { q.name.clone() } else { q.kept.clone() }
+}
+
+/// Stops what is kept under the name of the service, and takes it out. True: it ran.
+priv fn old_one_out(q: Asked) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if q.kept == q.name { return false }
+    let .Some(k) = find(q.name) else { return false }
+    let ran_there = k.runs()
+    remove(q.name)?
+    ran_there
+}
+
 priv fn obey(a: About, word: str, q: Asked) -> u8
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Trouble }
 {
     match word {
         "--register" => {
             if keeper() == Keeper.Screen { fail Trouble { text: "hero_proc does not answer" } }
-            register(work(a, q)?, .HeroProc)?
+            let w = work(a, q)?
+            // One that runs under the old name goes on: --restart brings it to the new one.
+            if q.kept != q.name && find(q.name) is .Some(k) && !k.runs() { remove(q.name)? }
+            register(w, .HeroProc)?
             0
         },
         "--start" => started(a, q)?,
@@ -133,7 +161,7 @@ priv fn obey(a: About, word: str, q: Asked) -> u8
         "--status" => status(q),
         "--list" => { list(a, q.json); 0 },
         "--logs" => logs(a, q),
-        "--delete" => { remove(q.name)?; say("${q.name} is not kept any more"); 0 },
+        "--delete" => { let _ = old_one_out(q)?; remove(q.kept)?; clean_socket(q.name); say("${q.kept} is not kept any more"); 0 },
         "--health" => health(q),
         "--meta" => {
             try { say(rpcbin.describe_meta(a.carried)?); 0 } catch { rpcbin.BadMeta { what } => { wail("${a.name}: $what"); 1 } }
@@ -155,7 +183,7 @@ priv fn work(a: About, q: Asked) -> Work needs { std.sys.Process, std.sys.Env, s
         words.push(d.name.clone())
         if d.visible { words.push("--visible") }
     }
-    Work { name: q.name.clone(), line: if q.debug is .Some(_) { "${a.name}: a window for tests" } else { a.line.clone() }, words, again: q.debug is .None }
+    Work { name: q.kept.clone(), socket: q.name.clone(), line: if q.debug is .Some(_) { "${a.name}: a window for tests" } else { a.line.clone() }, words, again: q.debug is .None }
 }
 
 priv fn answers(name: str) -> Option<rpcbin.ServiceInfo> needs { std.sys.Net, std.sys.Env } {
@@ -169,12 +197,14 @@ priv fn started(a: About, q: Asked) -> u8
     if q.debug is .None && !a.serves { fail Trouble { text: "${a.name} is a window and has no server: use --start --debug" } }
     let w = work(a, q)?
     if answers(q.name) is .Some(_) {
-        say("${q.name} runs already${if find(q.name) is .Some(k) && k.runs() { ", in ${k.by.name()}" } else { ", but not by --start" }}")
+        say("${q.kept} runs already${if find(place(q)) is .Some(k) && k.runs() { ", in ${k.by.name()}" } else { ", but not by --start" }}")
         return 0
     }
+    // Nothing answers, so what is under the old name does not run, or not well.
+    let _ = old_one_out(q)?
     let by = if q.screen { Keeper.Screen } else { keeper() }
     start_and_wait(w, by)?
-    say("${q.name} runs, in ${by.name()}")
+    say("${q.kept} runs, in ${by.name()}")
     0
 }
 
@@ -185,7 +215,7 @@ pub fn start_and_wait(w: Work, by: Keeper) needs { std.sys.Process, std.sys.Env,
     let why = "ended before it answered"
     let n: u64 = 0
     while !trouble {
-        if answers(w.name) is .Some(i) && i.ready { return () }
+        if answers(if w.socket == "" { w.name.clone() } else { w.socket.clone() }) is .Some(i) && i.ready { return () }
         if n == PATIENCE_MS / 100 { why = "ran, but did not answer in ${PATIENCE_MS / 1000} seconds"; break }
         n += 1
         if n % 5 == 0 && !(find(w.name) is .Some(k) && (k.runs() || k.state == "starting")) { break }
@@ -200,19 +230,20 @@ pub fn start_and_wait(w: Work, by: Keeper) needs { std.sys.Process, std.sys.Env,
 priv fn stopped(q: Asked) -> u8
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Trouble }
 {
-    let ran_there = stop(q.name)?
+    let old_ran = old_one_out(q)?
+    let ran_there = stop(q.kept)? || old_ran
     // A window for tests is thrown away: nobody starts it again under this name.
-    if q.debug is .Some(_) { remove(q.name)? }
-    if answers(q.name) is .Some(_) { fail Trouble { text: "${q.name} still answers. It was not started by --start: end it where it runs" } }
-    say("${q.name} ${if ran_there { "is stopped" } else { "did not run" }}")
+    if q.debug is .Some(_) { remove(q.kept)? }
+    if answers(q.name) is .Some(_) { fail Trouble { text: "${q.kept} still answers. It was not started by --start: end it where it runs" } }
+    say("${q.kept} ${if ran_there { "is stopped" } else { "did not run" }}")
     0
 }
 
 priv fn status(q: Asked) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let k = find(q.name)
+    let k = find(place(q))
     let state = if k is .Some(k) { k.state.clone() } else { "not known" }
     let by = if k is .Some(k) { k.by.name() } else { "" }
-    say(if q.json { "{\"name\":\"${q.name}\",\"state\":\"$state\",\"by\":\"$by\"}" } else { "${q.name}: $state${if by == "" { "" } else { ", in $by" }}" })
+    say(if q.json { "{\"name\":\"${q.kept}\",\"state\":\"$state\",\"by\":\"$by\"}" } else { "${q.kept}: $state${if by == "" { "" } else { ", in $by" }}" })
     if state == "running" { 0 } else { 3 }
 }
 
@@ -220,7 +251,7 @@ priv fn status(q: Asked) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs,
 priv fn list(a: About, json: bool) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let me = std.sys.Process.self_path() ?? a.name.clone()
     let mine: Vec<Kept> = []
-    for k in kept() { if k.name == a.name || (a.window && k.name.starts_with(WINDOW) && command_of(k).contains("'$me'")) { mine.push(k.clone()) } }
+    for k in kept() { if k.name == a.name || k.name == program_name(a) || (a.window && k.name.starts_with(WINDOW) && command_of(k).contains("'$me'")) { mine.push(k.clone()) } }
     if json { say("[${std.text.join(["{\"name\":\"${k.name}\",\"state\":\"${k.state}\",\"by\":\"${k.by.name()}\"}" for k in mine], ",")}]"); return () }
     if mine.len() == 0 { say("nothing of ${a.name} runs") }
     for k in mine { say("${k.name}  ${k.state}  ${k.by.name()}") }
@@ -245,7 +276,7 @@ priv fn logs(a: About, q: Asked) -> u8 needs { std.sys.Process, std.sys.Env, std
         else { return wrong_command(a.name) }
         i += 1
     }
-    let (program, words) = log_command(q.name, lines, follow)
+    let (program, words) = log_command(place(q), lines, follow)
     let c = std.sys.command(program)
     c.args = words
     c.stdout = .Inherit

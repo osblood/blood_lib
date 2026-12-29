@@ -27,6 +27,8 @@ Exit codes: 0 good, 1 failed, 2 wrong command, 3 for `--status` when it does not
 
 ## Where it runs
 
+A program is kept under **the name of its file**: `hboard_server` is `~/hero/bin/hboard_server`, and `hboard_server` in hero_proc. The socket keeps the name of the service, `About { name }`: others know the service by that. Before December 2026 hero_proc had the name of the service. `--start`, `--restart`, `--stop` and `--delete` take such an entry away.
+
 **Under hero_proc. When that does not answer, in `screen`.** `--status` and `--list` say which. `--start --screen` takes screen in any case.
 
 | | hero_proc | screen |

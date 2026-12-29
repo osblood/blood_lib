@@ -8,7 +8,7 @@ What a browser has for web pages, `ui_debug` has for programs of Blood's `ui` to
 cd ~/hero/code/blood_lib && make mcp      # builds, and registers `blood_ui` for all new sessions of this user
 ```
 
-Then ask for it in words: *"Start ~/hero/code/blood_office/target/bloodoffice-ui with a copy of offer.docx, make the title bold, and show me."*
+Then ask for it in words: *"Start ~/hero/code/blood_office/target/hoffice with a copy of offer.docx, make the title bold, and show me."*
 
 | Tool | What it does |
 |---|---|

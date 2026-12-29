@@ -11,6 +11,8 @@ pub struct Trouble { pub text: str }
 pub struct Work {
     /// Its name in hero_proc, or of its screen: small letters, digits and _.
     pub name: str,
+    /// The name of its socket, when that is another one.
+    pub socket: str = "",
     /// What it is, for who looks at the list.
     pub line: str,
     /// The program with its full path, and its arguments.
@@ -148,7 +150,11 @@ pub fn stop(name: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs,
 pub fn remove(name: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
     let _ = stop(name)?
     for k in kept() { if k.name == name && k.by == Keeper.HeroProc { let _ = proc(["service", "remove", name.clone()])? } }
-    // The folder of its socket, when nothing is in it any more.
+    clean_socket(name)
+}
+
+/// Takes away the folder of a socket, when nothing is in it any more.
+priv fn clean_socket(name: str) needs { std.sys.Env, std.sys.Fs } {
     let socket = rpcbin.socket_of(name)
     let folder = socket[0..socket.len() - "/rpc_bin.sock".len()].clone()
     if is_name(name) && (try std.sys.Fs.list(folder)) is .Ok(there) && there.len() == 0 { std.sys.Fs.remove_tree(folder) ?? () }

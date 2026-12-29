@@ -60,7 +60,7 @@ with Ui() as ui:
     names = [t["name"] for t in ui.ask("tools/list")["tools"]]
     assert len(names) == 15 and "ui_screenshot" in names, names
     assert "small letters" in ui.refused("ui_start", window="No/Name", command=[PROGRAM])
-    assert "ended before" in ui.refused("ui_start", window=f"test_{TAG}_ends", command=["/bin/false"])
+    assert "ended before" in ui.refused("ui_start", window=f"test_{TAG}_ends", command=["/usr/bin/false"])
     window = f"test_{TAG}"
     print(ui("ui_start", window=window, command=[PROGRAM]))
     try: widgets(ui)

@@ -45,7 +45,7 @@ build-window: ## The example of a window that can be tested
 
 build-demo:
 	@mkdir -p target/bin
-	@$(BLOOD) build --dev command_line_demo.main -o target/bin/command_line_demo
+	@$(BLOOD) build --dev command_line_demo.main -o target/bin/test_command_line_demo
 
 install-mcp: build-mcp
 	@mkdir -p $(BIN)
