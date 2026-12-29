@@ -25,8 +25,9 @@ class Refused(Exception): pass
 
 
 class Ui:
-    def __init__(self):
-        self.p = subprocess.Popen([server()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def __init__(self, before=()):
+        """`before`: words before the command, such as `["sudo", "-n", "env", "HOME=/root"]` for the windows of another account."""
+        self.p = subprocess.Popen([*before, server()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.n = 0
         self.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "test", "version": "1"})
         self.send(method="notifications/initialized")
