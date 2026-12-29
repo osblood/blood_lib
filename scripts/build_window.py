@@ -39,7 +39,9 @@ def from_blood(libraries, stage, manifests):
         from_ = libraries / "blood/pkg" / folder
         if not from_.is_dir(): sys.exit(f"{from_} is not there: run `make setup`")
         out.append(folder)
-        if not (stage / "pkg" / folder).exists(): mirror(str(from_), str(stage / "pkg" / folder))
+        if not (stage / "pkg" / folder / "package.blood").exists():
+            top = folder.split("/")[0]
+            mirror(str(libraries / "blood/pkg" / top), str(stage / "pkg" / top))
         todo += re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', (from_ / "package.blood").read_text())
     return sorted(out)
 
@@ -100,19 +102,38 @@ def main(entry, out):
         ours = folder.parts[0] != "git"
         if ours: mirror(str(repo / folder), str(stage / folder), keep=("package.blood",))
         # All packages of Blood come from the copy.
-        lines = []
+        lines, skip_depth = [], 0
         for line in manifest.splitlines(True):
+            if skip_depth > 0:
+                skip_depth += line.count("[") - line.count("]")
+                continue
+            if line.strip().startswith("test_deps:"):
+                skip_depth = line.count("[") - line.count("]")
+                continue
             dep = re.search(r'Dep\s*\{\s*name:\s*"([^"]+)"', line)
             if dep and (dep[1] in NAMES or dep[1].replace(".", "/") in others): line = re.sub(r",\s*allow_callbacks:\s*\[[^\]]*\]", "", re.sub(r",\s*source:\s*\.Blood", "", line))
             # Packages from Git are members here, and their tests are not run.
             line = re.sub(r",\s*source:\s*\.Git\s*\{[^}]*\}", "", line)
-            if not line.strip().startswith("test_deps:"): lines.append(line)
+            lines.append(line)
         new = "".join(lines)
         at = stage / folder / "package.blood"
         if not ours and not at.with_name("package.blood.orig").exists(): at.with_name("package.blood.orig").write_text(manifest)
         if not at.exists() or at.read_text() != new: at.write_text(new)
     members = ", ".join(f'"{m}"' for m in [*(str(all_[n][0]) for n in need), *(f"pkg/{p}" for p in [*OF_UI, *others])])
-    (stage / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: [{members}] }}\n')
+    ws_text = (repo / "workspace.blood").read_text()
+    grants = ""
+    gm = re.search(r"grants:\s*\[", ws_text)
+    if gm:
+        depth, i = 0, gm.end() - 1
+        while i < len(ws_text):
+            if ws_text[i] == "[": depth += 1
+            elif ws_text[i] == "]":
+                depth -= 1
+                if depth == 0:
+                    grants = ", " + ws_text[gm.start():i + 1]
+                    break
+            i += 1
+    (stage / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: [{members}]{grants} }}\n')
     sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out], cwd=stage, env={**os.environ, "BLOOD_CC": str(libraries / "bin/ui-clang")}).returncode)
 
 

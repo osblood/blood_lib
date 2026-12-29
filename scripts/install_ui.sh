@@ -47,7 +47,7 @@ get() {
 
 libraries() {
     command -v apt-get > /dev/null || { echo "this installer knows Ubuntu and Debian, and needs apt-get. See the manual of blood_lib for the list of libraries" >&2; return 1; }
-    local wanted="clang-19 lld-19 mesa-vulkan-drivers libvulkan1 libwayland-dev libharfbuzz-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfontconfig-dev libfreetype-dev"
+    local wanted="clang-19 lld-19 mesa-vulkan-drivers libvulkan1 libwayland-dev libharfbuzz-dev libxkbcommon-dev libxcb1-dev libxcb-render0-dev libxcb-randr0-dev libfontconfig-dev libfreetype-dev"
     [ -z "$extra" ] || wanted="$wanted weston poppler-utils fonts-noto-cjk"
     local plan missing
     # The libraries named here, so that their headers lie together, and what they need that this system does
@@ -97,8 +97,10 @@ tools() {
 P="$home"; L="$lib"
 export LD_LIBRARY_PATH="\$P/root/usr/lib/llvm-19/lib:\$L\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 export PATH="\$P/root/usr/lib/llvm-19/bin:/usr/lib/llvm-19/bin:\$PATH"
+# When Blood probes `ui-clang -v [--target=...]` or `--version`, skip linker flags so ld is not invoked and caches stay enabled.
+case " \$* " in *" -v "*|*" --version "*) exec clang "\$@" ;; esac
 # Old style tags, so that the libraries of these libraries are found too, and a program runs by itself.
-exec clang -DUI_LINUX_HAS_WGPU=1 -I"\$P/wgpu/include" -I"\$P/root/usr/include" -I"\$P/root/usr/include/harfbuzz" -I"\$P/root/usr/include/freetype2" -I/usr/include/harfbuzz -I/usr/include/freetype2 -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$P/wgpu/lib" -Wl,-rpath,"\$L" -Wl,--disable-new-dtags "\$@"
+exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "\$P/wgpu/include" -isystem "\$P/root/usr/include" -isystem "\$P/root/usr/include/harfbuzz" -isystem "\$P/root/usr/include/freetype2" -isystem /usr/include/harfbuzz -isystem /usr/include/freetype2 -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$P/wgpu/lib" -Wl,-rpath,"\$L" -Wl,--disable-new-dtags "\$@"
 S
     cat > "$new/bin/ui-run" <<S
 #!/bin/sh

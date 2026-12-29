@@ -77,7 +77,10 @@ if [ "$os" = Linux ]; then
         elif [ "$how" = check ]; then lacks "Blood UI" "$("$from/scripts/install_ui.sh" check 2>&1 || true)"
         else "$from/scripts/install_ui.sh" && good "Blood UI" "version $UI_VERSION in $ui" || lacks "Blood UI" "could not be installed"; fi
     fi
-    if has clang || { windows && [ -x "$ui/bin/ui-clang" ]; }; then good clang "$(command -v clang || echo "$ui/bin/ui-clang")"; else lacks clang "$(system clang)"; fi
+    if has clang || [ -x "$ui/bin/ui-clang" ]; then
+        if ! has clang && [ -x "$ui/bin/ui-clang" ]; then export BLOOD_CC="$ui/bin/ui-clang"; fi
+        good clang "$(command -v clang || echo "$ui/bin/ui-clang")"
+    else lacks clang "$(system clang)"; fi
     if has gcc || has cc || [ -e /usr/include/stdio.h ]; then good "C library" "/usr/include"; else lacks "C library" "$(system "libc6-dev gcc")"; fi
 fi
 

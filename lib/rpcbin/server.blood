@@ -322,17 +322,26 @@ priv fn until_told(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Cha
     needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     let over = std.sync.Atomic.new(false)
+    let ready = std.sync.Atomic.new(false)
+    let announced = false
     scope {
         let running = fork {
-            try { serve_parts(s, state, due)? } catch { e => std.sys.Stdio.eprintln("cannot serve ${s.path}: ${e.kind}") }
+            try { serve_parts(s, state, due, ready)? } catch { e => std.sys.Stdio.eprintln("cannot serve ${s.path}: ${e.kind}") }
             over.store(true, .Release)
         }
         let code: u8 = 0
         while true {
+            if !announced && ready.load(.Acquire) {
+                announced = true
+                std.sys.Stdio.eprintln("${s.service}: serving on ${s.path} (${s.methods.len()} methods)")
+            }
             // A server that could not start must not wait for a signal.
             if over.load(.Acquire) { code = 1; break }
             let told: bool = try { std.sys.Signals.wait(watch, .Some(200000000))? is .Some(_) } catch { _ => true }
-            if told { break }
+            if told {
+                std.sys.Stdio.eprintln("${s.service}: stopping")
+                break
+            }
         }
         std.tasks.Task.cancel(move running)
         code
@@ -343,11 +352,12 @@ priv fn until_told(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Cha
 pub fn serve(s: Server, bus: Bus)
     needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
-    serve_parts(s, bus.state, bus.due)?
+    let ready = std.sync.Atomic.new(false)
+    serve_parts(s, bus.state, bus.due, ready)?
 }
 
 /// A task cannot be lent the bus itself.
-priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Channel<u64>)
+priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Channel<u64>, ready: std.sync.Atomic<bool>)
     needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let path = s.path.clone()
@@ -359,6 +369,7 @@ priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Ch
         }
     }
     let listener = provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(path, 1024, 0o660)? }
+    ready.store(true, .Release)
     defer {
         std.sys.Net.close_quiet(move listener)
         try { std.sys.Fs.remove(path)? } catch { _ => () }

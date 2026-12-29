@@ -5,6 +5,11 @@ SHELL := /usr/bin/env bash
 export PATH := $(HOME)/.local/blood:$(PATH)
 # With its full path: the make of macOS (3.81) looks for a plain name in the PATH it began with.
 BLOOD    ?= $(HOME)/.local/blood/blood
+ifeq ($(shell command -v clang >/dev/null 2>&1 || echo no),no)
+  ifneq ($(wildcard $(HOME)/.local/blood-ui/bin/ui-clang),)
+    export BLOOD_CC ?= $(HOME)/.local/blood-ui/bin/ui-clang
+  endif
+endif
 
 BIN      := $(or $(PATH_BIN),$(HOME)/hero/bin)
 OSCHEMA  ?= ../blood_oschema

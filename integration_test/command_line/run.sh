@@ -23,11 +23,13 @@ round() {
     has "is well" "$p" --health
     sleep 0.2
     has "it begins" "$p" --logs -n 50
+    has "serving on" "$p" --logs -n 50
     has "runs, in $by" "$p" --restart "$@"
     has "is stopped" "$p" --stop
     code 3 "$p" --status
     has "did not run" "$p" --stop
     # It ended in good order, and by itself.
+    has "stopping" "$p" --logs -n 50
     has "it ends well" "$p" --logs -n 50
 }
 "$p" --delete > /dev/null
