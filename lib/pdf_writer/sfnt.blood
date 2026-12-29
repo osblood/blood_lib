@@ -146,9 +146,11 @@ priv fn Font.subset_glyf(f: Font) -> Vec<u8> {
     let out: Vec<u8> = []
     push_long(mut out, 0x10000)
     push_word(mut out, parts.len())
-    push_word(mut out, 128)
-    push_word(mut out, 3)
-    push_word(mut out, parts.len() * 16 - 128)
+    // For a search by halves: the largest power of two that is not more than the count. Some fonts have only six tables.
+    let (power, times): (u64, u64) = if parts.len() >= 8 { (8, 3) } else { (4, 2) }
+    push_word(mut out, power * 16)
+    push_word(mut out, times)
+    push_word(mut out, (parts.len() - power) * 16)
     let at = 12 + parts.len() * 16
     for (name, part) in parts {
         out.push_str(name)
