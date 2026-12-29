@@ -28,6 +28,22 @@ def packages(repo):
     return out, re.search(r'toolchain:\s*"([^"]+)"', text)[1]
 
 
+def from_blood(libraries, stage, manifests):
+    """The other packages of Blood that these manifests take, and what those need. The copy has no package.lock, and
+    Blood refuses a package from outside without one: so they become members, like those of `ui`."""
+    out, todo = [], [d for m in manifests for d in re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"[^\n]*source:\s*\.Blood', m)]
+    while todo:
+        name = todo.pop()
+        folder = name.replace(".", "/")
+        if name in NAMES or folder in out: continue
+        from_ = libraries / "blood/pkg" / folder
+        if not from_.is_dir(): sys.exit(f"{from_} is not there: run `make setup`")
+        out.append(folder)
+        if not (stage / "pkg" / folder).exists(): mirror(str(from_), str(stage / "pkg" / folder))
+        todo += re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', (from_ / "package.blood").read_text())
+    return sorted(out)
+
+
 def from_git(repo, stage, all_):
     """The packages that a manifest takes with `source: .Git`, and what those need: name -> (folder, manifest), added to
     `all_`. The copy in the stage cannot have a package.lock, because its `ui` is a member and not a dependency. So they
@@ -78,15 +94,16 @@ def main(entry, out):
         if name in need: continue
         need.append(name)
         todo += [d for d in re.findall(r'Dep\s*\{\s*name:\s*"([^"]+)"', all_[name][1]) if d in all_]
+    others = from_blood(libraries, stage, [all_[n][1] for n in need])
     for name in need:
         folder, manifest = all_[name]
         ours = folder.parts[0] != "git"
         if ours: mirror(str(repo / folder), str(stage / folder), keep=("package.blood",))
-        # `ui` and what it needs come from the copy; other packages of Blood stay as they are.
+        # All packages of Blood come from the copy.
         lines = []
         for line in manifest.splitlines(True):
             dep = re.search(r'Dep\s*\{\s*name:\s*"([^"]+)"', line)
-            if dep and dep[1] in NAMES: line = re.sub(r",\s*allow_callbacks:\s*\[[^\]]*\]", "", re.sub(r",\s*source:\s*\.Blood", "", line))
+            if dep and (dep[1] in NAMES or dep[1].replace(".", "/") in others): line = re.sub(r",\s*allow_callbacks:\s*\[[^\]]*\]", "", re.sub(r",\s*source:\s*\.Blood", "", line))
             # Packages from Git are members here, and their tests are not run.
             line = re.sub(r",\s*source:\s*\.Git\s*\{[^}]*\}", "", line)
             if not line.strip().startswith("test_deps:"): lines.append(line)
@@ -94,7 +111,7 @@ def main(entry, out):
         at = stage / folder / "package.blood"
         if not ours and not at.with_name("package.blood.orig").exists(): at.with_name("package.blood.orig").write_text(manifest)
         if not at.exists() or at.read_text() != new: at.write_text(new)
-    members = ", ".join(f'"{m}"' for m in [*(str(all_[n][0]) for n in need), *(f"pkg/{p}" for p in OF_UI)])
+    members = ", ".join(f'"{m}"' for m in [*(str(all_[n][0]) for n in need), *(f"pkg/{p}" for p in [*OF_UI, *others])])
     (stage / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: [{members}] }}\n')
     sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out], cwd=stage, env={**os.environ, "BLOOD_CC": str(libraries / "bin/ui-clang")}).returncode)
 
