@@ -1,5 +1,5 @@
 /// The metadata of a service, inside its program: `services/<name>/` with its `service.otoml`, `oschemas/`,
-/// `happs/` and `flows/`. The same form, byte for byte, as `herolib_rpc::meta` in Rust, where the reasons are.
+/// `happs/`, `happs2/` (the happs for the Blood Navigator) and `flows/`. The same form, byte for byte, as `herolib_rpc::meta` in Rust, where the reasons are.
 ///
 /// It is a `tar` packed with zstd: first `_manifest.tsv` with a line for each file (path, size, BLAKE3,
 /// mode), then the files, sorted. The metadata hash is the BLAKE3 of that first file.
@@ -9,7 +9,7 @@
 namespace rpcbin
 
 /// The parts of `services/<name>/` that go in a program.
-pub const META_PARTS: Vec<str> = ["service.otoml", "oschemas", "happs", "flows"]
+pub const META_PARTS: Vec<str> = ["service.otoml", "oschemas", "happs", "happs2", "flows"]
 priv const MANIFEST: str = "_manifest.tsv"
 /// Most bytes of one service, packed and not packed: it may come from anybody.
 pub const MAX_PACKED: u64 = 8388608

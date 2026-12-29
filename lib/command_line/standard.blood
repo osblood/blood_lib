@@ -50,7 +50,7 @@ priv const STANDARD: str = "
   --logs [-n 200] [-f] the last lines, or follow
   --delete             stop it and take it out of hero_proc; data and program stay
   --version | --info   who it is
-  --meta               which schemas, happs and flows are in this program, as JSON
+  --meta               which schemas, happs, happs2 and flows are in this program, as JSON
   --screen             with --start: in screen, also when hero_proc answers
 
 --status, --list, --health, --version and --info also take --json"

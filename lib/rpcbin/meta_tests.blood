@@ -5,6 +5,7 @@ priv fn some() -> Vec<MetaFile> {
         MetaFile { path: "services/test_a/happs/one/happ.otoml", data: std.bytes.of_str("id = \"one\"") },
         MetaFile { path: "services/test_a/happs/one/views/empty.hview", data: [] },
         MetaFile { path: "services/test_a/happs/one/assets/a_folder_with_a_long_name/another_folder_with_a_long_name/and_a_file_with_one_too.svg", data: Vec.filled(1500, 7u8) },
+        MetaFile { path: "services/test_a/happs2/one/happ.otoml", data: std.bytes.of_str("id = \"two\"") },
         MetaFile { path: "services/test_a/service.otoml", data: std.bytes.of_str("name = \"test_a\"") },
     ]
 }
@@ -15,8 +16,8 @@ test "files are packed and come back, and only as what they are" {
     let files = sorted()
     let (hash, packed) = (meta_hash(files), pack_meta(files)?)
     let back = unpack_meta(packed, hash)?
-    assert back.len() == 4
-    for i in 0..4 { assert back[i].path == files[i].path && back[i].data == files[i].data }
+    assert back.len() == 5
+    for i in 0..5 { assert back[i].path == files[i].path && back[i].data == files[i].data }
     let other: Vec<u8> = Vec.filled(32, 0u8)
     assert (try unpack_meta(packed, other)) is .Err(_)
     assert (try unpack_meta(packed.slice(0, packed.len() / 2), hash)) is .Err(_)
