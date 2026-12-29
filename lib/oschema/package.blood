@@ -1,0 +1,2 @@
+/// Reads the `.oschema` files of a service: the lexer, the parser, and the methods that follow from a stored type.
+Package { name: "oschema" }

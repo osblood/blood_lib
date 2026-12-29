@@ -1,0 +1,25 @@
+namespace oschema
+
+test "a service is read, with the methods of a stored type" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/notes")?
+        std.sys.write_text("/s/notes/a.oschema", "# A note. [rootobject]\nNote = {\n  text: str @index # what it says\n}\n\nservice Notes {\n  version: \"1\"\n  note_count(word?: str) -> u64 # how many\n}\n")?
+        let s = load("/s", "notes", [])?
+        assert s.domains.len() == 1
+        let d = s.domains[0]
+        assert d.name == "notes" && d.title == "Notes" && d.version == "1"
+        assert d.defs[d.find("Note") ?? 0].root
+        let own = d.methods.filter { m => !m.made }
+        assert own.len() == 1 && own[0].name == "note_count" && own[0].params[0].optional
+        assert d.methods.filter { m => m.made && m.name.starts_with("note_") }.len() > 3
+    }
+}
+
+test "a type that is not there is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        std.sys.write_text("/s/a.oschema", "Note = {\n  of: Nobody\n}\n")?
+        let read: Option<Schema> = try load("/s", "notes", [])
+        assert read is .None
+    }
+}
