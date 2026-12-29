@@ -382,6 +382,7 @@ priv fn Parser.service(mut p: Parser, mut s: Schema, mut d: Domain) fails { Wron
         d.methods.push(m)
     }
     p.want("}")?
+    d.services.push(Service { name: of.clone(), version: version.clone(), about: about.clone() })
     if d.title.len() == 0 || std.text.cmp(of, d.title) == .Less { d.title = of; d.version = version; d.about = about }
     let none: Vec<str> = []
     p.behind_comment(mut none)

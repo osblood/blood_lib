@@ -18,7 +18,13 @@ priv fn domain_name(folder: str) -> str {
 }
 
 /// `only`: the domains to take; none is all of them.
-pub fn load(dir: str, service: str, only: Vec<str>) -> Schema needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Wrong } {
+pub fn load(dir: str, service: str, only: Vec<str>) -> Schema needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Wrong } { read_all(dir, service, only, true)? }
+
+/// To show a schema, a draft too: what a service would be refused for, such as a method with two values, is read as it
+/// is written. Never make code from this.
+pub fn load_draft(dir: str, service: str, only: Vec<str>) -> Schema needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Wrong } { read_all(dir, service, only, false)? }
+
+priv fn read_all(dir: str, service: str, only: Vec<str>, strict: bool) -> Schema needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Wrong } {
     let s = Schema { service: service.clone() }
     let raw: Vec<Domain> = []
     let bare = schema_files(dir)?
@@ -42,7 +48,7 @@ pub fn load(dir: str, service: str, only: Vec<str>) -> Schema needs { std.sys.Fs
     for i in 0..s.domains.len() { let busy: Vec<u64> = []; bring_in(mut s, i, mut done, mut busy)? }
     for i in 0..s.domains.len() {
         let d = add_stored(mut s, s.domains[i].clone())?
-        check(s, d)?
+        if strict { check(s, d)? }
         s.domains[i] = d
     }
     s

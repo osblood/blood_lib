@@ -23,3 +23,15 @@ test "a type that is not there is refused" {
         assert read is .None
     }
 }
+
+test "a draft is read as it is written, and each service keeps its own words" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        std.sys.write_text("/s/a.oschema", "service B {\n  description: \"second\"\n  b_get(a: str, b: str) -> str\n}\nservice A {\n  description: \"first\"\n  a_get() -> str\n}\n")?
+        let strict: Option<Schema> = try load("/s", "notes", [])
+        assert strict is .None
+        let d = load_draft("/s", "notes", [])?.domains[0].clone()
+        assert d.methods[0].params.len() == 2 && d.methods[0].of == "B" && d.title == "A"
+        assert d.services.len() == 2 && d.services[0].name == "B" && d.services[0].about == "second" && d.services[1].about == "first"
+    }
+}

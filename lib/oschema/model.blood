@@ -91,6 +91,9 @@ pub struct Method {
     pub line: u64 = 0,
 }
 
+/// One `service` of a domain.
+pub struct Service { pub name: str, pub version: str = "", pub about: str = "" }
+
 pub struct Domain {
     pub name: str,
     /// The name of its `service`, and of the first by name when there are more; `version` and `about` are of that one.
@@ -99,6 +102,8 @@ pub struct Domain {
     pub dir: str = "",
     pub version: str = "",
     pub about: str = "",
+    /// All of them, in the order of the files. `Method.of` says in which one a method stands.
+    pub services: Vec<Service> = [],
     /// `auth: enforced`: each method must say who may call it.
     pub enforced: bool = false,
     pub defs: Vec<Def> = [],
