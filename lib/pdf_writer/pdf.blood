@@ -1,0 +1,408 @@
+/// Writes a PDF: pages with text in embedded fonts, boxes and pictures. Places count in points from
+/// the top left of a page, as on the screen.
+namespace pdf_writer
+
+@derive(Copy)
+pub struct Box { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// 0 to 255 each.
+@derive(Copy)
+pub struct Ink { pub red: u8 = 0, pub green: u8 = 0, pub blue: u8 = 0 }
+
+/// Where the character at byte `at` of a text begins, counted from the start of the text.
+@derive(Copy)
+pub struct Place { pub at: u64, pub x: f32 }
+
+/// A picture: a JPEG file as it is, or rows of pixels in RGBA.
+pub enum Image { Jpeg { data: Vec<u8> }, Pixels { data: Vec<u8> } }
+
+/// Where a link leads: an address on the web, or a height on a page (the first is 0).
+pub enum Goal { Web { url: str }, At { page: u64, y: f32 } }
+
+priv struct Page { w: f32, h: f32, body: str = "", images: Vec<u64> = [], links: Vec<(Box, Goal)> = [] }
+
+/// A line of the outline that a reader shows beside the pages. `level` begins at 1.
+pub struct Mark { pub level: u64, pub title: str, pub page: u64, pub y: f32 }
+
+
+/// How something lies on the page: `x' = a x + c y + e`, `y' = b x + d y + f`.
+@derive(Copy)
+pub struct Matrix { pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, pub f: f32 }
+
+priv struct Kept { image: Image, w: u64, h: u64 }
+
+pub struct Pdf {
+    priv pages: Vec<Page> = []
+    priv fonts: Vec<Font> = []
+    priv images: Vec<Kept> = []
+    /// How much shows, in hundredths, and gradients: what the pages name `/G` and `/S`.
+    priv sheer: Vec<u64> = []
+    priv shades: Vec<str> = []
+    /// The page on which things are put.
+    priv at: u64 = 0
+    pub title: str = ""
+    pub author: str = ""
+    pub outline: Vec<Mark> = []
+}
+
+pub fn Pdf.new() -> Pdf { Pdf {} }
+
+/// A number the way a PDF wants it: at most three digits behind the point.
+priv fn num(x: f32) -> str {
+    let n = std.f64.round(x.to_f64() * 1000.0).to_i64()
+    let (sign, size) = if n < 0 { ("-", (-n).to_u64()) } else { ("", n.to_u64()) }
+    let rest = size % 1000
+    if rest == 0 { return "$sign${size / 1000}" }
+    let digits = "${1000 + rest}"
+    "$sign${size / 1000}.${digits[1..4]}"
+}
+
+priv fn hex4(n: u64) -> str {
+    let out = ""
+    for k in [4096u64, 256, 16, 1] { let d = n / k % 16; out.push("0123456789ABCDEF"[d..d + 1]) }
+    out
+}
+
+priv fn Ink.text(i: Ink) -> str { "${num(i.red.to_f32() / 255.0)} ${num(i.green.to_f32() / 255.0)} ${num(i.blue.to_f32() / 255.0)}" }
+
+/// Adds a font to use, and gives its number.
+pub fn Pdf.font(mut d: Pdf, move font: Font) -> u64 { d.fonts.push(move font); d.fonts.len() - 1 }
+
+/// Whether a font has all characters of a text.
+pub fn Pdf.has(d: Pdf, font: u64, text: str) -> bool {
+    for c in text.chars() { if d.fonts[font].glyph(c) == 0 && c > 32 { return false } }
+    true
+}
+
+/// Adds a picture to use, and gives its number.
+pub fn Pdf.image(mut d: Pdf, move image: Image, w: u64, h: u64) -> u64 { d.images.push(Kept { image, w, h }); d.images.len() - 1 }
+
+/// Begins a page. What follows is put on it.
+pub fn Pdf.page(mut d: Pdf, w: f32, h: f32) { d.pages.push(Page { w, h }); d.at = d.pages.len() - 1 }
+
+pub fn Pdf.count(d: Pdf) -> u64 { d.pages.len() }
+
+/// Goes back to a page, to put more on it. What came first lies below.
+pub fn Pdf.back_to(mut d: Pdf, page: u64) { d.at = page }
+
+/// A place on the page to click on.
+pub fn Pdf.link(mut d: Pdf, at: Box, move goal: Goal) { let n = d.at; d.pages[n].links.push((at, goal)) }
+
+/// How far a character moves the pen, in thousandths of the size. Nothing when the font does not have it.
+pub fn Pdf.advance(d: Pdf, font: u64, char: u32) -> Option<f32> {
+    let g = d.fonts[font].glyph(char)
+    if g == 0 { .None } else { .Some(d.fonts[font].advance(g)) }
+}
+
+pub fn Pdf.fill(mut d: Pdf, at: Box, ink: Ink) {
+    let n = d.at
+    d.pages[n].body.push("${ink.text()} rg ${num(at.x)} ${num(d.pages[n].h - at.y - at.h)} ${num(at.w)} ${num(at.h)} re f\n")
+}
+
+pub fn Pdf.frame(mut d: Pdf, at: Box, ink: Ink, width: f32) {
+    let n = d.at
+    d.pages[n].body.push("${ink.text()} RG ${num(width)} w ${num(at.x)} ${num(d.pages[n].h - at.y - at.h)} ${num(at.w)} ${num(at.h)} re S\n")
+}
+
+pub fn Pdf.picture(mut d: Pdf, at: Box, image: u64) {
+    let n = d.at
+    d.pages[n].body.push("q ${num(at.w)} 0 0 ${num(at.h)} ${num(at.x)} ${num(d.pages[n].h - at.y - at.h)} cm /I$image Do Q\n")
+    if !d.pages[n].images.contains(image) { d.pages[n].images.push(image) }
+}
+
+/// Puts text on the baseline `y`. Each character goes exactly where `places` has it.
+pub fn Pdf.text(mut d: Pdf, text: str, font: u64, size: f32, x: f32, y: f32, ink: Ink, places: [Place]) {
+    let line = d.line_text(text, font, size, places)
+    let n = d.at
+    d.pages[n].body.push("BT ${ink.text()} rg /F$font ${num(size)} Tf ${num(x)} ${num(d.pages[n].h - y)} Td [$line] TJ ET\n")
+}
+
+/// The letters of a text, and how much is between them.
+priv fn Pdf.line_text(mut d: Pdf, text: str, font: u64, size: f32, places: [Place]) -> str {
+    let line = ""
+    let at: u64 = 0
+    let next: u64 = 0
+    let pen: f32 = 0.0
+    for c in text.chars() {
+        while next < places.len && places[next].at < at { next += 1 }
+        if next < places.len && places[next].at == at {
+            let off = (places[next].x - pen) * 1000.0 / size
+            if off.abs() > 0.5 { line.push("${num(-off)} "); pen = places[next].x }
+        }
+        let own = std.text.from_scalar(c)
+        // A tab has a place, but nothing to draw.
+        if c < 32 { at += own.len(); continue }
+        let g = d.fonts[font].glyph(c)
+        line.push("<${hex4(g)}>")
+        if !d.fonts[font].used.contains(g) { d.fonts[font].used.insert(g, own.clone()) }
+        pen += d.fonts[font].advance(g) * size / 1000.0
+        at += own.len()
+    }
+    line
+}
+
+/// The path in the words of a PDF, with the top of the page at 0.
+priv fn Pdf.path_text(d: Pdf, path: Vec<(Vec<(f32, f32)>, bool)>) -> str {
+    let high = d.pages[d.at].h
+    let out = std.bytes.Bytes.new()
+    for (points, closed) in path {
+        for i in 0..points.len() { out.push_str("${num(points[i].0)} ${num(high - points[i].1)} ${if i == 0 { "m" } else { "l" }}\n") }
+        if closed { out.push_str("h\n") }
+    }
+    out.to_str() ?? ""
+}
+
+/// Says how much of what follows shows.
+priv fn Pdf.sheer_text(mut d: Pdf, alpha: f32) -> str {
+    let n = (std.num.clamp(alpha, 0.0, 1.0) * 100.0 + 0.5).to_u64()
+    if n >= 100 { return "" }
+    for i in 0..d.sheer.len() { if d.sheer[i] == n { return "/G$i gs " } }
+    d.sheer.push(n)
+    "/G${d.sheer.len() - 1} gs "
+}
+
+priv fn Pdf.put(mut d: Pdf, body: str) { let n = d.at; d.pages[n].body.push(body) }
+
+/// Fills a form. With `holes` a part inside another one is left open.
+pub fn Pdf.shape(mut d: Pdf, path: Vec<(Vec<(f32, f32)>, bool)>, ink: Ink, alpha: f32, holes: bool) {
+    let sheer = d.sheer_text(alpha)
+    d.put("q $sheer${ink.text()} rg ${d.path_text(path)}${if holes { "f*" } else { "f" }} Q\n")
+}
+
+/// Draws along a path. `dash` is how long a piece and a gap are, in turn.
+pub fn Pdf.lines(mut d: Pdf, path: Vec<(Vec<(f32, f32)>, bool)>, ink: Ink, alpha: f32, width: f32, dash: Vec<f32>) {
+    let sheer = d.sheer_text(alpha)
+    d.put("q $sheer${ink.text()} RG ${num(width)} w 1 j ${if dash.len() > 0 { "[${std.text.join([num(x) for x in dash], " ")}] 0 d " } else { "" }}${d.path_text(path)}S Q\n")
+}
+
+/// Fills a form with colours that go over in each other, `from` one place `to` another. With `radius` they go around `from`.
+pub fn Pdf.shade(mut d: Pdf, path: Vec<(Vec<(f32, f32)>, bool)>, holes: bool, stops: Vec<(f32, Ink)>, from: (f32, f32), to: (f32, f32), radius: Option<(f32, f32)>) {
+    if stops.len() < 2 { return }
+    let high = d.pages[d.at].h
+    let parts = ""
+    let bounds = ""
+    let codes = ""
+    for i in 1..stops.len() {
+        parts.push("<< /FunctionType 2 /Domain [0 1] /C0 [${stops[i - 1].1.text()}] /C1 [${stops[i].1.text()}] /N 1 >> ")
+        if i + 1 < stops.len() { bounds.push("${num(stops[i].0)} ") }
+        codes.push("0 1 ")
+    }
+    let how = "/Extend [true true] /Function << /FunctionType 3 /Domain [0 1] /Functions [$parts] /Bounds [$bounds] /Encode [$codes] >>"
+    let clip = "${d.path_text(path)}${if holes { "W*" } else { "W" }} n"
+    let n = d.shades.len()
+    if radius is .Some((rx, ry)) {
+        d.shades.push("<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [0 0 0 0 0 1] $how >>")
+        d.put("q $clip ${num(rx)} 0 0 ${num(ry)} ${num(from.0)} ${num(high - from.1)} cm /S$n sh Q\n")
+    } else {
+        d.shades.push("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [${num(from.0)} ${num(high - from.1)} ${num(to.0)} ${num(high - to.1)}] $how >>")
+        d.put("q $clip /S$n sh Q\n")
+    }
+}
+
+/// A picture inside a form. `m` puts a square of 1 by 1, with its top at 0, on the page.
+pub fn Pdf.picture_in(mut d: Pdf, path: Vec<(Vec<(f32, f32)>, bool)>, holes: bool, image: u64, m: Matrix, alpha: f32) {
+    let sheer = d.sheer_text(alpha)
+    let high = d.pages[d.at].h
+    // A PDF has the bottom of a picture at 0.
+    d.put("q $sheer${d.path_text(path)}${if holes { "W*" } else { "W" }} n ${num(m.a)} ${num(-m.b)} ${num(-m.c)} ${num(m.d)} ${num(m.e + m.c)} ${num(high - m.f - m.d)} cm /I$image Do Q\n")
+    let n = d.at
+    if !d.pages[n].images.contains(image) { d.pages[n].images.push(image) }
+}
+
+/// Text that can be turned: its baseline begins at 0,0 of `m`.
+pub fn Pdf.text_in(mut d: Pdf, text: str, font: u64, size: f32, m: Matrix, ink: Ink, alpha: f32, places: [Place]) {
+    let sheer = d.sheer_text(alpha)
+    let high = d.pages[d.at].h
+    let line = d.line_text(text, font, size, places)
+    d.put("q ${sheer}BT ${ink.text()} rg /F$font ${num(size)} Tf ${num(m.a)} ${num(-m.b)} ${num(-m.c)} ${num(m.d)} ${num(m.e)} ${num(high - m.f)} Tm [$line] TJ ET Q\n")
+}
+
+/// The file being made, and where each object begins.
+priv struct Out { bytes: Vec<u8> = [], places: Vec<u64> = [] }
+
+/// Begins the next object and gives its number.
+priv fn Out.begin(mut o: Out) -> u64 {
+    o.places.push(o.bytes.len())
+    o.bytes.push_str("${o.places.len()} 0 obj\n")
+    o.places.len()
+}
+
+priv fn Out.object(mut o: Out, body: str) -> u64 {
+    let n = o.begin()
+    o.bytes.push_str("$body\nendobj\n")
+    n
+}
+
+priv fn Out.stream(mut o: Out, more: str, data: [u8], packed: bool) -> u64 {
+    let n = o.begin()
+    let small: Vec<u8> = if packed { std.compress.deflate.deflate_zlib(data) } else { data.to_vec() }
+    o.bytes.push_str("<< $more ${if packed { "/Filter /FlateDecode " } else { "" }}/Length ${small.len()} >>\nstream\n")
+    o.bytes.push_bytes(small)
+    o.bytes.push_str("\nendstream\nendobj\n")
+    n
+}
+
+priv fn Out.font(mut o: Out, f: Font, n: u64) -> u64 {
+    let data = f.subset()
+    let file = o.stream(if f.is_cff() { "/Subtype /CIDFontType0C" } else { "/Length1 ${data.len()}" }, data, true)
+    // Six letters before the name say that this is a part of a font.
+    let name = "BLOOD${"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[n % 26..n % 26 + 1]}+Font$n"
+    let numbers = [num(f.metric("head", at)) for at in [36u64, 38, 40, 42]]
+    let (up, down) = (num(f.metric("hhea", 4)), num(f.metric("hhea", 6)))
+    let about = o.object("<< /Type /FontDescriptor /FontName /$name /Flags 4 /FontBBox [${std.text.join(numbers, " ")}] /ItalicAngle 0 /Ascent $up /Descent $down /CapHeight $up /StemV 80 ${if f.is_cff() { "/FontFile3" } else { "/FontFile2" }} $file 0 R >>")
+    let glyphs = [g for (g, _) in f.used.entries()]
+    glyphs.sort()
+    let widths = ""
+    let names = ""
+    for i in 0..glyphs.len() {
+        let g = glyphs[i]
+        widths.push("$g [${num(f.advance(g))}] ")
+        if i % 100 == 0 { names.push("${if i > 0 { "endbfchar\n" } else { "" }}${std.num.min(glyphs.len() - i, 100)} beginbfchar\n") }
+        names.push("<${hex4(g)}> <")
+        for c in (f.used.lookup(g) ?? "").chars() {
+            let c = c.to_u64()
+            if c < 65536 { names.push(hex4(c)) } else { names.push(hex4(55296 + (c - 65536) / 1024)); names.push(hex4(56320 + (c - 65536) % 1024)) }
+        }
+        names.push(">\n")
+    }
+    if glyphs.len() > 0 { names.push("endbfchar\n") }
+    let kind = if f.is_cff() { "/CIDFontType0" } else { "/CIDFontType2 /CIDToGIDMap /Identity" }
+    let inner = o.object("<< /Type /Font /Subtype $kind /BaseFont /$name /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor $about 0 R /DW 1000 /W [$widths] >>")
+    let map = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n${names}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    let unicode = o.stream("", std.bytes.of_str(map), true)
+    o.object("<< /Type /Font /Subtype /Type0 /BaseFont /$name /Encoding /Identity-H /DescendantFonts [$inner 0 R] /ToUnicode $unicode 0 R >>")
+}
+
+priv fn Out.image(mut o: Out, k: Kept) -> u64 {
+    let about = "/Type /XObject /Subtype /Image /Width ${k.w} /Height ${k.h} /BitsPerComponent 8"
+    match k.image {
+        .Jpeg { data } => o.stream("$about /ColorSpace ${if jpeg_parts(data) == 1 { "/DeviceGray" } else { "/DeviceRGB" }} /Filter /DCTDecode", data, false)
+        .Pixels { data } => {
+            let colors: Vec<u8> = []
+            let clear: Vec<u8> = []
+            let any = false
+            for i in 0..data.len() / 4 {
+                for c in 0..3 { colors.push(data[i * 4 + c]) }
+                clear.push(data[i * 4 + 3])
+                if data[i * 4 + 3] != 255 { any = true }
+            }
+            let mask = if any { "/SMask ${o.stream("$about /ColorSpace /DeviceGray", clear, true)} 0 R" } else { "" }
+            o.stream("$about /ColorSpace /DeviceRGB $mask", colors, true)
+        }
+    }
+}
+
+/// How many colours a JPEG has: 1, 3 or 4; 0 when it is not one.
+pub fn jpeg_parts(b: [u8]) -> u64 {
+    if word(b, 0) != 0xffd8 { return 0 }
+    let at: u64 = 2
+    while at + 10 < b.len {
+        if b[at] != 0xff { return 0 }
+        let kind = b[at + 1].to_u64()
+        if kind == 0xff { at += 1; continue }
+        // The start of a frame, but for the three marks among them that are something else.
+        if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc { return b[at + 9].to_u64() }
+        at += 2 + word(b, at + 2)
+    }
+    0
+}
+
+/// The whole file. Only the letters that are used are in it.
+pub fn Pdf.to_bytes(d: Pdf) -> Vec<u8> {
+    let o = Out {}
+    o.bytes.push_str("%PDF-1.7\n%\u{e9}\u{e9}\n")
+    let fonts = ""
+    for i in 0..d.fonts.len() { if d.fonts[i].used.len() > 0 { fonts.push("/F$i ${o.font(d.fonts[i], i)} 0 R ") } }
+    let images = [o.image(k) for k in d.images]
+    let looks = ""
+    for i in 0..d.sheer.len() { let a = num(d.sheer[i].to_f32() / 100.0); looks.push("/G$i << /ca $a /CA $a >> ") }
+    let shades = ""
+    for i in 0..d.shades.len() { shades.push("/S$i ${o.object(d.shades[i])} 0 R ") }
+    let bodies = [o.stream("", std.bytes.of_str(p.body), true) for p in d.pages]
+    // The pages come next, and then the object that lists them.
+    let first = o.places.len() + 1
+    let list = first + d.pages.len()
+    let kids = ""
+    for i in 0..d.pages.len() {
+        let shown = std.text.join(["/I$n ${images[n]} 0 R" for n in d.pages[i].images], " ")
+        let n = o.object("<< /Type /Page /Parent $list 0 R /MediaBox [0 0 ${num(d.pages[i].w)} ${num(d.pages[i].h)}] /Resources << /Font << $fonts>> /XObject << $shown >> /ExtGState << $looks>> /Shading << $shades>> >> /Contents ${bodies[i]} 0 R${d.links_text(i, first)} >>")
+        kids.push("$n 0 R ")
+    }
+    let _ = o.object("<< /Type /Pages /Kids [$kids] /Count ${d.pages.len()} >>")
+    let marks = if d.outline.len() == 0 { "" } else { " /Outlines ${o.outline(d, first)} 0 R /PageMode /UseOutlines" }
+    let root = o.object("<< /Type /Catalog /Pages $list 0 R$marks >>")
+    let info = o.object("<< /Producer ${words("Blood")}${if d.title.is_empty() { "" } else { " /Title ${words(d.title)}" }}${if d.author.is_empty() { "" } else { " /Author ${words(d.author)}" }} >>")
+    let start = o.bytes.len()
+    o.bytes.push_str("xref\n0 ${o.places.len() + 1}\n0000000000 65535 f \n")
+    for p in o.places.clone() { let n = "${10_000_000_000 + p}"; o.bytes.push_str("${n[1..11]} 00000 n \n") }
+    o.bytes.push_str("trailer\n<< /Size ${o.places.len() + 1} /Root $root 0 R /Info $info 0 R >>\nstartxref\n$start\n%%EOF\n")
+    o.bytes
+}
+
+/// A text outside a page: UTF-16, as hexadecimal digits.
+priv fn words(s: str) -> str {
+    let out = "<FEFF"
+    for c in s.chars() {
+        let c = c.to_u64()
+        if c < 65536 { out.push(hex4(c)) } else { out.push(hex4(55296 + (c - 65536) / 1024)); out.push(hex4(56320 + (c - 65536) % 1024)) }
+    }
+    out.push(">")
+    out
+}
+
+/// The place `y` on a page, in the words of a PDF. The first page is object `first`.
+priv fn Pdf.goal_text(d: Pdf, page: u64, y: f32, first: u64) -> str {
+    let n = std.num.min(page, d.pages.len() - 1)
+    "[${first + n} 0 R /XYZ null ${num(d.pages[n].h - y)} null]"
+}
+
+priv fn Pdf.links_text(d: Pdf, page: u64, first: u64) -> str {
+    if d.pages[page].links.len() == 0 { return "" }
+    let out = " /Annots ["
+    for (b, goal) in d.pages[page].links {
+        let high = d.pages[page].h
+        let to = match goal {
+            .Web { url } => {
+                let safe = ""
+                for i in 0..url.len() { let c = url.byte(i); if c <= 32 || c >= 127 || c == '(' || c == ')' || c == '\\' { safe.push("%${hex4(c.to_u64())[2..4]}") } else { safe.push(url[i..i + 1]) } }
+                "/A << /S /URI /URI ($safe) >>"
+            },
+            .At { page: p, y } => "/Dest ${d.goal_text(p, y, first)}",
+        }
+        out.push("<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [${num(b.x)} ${num(high - b.y - b.h)} ${num(b.x + b.w)} ${num(high - b.y)}] $to >> ")
+    }
+    out.push("]")
+    out
+}
+
+/// The outline: each line knows the one above it, its neighbours, and the first and last below it.
+priv fn Out.outline(mut o: Out, d: Pdf, first: u64) -> u64 {
+    let all = d.outline
+    let root = o.places.len() + 1
+    let above: Vec<u64> = []
+    let open: Vec<u64> = []
+    for i in 0..all.len() {
+        while open.len() > 0 && all[open[open.len() - 1]].level >= all[i].level { let _: Option<u64> = try open.pop() }
+        above.push(if open.len() == 0 { 0 } else { open[open.len() - 1] + 1 })
+        open.push(i)
+    }
+    // For each line: the one before it with the same above, the one after, and its first and last below.
+    let before: Vec<u64> = [0 for _ in 0..all.len()]
+    let after: Vec<u64> = [0 for _ in 0..all.len()]
+    let first_in: Vec<u64> = [0 for _ in 0..all.len() + 1]
+    let last_in: Vec<u64> = [0 for _ in 0..all.len() + 1]
+    for i in 0..all.len() {
+        let up = above[i]
+        if first_in[up] == 0 { first_in[up] = i + 1 } else { before[i] = last_in[up]; after[last_in[up] - 1] = i + 1 }
+        last_in[up] = i + 1
+    }
+    let _ = o.object("<< /Type /Outlines /First ${root + first_in[0]} 0 R /Last ${root + last_in[0]} 0 R /Count ${all.len()} >>")
+    for i in 0..all.len() {
+        let more = ""
+        if before[i] > 0 { more.push(" /Prev ${root + before[i]} 0 R") }
+        if after[i] > 0 { more.push(" /Next ${root + after[i]} 0 R") }
+        if first_in[i + 1] > 0 { more.push(" /First ${root + first_in[i + 1]} 0 R /Last ${root + last_in[i + 1]} 0 R /Count -1") }
+        let _ = o.object("<< /Title ${words(all[i].title)} /Parent ${root + above[i]} 0 R /Dest ${d.goal_text(all[i].page, all[i].y, first)}$more >>")
+    }
+    root
+}

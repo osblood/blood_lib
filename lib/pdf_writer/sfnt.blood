@@ -1,0 +1,498 @@
+/// The parts of a TrueType or OpenType font that a PDF needs, with only the letters that are used.
+namespace pdf_writer
+
+priv fn word(b: [u8], at: u64) -> u64 { if at + 2 > b.len { 0 } else { b[at].to_u64() * 256 + b[at + 1].to_u64() } }
+
+priv fn long(b: [u8], at: u64) -> u64 { word(b, at) * 65536 + word(b, at + 2) }
+
+priv fn signed(n: u64) -> i64 { if n >= 32768 { n.to_i64() - 65536 } else { n.to_i64() } }
+
+priv fn push_word(mut out: Vec<u8>, n: u64) { out.push((n / 256 % 256).to_u8()); out.push((n % 256).to_u8()) }
+
+priv fn push_long(mut out: Vec<u8>, n: u64) { push_word(mut out, n / 65536); push_word(mut out, n % 65536) }
+
+@derive(Copy)
+struct Table { from: u64 = 0, len: u64 = 0 }
+
+/// A font file. `used` holds the glyphs of the text so far, and what each stands for.
+pub struct Font {
+    priv data: Vec<u8>
+    priv tables: Map<str, Table>
+    /// The table that gives the glyph of a character, and whether it is of format 12 or 4.
+    priv map: u64
+    priv wide: bool
+    priv per_em: f32
+    priv advances: u64
+    priv used: Map<u64, str>
+}
+
+/// Reads a font file; of a collection the first font. `.None` when it is not a font this can embed.
+pub fn Font.open(move data: Vec<u8>) -> Option<Font> {
+    let tables: Map<str, Table> = Map.new()
+    let map: u64 = 0
+    let wide = false
+    let (per_em, advances) = {
+        let b = data.view_of()
+        let start = if long(b, 0) == 0x74746366 { long(b, 12) } else { 0 }
+        for i in 0..word(b, start + 4) {
+            let at = start + 12 + i * 16
+            if at + 16 > b.len { return .None }
+            let t = Table { from: long(b, at + 8), len: long(b, at + 12) }
+            if t.from + t.len > b.len { return .None }
+            tables.insert(std.text.from_utf8_slice(b[at..at + 4]) ?? "", t)
+        }
+        let cmap = (tables.lookup("cmap") ?? Table {}).from
+        for i in 0..word(b, cmap + 2) {
+            let sub = cmap + long(b, cmap + 4 + i * 8 + 4)
+            let kind = word(b, sub)
+            if kind == 12 { map = sub; wide = true } else if kind == 4 && map == 0 { map = sub }
+        }
+        (word(b, (tables.lookup("head") ?? Table {}).from + 18), word(b, (tables.lookup("hhea") ?? Table {}).from + 34))
+    }
+    if map == 0 || per_em == 0 || advances == 0 || !(tables.contains("glyf") || tables.contains("CFF ")) { return .None }
+    .Some(Font { data, tables, map, wide, per_em: per_em.to_f32(), advances, used: Map.new() })
+}
+
+fn Font.table(f: Font, name: str) -> Table { f.tables.lookup(name) ?? Table {} }
+
+/// The glyph of a character; 0 when the font does not have it.
+pub fn Font.glyph(f: Font, char: u32) -> u64 {
+    let b = f.data.view_of()
+    let c = char.to_u64()
+    if f.wide {
+        let (lo, hi) = (0u64, long(b, f.map + 12))
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let at = f.map + 16 + mid * 12
+            if long(b, at + 4) < c { lo = mid + 1 } else { hi = mid }
+        }
+        let at = f.map + 16 + lo * 12
+        return if lo < long(b, f.map + 12) && long(b, at) <= c { long(b, at + 8) + c - long(b, at) } else { 0 }
+    }
+    let twice = word(b, f.map + 6)
+    for i in 0..twice / 2 {
+        let end = f.map + 14 + i * 2
+        if word(b, end) < c { continue }
+        let start = end + twice + 2
+        if word(b, start) > c { return 0 }
+        let (delta, offset) = (word(b, start + twice), word(b, start + twice * 2))
+        if offset == 0 { return (c + delta) % 65536 }
+        let g = word(b, start + twice * 2 + offset + (c - word(b, start)) * 2)
+        return if g == 0 { 0 } else { (g + delta) % 65536 }
+    }
+    0
+}
+
+/// How far a glyph moves the pen, in thousandths of the size.
+pub fn Font.advance(f: Font, glyph: u64) -> f32 {
+    let at = f.table("hmtx").from + std.num.min(glyph, f.advances - 1) * 4
+    word(f.data.view_of(), at).to_f32() * 1000.0 / f.per_em
+}
+
+/// How far letters go above and below the line, by size.
+pub fn Font.reach(f: Font) -> (f32, f32) { (f.metric("hhea", 4) / 1000.0, 0.0 - f.metric("hhea", 6) / 1000.0) }
+
+fn Font.is_cff(f: Font) -> bool { f.tables.contains("CFF ") }
+
+/// A number of a table, in thousandths of the size.
+fn Font.metric(f: Font, table: str, at: u64) -> f32 { signed(word(f.data.view_of(), f.table(table).from + at)).to_f32() * 1000.0 / f.per_em }
+
+/// The font with the shapes of all glyphs that are not used taken out. The glyphs keep their numbers.
+fn Font.subset(f: Font) -> Vec<u8> { if f.is_cff() { f.subset_cff() } else { f.subset_glyf() } }
+
+priv fn Font.subset_glyf(f: Font) -> Vec<u8> {
+    let b = f.data.view_of()
+    let (loca, glyf) = (f.table("loca"), f.table("glyf"))
+    let is_long = word(b, f.table("head").from + 50) == 1
+    let count = word(b, f.table("maxp").from + 4)
+    let place = [if is_long { long(b, loca.from + i * 4) } else { word(b, loca.from + i * 2) * 2 } for i in 0..count + 1]
+    // Some letters are put together from others: é from e and ´.
+    let keep: Vec<bool> = [false for _ in 0..count]
+    let todo: Vec<u64> = [0]
+    for (g, _) in f.used.entries() { todo.push(g) }
+    while todo.len() > 0 {
+        let g = todo.pop() ?? 0
+        if g >= count || keep[g] { continue }
+        keep[g] = true
+        let at = glyf.from + place[g]
+        if place[g + 1] <= place[g] || word(b, at) < 32768 { continue }
+        let p = at + 10
+        while p + 4 <= glyf.from + place[g + 1] {
+            let flags = word(b, p)
+            todo.push(word(b, p + 2))
+            p += 4 + (if flags % 2 == 1 { 4 } else { 2 }) + if flags / 8 % 2 == 1 { 2 } else if flags / 64 % 2 == 1 { 4 } else if flags / 128 % 2 == 1 { 8 } else { 0 }
+            if flags / 32 % 2 == 0 { break }
+        }
+    }
+    let shapes: Vec<u8> = []
+    let places: Vec<u8> = []
+    for g in 0..count {
+        push_long(mut places, shapes.len())
+        if keep[g] && place[g + 1] > place[g] && place[g + 1] <= glyf.len {
+            shapes.push_bytes(b[glyf.from + place[g]..glyf.from + place[g + 1]])
+            while shapes.len() % 4 != 0 { shapes.push(0) }
+        }
+    }
+    push_long(mut places, shapes.len())
+    let parts: Vec<(str, Vec<u8>)> = []
+    for name in ["cvt ", "fpgm", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "prep"] {
+        if !f.tables.contains(name) { continue }
+        let t = f.table(name)
+        let part: Vec<u8> = if name == "glyf" { shapes.clone() } else if name == "loca" { places.clone() } else { b[t.from..t.from + t.len].to_vec() }
+        // The places are long now.
+        if name == "head" { part[50] = 0; part[51] = 1 }
+        parts.push((name.clone(), move part))
+    }
+    let out: Vec<u8> = []
+    push_long(mut out, 0x10000)
+    push_word(mut out, parts.len())
+    push_word(mut out, 128)
+    push_word(mut out, 3)
+    push_word(mut out, parts.len() * 16 - 128)
+    let at = 12 + parts.len() * 16
+    for (name, part) in parts {
+        out.push_str(name)
+        push_long(mut out, sum_of(part))
+        push_long(mut out, at)
+        push_long(mut out, part.len())
+        at += (part.len() + 3) / 4 * 4
+    }
+    for (_, part) in parts {
+        out.push_bytes(part)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    out
+}
+
+priv fn sum_of(b: [u8]) -> u64 {
+    let sum: u64 = 0
+    for i in 0..(b.len + 3) / 4 {
+        for k in 0..4 { sum += if i * 4 + k < b.len { b[i * 4 + k].to_u64() * [16777216u64, 65536, 256, 1][k] } else { 0 } }
+    }
+    sum % 4294967296
+}
+
+/// An INDEX of a CFF font: how many items, and where item `i` begins.
+@derive(Copy)
+struct Index { at: u64, count: u64, wide: u64 }
+
+priv fn index_at(b: [u8], at: u64) -> Index { let count = word(b, at); Index { at, count, wide: if count == 0 { 0 } else { b[at + 2].to_u64() } } }
+
+priv fn Index.item(x: Index, b: [u8], i: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..x.wide { n = n * 256 + b[x.at + 3 + i * x.wide + k].to_u64() }
+    x.at + 2 + (x.count + 1) * x.wide + n
+}
+
+priv fn Index.end(x: Index, b: [u8]) -> u64 { if x.count == 0 { x.at + 2 } else { x.item(b, x.count) } }
+
+/// A number of a CFF DICT that is a place in the font: its operator, where it is written, in how
+/// many bytes, and the number.
+@derive(Copy)
+struct Spot { op: u64, at: u64, size: u64, n: u64 }
+
+priv fn places_of(b: [u8], from: u64, to: u64) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let last: (u64, u64, u64) = (0, 0, 0)
+    let p = from
+    while p < to {
+        let c = b[p].to_u64()
+        if c <= 21 {
+            let op = if c == 12 { p += 1; 1200 + b[p].to_u64() } else { c }
+            p += 1
+            if (op >= 15 && op <= 18) || op == 1236 || op == 1237 {
+                out.push(Spot { op, at: last.0, size: last.2, n: last.1 })
+            }
+            continue
+        }
+        let size: u64 = if c == 28 { 3 } else if c == 29 { 5 } else if c == 30 {
+            let n: u64 = 1
+            while p + n < to && b[p + n] % 16 != 15 && b[p + n] / 16 != 15 { n += 1 }
+            n + 1
+        } else if c < 247 { 1 } else { 2 }
+        last = (p, if c == 29 { long(b, p + 1) } else if c == 28 { word(b, p + 1) } else if c < 247 { if c > 139 { c - 139 } else { 0 } } else if c < 251 { (c - 247) * 256 + b[p + 1].to_u64() + 108 } else { 0 }, size)
+        p += size
+    }
+    out
+}
+
+/// The CFF font again, but a glyph that is not used is only its end. What stands behind the
+/// glyphs moves up, so all places that point there change.
+priv fn Font.subset_cff(f: Font) -> Vec<u8> {
+    let t = f.table("CFF ")
+    let b: [u8] = f.data.view_of()[t.from..t.from + t.len]
+    let tops = index_at(b, index_at(b, b[2].to_u64()).end(b))
+    let places = places_of(b, tops.item(b, 0), tops.item(b, 1))
+    let (glyphs_at, fonts_at) = (0u64, 0u64)
+    for x in places { if x.op == 17 { glyphs_at = x.n } else if x.op == 1236 { fonts_at = x.n } }
+    if glyphs_at == 0 { return b.to_vec() }
+    let glyphs = index_at(b, glyphs_at)
+    let data: Vec<u8> = []
+    let starts: Vec<u64> = []
+    for g in 0..glyphs.count {
+        starts.push(data.len() + 1)
+        if g == 0 || f.used.contains(g) { data.push_bytes(b[glyphs.item(b, g)..glyphs.item(b, g + 1)]) } else { data.push(14) }
+    }
+    starts.push(data.len() + 1)
+    let out = b[0..glyphs_at].to_vec()
+    push_word(mut out, glyphs.count)
+    out.push(4)
+    for x in starts { push_long(mut out, x) }
+    out.push_bytes(data)
+    let old_end = glyphs.end(b)
+    if out.len() > old_end { return b.to_vec() }
+    let gone = old_end - out.len()
+    out.push_bytes(b[old_end..b.len])
+    let fixes = places.clone()
+    if fonts_at != 0 {
+        let fonts = index_at(b, fonts_at)
+        for i in 0..fonts.count {
+            for x in places_of(b, fonts.item(b, i), fonts.item(b, i + 1)) { fixes.push(x) }
+        }
+    }
+    for x in fixes {
+        if x.n < old_end { continue }
+        // Only a number of five bytes has room for any other. Then the whole font goes in.
+        if x.size != 5 { return b.to_vec() }
+        let here = if x.at >= old_end { x.at - gone } else { x.at }
+        let fresh: Vec<u8> = []
+        push_long(mut fresh, x.n - gone)
+        for k in 0..4 { out[here + 1 + k] = fresh[k] }
+    }
+    out
+}
+
+// ---- The shapes of letters, to draw them turned, small, or without a window.
+
+/// The outline of a glyph in parts of the size, up is above the line. Curves are short straight lines.
+pub fn Font.outline(f: Font, glyph: u64) -> Vec<Vec<(f32, f32)>> {
+    let out: Vec<Vec<(f32, f32)>> = []
+    if f.is_cff() { f.trace_cff(glyph, mut out) } else { f.trace_glyf(glyph, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0, mut out) }
+    out
+}
+
+/// A signed byte.
+priv fn small(n: u8) -> f32 { if n >= 128 { n.to_f32() - 256.0 } else { n.to_f32() } }
+
+/// How many straight lines a curve becomes.
+priv const BENDS: u64 = 6
+
+priv fn Font.trace_glyf(f: Font, glyph: u64, xx: f32, xy: f32, yx: f32, yy: f32, dx: f32, dy: f32, depth: u64, mut out: Vec<Vec<(f32, f32)>>) {
+    let b = f.data.view_of()
+    if depth > 5 || glyph >= word(b, f.table("maxp").from + 4) { return }
+    let (loca, glyf) = (f.table("loca"), f.table("glyf"))
+    let is_long = word(b, f.table("head").from + 50) == 1
+    let (from, to) = if is_long { (long(b, loca.from + glyph * 4), long(b, loca.from + glyph * 4 + 4)) } else { (word(b, loca.from + glyph * 2) * 2, word(b, loca.from + glyph * 2 + 2) * 2) }
+    if to <= from || to > glyf.len { return }
+    let at = glyf.from + from
+    let end = glyf.from + to
+    let count = word(b, at)
+    if count >= 32768 {
+        let p = at + 10
+        while p + 4 <= end {
+            let flags = word(b, p)
+            let part = word(b, p + 2)
+            p += 4
+            let (mx, my): (f32, f32) = (0.0, 0.0)
+            if flags % 2 == 1 { mx = signed(word(b, p)).to_f32(); my = signed(word(b, p + 2)).to_f32(); p += 4 } else { mx = small(b[p]); my = small(b[p + 1]); p += 2 }
+            // Numbers of points and not places are not used by the fonts here.
+            if flags / 2 % 2 == 0 { mx = 0.0; my = 0.0 }
+            let turn: [f32; 4] = [1.0, 0.0, 0.0, 1.0]
+            let many: u64 = if flags / 8 % 2 == 1 { 1 } else if flags / 64 % 2 == 1 { 2 } else if flags / 128 % 2 == 1 { 4 } else { 0 }
+            for i in 0..many { turn[i] = signed(word(b, p + i * 2)).to_f32() / 16384.0 }
+            if many == 1 { turn[3] = turn[0] }
+            if many == 2 { turn[3] = turn[1]; turn[1] = 0.0 }
+            p += many * 2
+            f.trace_glyf(part, xx * turn[0] + yx * turn[1], xy * turn[0] + yy * turn[1], xx * turn[2] + yx * turn[3], xy * turn[2] + yy * turn[3], dx + xx * mx + yx * my, dy + xy * mx + yy * my, depth + 1, mut out)
+            if flags / 32 % 2 == 0 { break }
+        }
+        return
+    }
+    if count == 0 { return }
+    let ends = [word(b, at + 10 + i * 2) for i in 0..count]
+    let points = ends[count - 1] + 1
+    let p = at + 10 + count * 2
+    p += 2 + word(b, p)
+    let flags: Vec<u8> = []
+    while flags.len() < points && p < end {
+        let g = b[p]
+        p += 1
+        flags.push(g)
+        if g / 8 % 2 == 1 && p < end { for _ in 0..b[p] { flags.push(g) }; p += 1 }
+    }
+    if flags.len() < points { return }
+    let xs: Vec<f32> = Vec.with_capacity(points)
+    let ys: Vec<f32> = Vec.with_capacity(points)
+    for across in [true, false] {
+        let now: f32 = 0.0
+        let (short, same): (u8, u8) = if across { (2, 16) } else { (4, 32) }
+        for i in 0..points {
+            if p >= end + 2 { return }
+            if flags[i] / short % 2 == 1 { let n = b[p].to_f32(); p += 1; now += if flags[i] / same % 2 == 1 { n } else { 0.0 - n } }
+            else if flags[i] / same % 2 == 0 { now += signed(word(b, p)).to_f32(); p += 2 }
+            if across { xs.push(now) } else { ys.push(now) }
+        }
+    }
+    let e = f.per_em
+    let spots: Vec<(f32, f32)> = [((dx + xx * xs[i] + yx * ys[i]) / e, (dy + xy * xs[i] + yy * ys[i]) / e) for i in 0..points]
+    let start: u64 = 0
+    for last in ends {
+        if last < start { continue }
+        let n = last - start + 1
+        let ring: Vec<(f32, f32)> = []
+        // Begin at a point on the line, or between two that are not.
+        let first: u64 = 0
+        while first < n && flags[start + first] % 2 == 0 { first += 1 }
+        let pen = if first < n { spots[start + first] } else { first = 0; let (a, c) = (spots[start], spots[start + n - 1]); ((a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0) }
+        let begin = pen
+        let on_line = flags[start + first] % 2 == 1
+        ring.push(pen)
+        let held: Option<(f32, f32)> = .None
+        for k in (if on_line { 1u64 } else { 0 })..n {
+            let i = start + (first + k) % n
+            let q = spots[i]
+            if flags[i] % 2 == 1 { if held is .Some(c) { bend(mut ring, pen, c, q); held = .None } else { ring.push(q) }; pen = q }
+            else { if held is .Some(c) { let m = ((c.0 + q.0) / 2.0, (c.1 + q.1) / 2.0); bend(mut ring, pen, c, m); pen = m }; held = .Some(q) }
+        }
+        if held is .Some(c) { bend(mut ring, pen, c, begin) }
+        if ring.len() > 2 { out.push(ring) }
+        start = last + 1
+    }
+}
+
+priv fn bend(mut ring: Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)) {
+    for i in 1..=BENDS { let t = i.to_f32() / BENDS.to_f32(); let u = 1.0 - t; ring.push((u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1)) }
+}
+
+/// What is known while the steps of a CFF glyph are done.
+priv struct Pen { stack: Vec<f32> = [], x: f32 = 0.0, y: f32 = 0.0, hints: u64 = 0, ring: Vec<(f32, f32)> = [], done: bool = false, wide: bool = false }
+
+priv fn Pen.go(mut p: Pen, dx: f32, dy: f32, e: f32) { p.x += dx; p.y += dy; p.ring.push((p.x / e, p.y / e)) }
+priv fn Pen.move_(mut p: Pen, dx: f32, dy: f32, e: f32, mut out: Vec<Vec<(f32, f32)>>) { if p.ring.len() > 2 { out.push(std.mem.take(mut p.ring)) }; p.ring = []; p.go(dx, dy, e) }
+priv fn Pen.curve(mut p: Pen, a: f32, b: f32, c: f32, d: f32, g: f32, h: f32, e: f32) {
+    let (x0, y0) = (p.x, p.y)
+    let (x1, y1) = (x0 + a, y0 + b)
+    let (x2, y2) = (x1 + c, y1 + d)
+    p.x = x2 + g; p.y = y2 + h
+    for i in 1..=BENDS { let t = i.to_f32() / BENDS.to_f32(); let u = 1.0 - t; let (k, l, m, n) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t); p.ring.push(((k * x0 + l * x1 + m * x2 + n * p.x) / e, (k * y0 + l * y1 + m * y2 + n * p.y) / e)) }
+}
+
+/// A signed number of a DICT that is written before an operator; only whole ones.
+priv fn dict_numbers(b: [u8], from: u64, to: u64, op: u64) -> Vec<i64> {
+    let held: Vec<i64> = []
+    let p = from
+    while p < to {
+        let c = b[p].to_u64()
+        if c <= 21 { let o = if c == 12 { p += 1; 1200 + b[p].to_u64() } else { c }; p += 1; if o == op { return held }; held = []; continue }
+        if c == 28 { held.push(signed(word(b, p + 1))); p += 3 } else if c == 29 { let n = long(b, p + 1); held.push(if n >= 2147483648 { n.to_i64() - 4294967296 } else { n.to_i64() }); p += 5 }
+        else if c == 30 { p += 1; while p < to && b[p] % 16 != 15 && b[p] / 16 != 15 { p += 1 }; p += 1; held.push(0) }
+        else if c < 247 { held.push(c.to_i64() - 139); p += 1 } else if c < 251 { held.push(((c - 247) * 256 + b[p + 1].to_u64() + 108).to_i64()); p += 2 } else { held.push(0 - ((c - 251) * 256 + b[p + 1].to_u64() + 108).to_i64()); p += 2 }
+    }
+    []
+}
+
+priv fn Font.trace_cff(f: Font, glyph: u64, mut out: Vec<Vec<(f32, f32)>>) {
+    let t = f.table("CFF ")
+    let b: [u8] = f.data.view_of()[t.from..t.from + t.len]
+    let tops = index_at(b, index_at(b, b[2].to_u64()).end(b))
+    let global = index_at(b, index_at(b, tops.end(b)).end(b))
+    let (from, to) = (tops.item(b, 0), tops.item(b, 1))
+    let at = dict_numbers(b, from, to, 17)
+    if at.len() == 0 { return }
+    let glyphs = index_at(b, at[0].to_u64())
+    if glyph >= glyphs.count { return }
+    // A font of many scripts has a set of helpers for each.
+    let private = dict_numbers(b, from, to, 18)
+    let sets = dict_numbers(b, from, to, 1236)
+    if sets.len() > 0 {
+        let fonts = index_at(b, sets[0].to_u64())
+        let pick = dict_numbers(b, from, to, 1237)
+        let n: u64 = 0
+        if pick.len() > 0 {
+            let s = pick[0].to_u64()
+            if b[s] == 0 { n = b[s + 1 + glyph].to_u64() } else {
+                let (low, high): (u64, u64) = (0, word(b, s + 1))
+                while high - low > 1 { let mid = (low + high) / 2; if word(b, s + 3 + mid * 3) <= glyph { low = mid } else { high = mid } }
+                n = b[s + 5 + low * 3].to_u64()
+            }
+        }
+        if n < fonts.count { private = dict_numbers(b, fonts.item(b, n), fonts.item(b, n + 1), 18) }
+    }
+    let local = Index { at: 0, count: 0, wide: 0 }
+    if private.len() == 2 {
+        let start = private[1].to_u64()
+        let subs = dict_numbers(b, start, start + private[0].to_u64(), 19)
+        if subs.len() > 0 { local = index_at(b, start + subs[0].to_u64()) }
+    }
+    let p = Pen {}
+    run_steps(b, glyphs.item(b, glyph), glyphs.item(b, glyph + 1), local, global, f.per_em, 0, mut p, mut out)
+    if p.ring.len() > 2 { out.push(p.ring.clone()) }
+}
+
+/// Does the steps of a glyph, Type 2 of Adobe.
+priv fn run_steps(b: [u8], from: u64, to: u64, local: Index, global: Index, e: f32, depth: u64, mut p: Pen, mut out: Vec<Vec<(f32, f32)>>) {
+    let i = from
+    while i < to && !p.done {
+        let c = b[i].to_u64()
+        i += 1
+        if c >= 32 || c == 28 {
+            if c == 28 { p.stack.push(signed(word(b, i)).to_f32()); i += 2 } else if c < 247 { p.stack.push(c.to_f32() - 139.0) } else if c < 251 { p.stack.push(((c - 247) * 256 + b[i].to_u64() + 108).to_f32()); i += 1 } else if c < 255 { p.stack.push(0.0 - ((c - 251) * 256 + b[i].to_u64() + 108).to_f32()); i += 1 } else { p.stack.push(signed(word(b, i)).to_f32() + word(b, i + 2).to_f32() / 65536.0); i += 4 }
+            continue
+        }
+        let s = p.stack.clone()
+        let n = s.len()
+        let clear = true
+        match c {
+            1 | 3 | 18 | 23 => p.hints += n / 2
+            19 | 20 => { p.hints += n / 2; i += (p.hints + 7) / 8 }
+            21 => if n >= 2 { p.move_(s[n - 2], s[n - 1], e, mut out) }
+            22 => if n >= 1 { p.move_(s[n - 1], 0.0, e, mut out) }
+            4 => if n >= 1 { p.move_(0.0, s[n - 1], e, mut out) }
+            5 => { let k: u64 = 0; while k + 1 < n { p.go(s[k], s[k + 1], e); k += 2 } }
+            6 | 7 => { for k in 0..n { if (k % 2 == 0) == (c == 6) { p.go(s[k], 0.0, e) } else { p.go(0.0, s[k], e) } } }
+            8 | 24 => { let k: u64 = 0; while k + 5 < n { p.curve(s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5], e); k += 6 }; if c == 24 && k + 1 < n { p.go(s[k], s[k + 1], e) } }
+            25 => { let k: u64 = 0; while k + 7 < n { p.go(s[k], s[k + 1], e); k += 2 }; if k + 5 < n { p.curve(s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5], e) } }
+            26 | 27 => {
+                let k = n % 4
+                let extra = if k == 1 { s[0] } else { 0.0 }
+                if k > 1 { k = 1 }
+                while k + 3 < n { if c == 26 { p.curve(extra, s[k], s[k + 1], s[k + 2], 0.0, s[k + 3], e) } else { p.curve(s[k], extra, s[k + 1], s[k + 2], s[k + 3], 0.0, e) }; extra = 0.0; k += 4 }
+            }
+            30 | 31 => {
+                let across = c == 31
+                let k: u64 = 0
+                while k + 3 < n {
+                    let more = if n - k == 5 { s[k + 4] } else { 0.0 }
+                    if across { p.curve(s[k], 0.0, s[k + 1], s[k + 2], more, s[k + 3], e) } else { p.curve(0.0, s[k], s[k + 1], s[k + 2], s[k + 3], more, e) }
+                    across = !across
+                    k += 4
+                }
+            }
+            10 | 29 => {
+                clear = false
+                let all = if c == 10 { local } else { global }
+                let j = (p.stack.pop() ?? 0.0).to_i64() + if all.count < 1240 { 107 } else if all.count < 33900 { 1131 } else { 32768 }
+                if j >= 0 && j.to_u64() < all.count && depth < 10 { run_steps(b, all.item(b, j.to_u64()), all.item(b, j.to_u64() + 1), local, global, e, depth + 1, mut p, mut out) }
+            }
+            11 => return
+            14 => p.done = true
+            12 => {
+                let k = if i < to { b[i].to_u64() } else { 0 }
+                i += 1
+                match k {
+                    34 if n >= 7 => { p.curve(s[0], 0.0, s[1], s[2], s[3], 0.0, e); p.curve(s[4], 0.0, s[5], 0.0 - s[2], s[6], 0.0, e) }
+                    35 if n >= 12 => { p.curve(s[0], s[1], s[2], s[3], s[4], s[5], e); p.curve(s[6], s[7], s[8], s[9], s[10], s[11], e) }
+                    36 if n >= 9 => { p.curve(s[0], s[1], s[2], s[3], s[4], 0.0, e); p.curve(s[5], 0.0, s[6], s[7], s[8], 0.0 - s[1] - s[3] - s[7], e) }
+                    37 if n >= 11 => {
+                        let (dx, dy) = (s[0] + s[2] + s[4] + s[6] + s[8], s[1] + s[3] + s[5] + s[7] + s[9])
+                        p.curve(s[0], s[1], s[2], s[3], s[4], s[5], e)
+                        if dx.abs() > dy.abs() { p.curve(s[6], s[7], s[8], s[9], s[10], 0.0 - dy, e) } else { p.curve(s[6], s[7], s[8], s[9], 0.0 - dx, s[10], e) }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if clear { p.stack = [] }
+    }
+}

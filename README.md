@@ -7,6 +7,8 @@ The libraries that Blood programs share. One place, and no copies in other repos
 | `rpcbin` | binary RPC: packing, server, client, sessions, live streams |
 | `command_line` | `--start`, `--stop`, `--list`, `--debug` and the others |
 | `store` | rows in SQLite, in the form of the Rust library |
+| `oschema` | reads the `.oschema` files of a service |
+| `pdf_writer` | makes PDF files, and reads the fonts for that |
 | `webrpc` | web pages over binary RPC |
 | `ui_debug`, `ui_debug_api` | see and use a window from a test or an agent |
 | `fonts` | 20 free fonts, inside the program |

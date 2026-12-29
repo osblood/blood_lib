@@ -1,0 +1,51 @@
+namespace pdf_writer
+
+test "every object of a PDF is where its list says" {
+    let d = Pdf.new()
+    d.page(200.0, 100.0)
+    d.fill(Box { x: 10.0, y: 20.0, w: 30.5, h: 40.0 }, Ink { red: 255 })
+    let n = d.image(.Pixels { data: [1, 2, 3, 255, 4, 5, 6, 0] }, 2, 1)
+    d.picture(Box { x: 0.0, y: 0.0, w: 20.0, h: 10.0 }, n)
+    d.page(100.0, 100.0)
+    assert d.pages[0].body.contains("1 0 0 rg 10 40 30.500 40 re f")
+    let b = d.to_bytes()
+    let count: u64 = 0
+    let start: u64 = 0
+    for i in 0..b.len() - 9 { if b[i] == 120 && b[i + 1] == 114 && b[i + 2] == 101 && b[i + 3] == 102 && b[i + 4] == 10 { start = i; break } }
+    let i = start + 7
+    while b[i] != 10 { i += 1 }
+    // Lines of twenty bytes; the first is no object.
+    let at = i + 21
+    while b[at] != 116 {
+        count += 1
+        let place = std.num.parse_u64(std.text.from_utf8_slice(b[at..at + 10]) ?? "") ?? 0
+        assert (std.text.from_utf8_slice(b[place..place + 7]) ?? "").starts_with("$count 0 obj")
+        at += 20
+    }
+    assert count == 9
+}
+
+test "numbers and JPEG headers" {
+    assert num(1.0) == "1" && num(-0.25) == "-0.250" && num(12.3456) == "12.346" && hex4(43981) == "ABCD"
+    assert jpeg_parts([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 1, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 0, 0, 0]) == 1
+    assert jpeg_parts([1, 2, 3]) == 0
+}
+
+test "links and the outline name the right pages" {
+    let d = Pdf.new()
+    d.title = "é"
+    d.page(100.0, 100.0)
+    d.link(Box { x: 1.0, y: 2.0, w: 10.0, h: 5.0 }, .At { page: 1, y: 30.0 })
+    d.link(Box { x: 1.0, y: 9.0, w: 10.0, h: 5.0 }, .Web { url: "https://a.b/(c)" })
+    d.page(100.0, 100.0)
+    d.back_to(0)
+    d.fill(Box { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, Ink {})
+    assert !d.pages[0].body.is_empty() && d.pages[1].body.is_empty()
+    for (level, title) in [(1u64, "one"), (2, "two"), (2, "three"), (1, "four")] { d.outline.push(Mark { level, title: title.clone(), page: 1, y: 0.0 }) }
+    let text = std.text.from_utf8_lossy(d.to_bytes())
+    // Two bodies are 1 and 2, the pages 3 and 4, their list 5, the outline 6 with its lines from 7.
+    assert text.contains("/Dest [4 0 R /XYZ null 70 null]") && text.contains("(https://a.b/%28c%29)")
+    assert text.contains("<< /Type /Outlines /First 7 0 R /Last 10 0 R /Count 4 >>")
+    assert text.contains("/Parent 7 0 R /Dest [4 0 R /XYZ null 100 null] /Next 9 0 R >>")
+    assert text.contains("/Title <FEFF00E9>")
+}
