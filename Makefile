@@ -1,7 +1,7 @@
 # blood_lib: the libraries every Blood program uses. `make` shows what it can do.
 .DEFAULT_GOAL := help
-# The make of macOS only looks in our PATH when it is told which shell to use.
-SHELL := /bin/bash
+# The make of macOS looks for a plain command in the PATH it began with, unless its shell has an argument.
+SHELL := /usr/bin/env bash
 export PATH := $(HOME)/.local/blood:$(PATH)
 # With its full path: the make of macOS (3.81) looks for a plain name in the PATH it began with.
 BLOOD    ?= $(HOME)/.local/blood/blood
@@ -37,6 +37,7 @@ build: ## The tools for windows, and the example. Libraries are built by who use
 build-mcp: ## blood-ui-mcp, which lets Claude see and use windows
 	@scripts/setup.sh . quiet
 	@mkdir -p target
+	@[ target/.fetched -nt package.lock ] || { $(BLOOD) pkg fetch && touch target/.fetched; }
 	@$(BLOOD) build ui_mcp.main -o target/blood-ui-mcp
 
 build-window: ## The example of a window that can be tested

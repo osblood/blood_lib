@@ -6,6 +6,8 @@
 #   use.sh REPO pin      writes in REPO/lib.rev which commit of blood_lib this is; it must be pushed
 # It takes what lies in blood_lib, on any branch, also when that is not committed. LIB_REV=<commit>
 # takes that commit, and LIB_REV=pinned the one in lib.rev.
+# A repo can have libraries of its own in lib/ too: it names them in REPO/lib.own, one on a line, and has
+# them in Git. Those are never taken from here, never compared, and never removed.
 set -euo pipefail
 from=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$1" && pwd)
@@ -13,9 +15,11 @@ repo=$(cd "$1" && pwd)
 lib=$repo/lib
 rev=${LIB_REV:-}
 [ "$rev" != pinned ] || rev=$(cat "$repo/lib.rev")
-names=$(grep -o '"lib/[A-Za-z0-9_.-]*"' "$repo/workspace.blood" | tr -d '"' | sed 's|^lib/||' | sort -u)
+own=$(grep -oE '^[A-Za-z0-9_.-]+' "$repo/lib.own" 2>/dev/null || true)
+is_own() { [ -n "$own" ] && grep -qxF -- "$1" <<< "$own"; }
+names=$(grep -o '"lib/[A-Za-z0-9_.-]*"' "$repo/workspace.blood" | tr -d '"' | sed 's|^lib/||' | sort -u | while read -r n; do is_own "$n" || echo "$n"; done)
 [ -n "$names" ] || { echo "$repo/workspace.blood has no members in lib/" >&2; exit 2; }
-if [ -d "$lib" ] && [ ! -e "$lib/.from" ] && [ -n "$(ls -A "$lib")" ]; then
+if [ -d "$lib" ] && [ ! -e "$lib/.from" ] && [ -n "$(ls -A "$lib" | while read -r n; do is_own "$n" || echo "$n"; done)" ]; then
     echo "$lib has files that are not from blood_lib: move them first" >&2; exit 1
 fi
 here() { git -C "$from" "$@"; }
@@ -42,7 +46,7 @@ fill)
     mirrors=()
     for n in $names; do take "$n" "$lib/$n" "$rev"; done
     [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only "${mirrors[@]}"
-    for d in "$lib"/*/; do n=$(basename "$d"); grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
+    for d in "$lib"/*/; do n=$(basename "$d"); is_own "$n" || grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
     if [ -n "$rev" ]; then here rev-parse "$rev"
     else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib)" ] || echo ' and changes')"; fi > "$lib/.from"
     ;;
@@ -64,5 +68,5 @@ pin)
     "$0" "$repo" check
     here rev-parse HEAD > "$repo/lib.rev"
     ;;
-*) sed -n '2,9p' "$0" >&2; exit 2 ;;
+*) sed -n '2,11p' "$0" >&2; exit 2 ;;
 esac

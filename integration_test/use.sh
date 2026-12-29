@@ -17,6 +17,8 @@ cp ../blood_lib/scripts/lib.mk .
 printf 'include lib.mk\n' > Makefile
 printf 'Workspace { toolchain: "0.0.25", members: ["app", "lib/rpcbin", "lib/command_line"] }\n' > workspace.blood
 export BLOOD_LIB=$at/blood_lib
+# `sed -i` is not the same on Linux and macOS.
+edit() { sed "$1" workspace.blood > workspace.new && mv workspace.new workspace.blood; }
 m() { make --no-print-directory "$@"; }
 
 m libs
@@ -45,15 +47,20 @@ echo "$first" > lib.rev; m libs LIB_REV=pinned
 [ "$(cat lib/.from)" = "$first" ] || bad "pinned gave $(cat lib/.from)"
 # What is not used any more goes away; what is not there is named.
 g checkout -q -- lib; g clean -fdq lib
-sed -i 's/, "lib\/command_line"//' workspace.blood; m libs
+edit 's/, "lib\/command_line"//'; m libs
 [ "$(ls lib)" = rpcbin ] || bad "command_line is still there"
-sed -i 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/none"/' workspace.blood
+edit 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/none"/'
 out=$(m libs 2>&1) && bad "a library that does not exist"; [[ $out == *"no lib/none"* ]] || bad "it said: $out"
-sed -i 's/, "lib\/none"//' workspace.blood
+edit 's/, "lib\/none"//'
 # Without a version of Blood it says what to add.
-sed -i 's/toolchain: "0.0.25", //' workspace.blood
+edit 's/toolchain: "0.0.25", //'
 out=$(m libs 2>&1) && bad "no toolchain"; [[ $out == *'add this to workspace.blood'* ]] || bad "it said: $out"
-sed -i 's/{ members/{ toolchain: "0.0.25", members/' workspace.blood
+edit 's/{ members/{ toolchain: "0.0.25", members/'
+# A library of the repo itself, named in lib.own, is not looked for here, not compared and not removed.
+mkdir -p lib/ours; echo "// ours" > lib/ours/package.blood; echo ours > lib.own
+edit 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/ours"/'; m libs
+[ "$(cat lib/ours/package.blood)" = "// ours" ] && [ -e lib/rpcbin/package.blood ] || bad "a library of its own is lost"
+rm -rf lib/ours lib.own; edit 's/, "lib\/ours"//'
 # A lib/ that somebody made is never written over.
 rm -rf lib; mkdir -p lib/mine; touch lib/mine/x
 m libs > /dev/null 2>&1 && bad "it wrote over a lib/ of ours"; [ -e lib/mine/x ] || bad "a file is lost"
