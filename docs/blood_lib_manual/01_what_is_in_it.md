@@ -13,6 +13,7 @@
 | `webrpc` | a web server without a port of its own: pages and files over binary RPC, behind hero_proxy | `rpcbin` |
 | `ui_debug` | tests and agents can see and use the window of a program | `ui_debug_api`, `command_line`, `rpcbin` |
 | `ui_debug_api` | the calls behind that, for both sides | `rpcbin` |
+| `router_client` | JSON-RPC calls and event streams through hero_router, for a program that only knows at run time what it calls, such as one that runs happs. Who knows the service takes its generated client | `rpcbin` |
 | `fonts` | 20 free fonts inside the program itself, so text looks the same everywhere | |
 | `docgen` | makes books from folders of Markdown: HTML, ebook, EPUB, Markdown, Word and PDF, with all macros and drawings | `docgen_assets`, `oschema`, `pdf_writer` |
 | `docgen_assets` | the fonts, style sheets and scripts of those books | |
