@@ -1,14 +1,27 @@
 /// `ui.run` for a program that can be tested.
 namespace ui_debug
 
+priv fn wants_fullscreen(args: Vec<str>) -> bool {
+    for a in args { if a == "--fullscreen" { return true } }
+    false
+}
+
 /// The same as `ui.run`, and with `--debug NAME` on the command line the window can be seen and used
 /// over a socket. Without it nothing is different. 0: closed or told to stop. 2: no window.
 pub fn run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u8
     needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
-    match command_line.debug_of(std.os.args(), std.text.replace(title.lower(), " ", "_")) {
+    let args = std.os.args()
+    match command_line.debug_of(args.clone(), std.text.replace(title.lower(), " ", "_")) {
         .Some(a) => run_seen(a, title, w, h, mut state, draw, on)
-        .None => ui.run(title, w, h, move state, draw, on)
+        .None => {
+            if wants_fullscreen(args) {
+                let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+                defer { std.sys.Signals.close(move watch) ?? () }
+                return run_with_window(title, w, h, ui.tokens.Theme.Dark, watch, mut state, draw, on, { mut _s, move _news => Turn {} })
+            }
+            ui.run(title, w, h, move state, draw, on)
+        }
     }
 }
 
@@ -19,9 +32,13 @@ priv fn run_seen<S, Msg: std.Clone + std.Storable>(a: command_line.Debug, title:
     // Before the window, which starts threads: one that was made earlier is ended by these signals, and all with it.
     let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
     defer { std.sys.Signals.close(move watch) ?? () }
-    let sh = ui.Window.open(w, h, title, theme, surface(a))
+    let mode = surface(a)
+    let sh = ui.Window.open(w, h, title, theme, mode)
     if !sh.is_open() { std.sys.Stdio.eprintln("cannot open a window"); return 2 }
     defer sh.close()
+    if wants_fullscreen(std.os.args()) && !(mode is ui.SurfaceMode.Headless) {
+        let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())
+    }
     let asks = ui_debug_api.debug.asks()
     defer std.sync.Channel.release(move asks)
     let answers = ui_debug_api.debug.answers()
@@ -109,10 +126,15 @@ pub fn run_with<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, th
 pub fn run_with_window<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, theme: ui.tokens.Theme, watch: std.sys.SignalWatcher, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S, move News| -> Turn from {}) -> u8
     needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
-    let debug = command_line.debug_of(std.os.args(), std.text.replace(title.lower(), " ", "_"))
-    let sh = ui.Window.open(w, h, title, theme, if debug is .Some(a) { surface(a) } else { ui.SurfaceMode.Standard {} })
+    let args = std.os.args()
+    let debug = command_line.debug_of(args.clone(), std.text.replace(title.lower(), " ", "_"))
+    let mode = if debug is .Some(a) { surface(a) } else { ui.SurfaceMode.Standard {} }
+    let sh = ui.Window.open(w, h, title, theme, mode)
     if !sh.is_open() { std.sys.Stdio.eprintln("cannot open a window"); return 2 }
     defer sh.close()
+    if wants_fullscreen(args) && !(mode is ui.SurfaceMode.Headless) {
+        let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())
+    }
     let .Some(a) = debug else { rounds(mut sh, ui.Size { w, h }, mut state, watch, draw, on, turn); return 0 }
     let asks = ui_debug_api.debug.asks()
     defer std.sync.Channel.release(move asks)
