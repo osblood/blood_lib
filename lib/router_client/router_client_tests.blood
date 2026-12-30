@@ -1,0 +1,7 @@
+namespace router_client
+
+test "events are told when they are whole" {
+    let seen: Vec<str> = []
+    let rest = said("event: a\ndata: {\"x\":1}\n\ndata: two\ndata: lines\n\nevent: half", { h => if h is .Event { name, data } { seen.push("$name=$data") } })
+    assert seen == ["a={\"x\":1}", "message=two\nlines"] && rest == "event: half"
+}

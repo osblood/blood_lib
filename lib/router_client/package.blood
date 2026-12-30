@@ -1,0 +1,8 @@
+/// Calls to any service of this Hero through hero_router, as JSON, and its live streams.
+Package {
+    name: "router_client"
+    caps: [.Env, .Net]
+    deps: [
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } }
+    ]
+}
