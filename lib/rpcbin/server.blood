@@ -405,8 +405,8 @@ priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd)
 {
     let ended: Option<std.sys.IoError> = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..s.workers { tasks.push_linear(fork { work(s) }) }
-        for _ in 0..PUSHERS { tasks.push_linear(fork { push() }) }
+        // One loop: with two, the release build of a service with many layers is refused (UseUninit, Blood 0.0.26).
+        for n in 0..s.workers + PUSHERS { tasks.push_linear(fork { if n < s.workers { work(s) } else { push() } }) }
         let why = tend_to_end(s, mut p, listener, std.tasks.scope_token())
         std.tasks.scope_token().cancel()
         for t in move tasks { std.tasks.Task.join_ok(move t) }
