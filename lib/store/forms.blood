@@ -1,0 +1,23 @@
+/// A stored row as JSON, and back. A row in the store has only a byte for the name of each field, so what
+/// must be read elsewhere (`foundry_rows` makes files of rows) goes through the type. `oschema` writes for
+/// each domain which type a kind is, and `Forms.All` for the whole service.
+namespace store
+
+/// A row that came from elsewhere, ready to be put in the store.
+pub struct Form { pub value: Vec<u8>, pub cells: Vec<Cell> }
+
+/// Every stored type of a service.
+pub shareable service Forms {
+    fn domains() -> Vec<Domain>
+    /// `.None`: there is no such type, or the row cannot be read.
+    fn json(domain: str, kind: str, value: Vec<u8>) -> Option<str>
+    fn read(domain: str, kind: str, json: str) -> Option<Form>
+}
+
+pub fn json_of<T: Obin + std.Json>(value: Vec<u8>) -> Option<str> {
+    try { let x: T = row_of<T>(value)?; .Some(std.json.encode(x)) } catch { rpcbin.Malformed { .. } => .None }
+}
+
+pub fn form_of<T: Row + Obin + std.Json>(json: str) -> Option<Form> {
+    try { let x: T = std.json.decode<T>(json)?; .Some(Form { value: row_bytes(x), cells: Row.cells(x) }) } catch { std.json.Bad => .None }
+}
