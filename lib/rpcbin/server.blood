@@ -36,6 +36,9 @@ pub struct Server {
     /// Of the workers, how many are kept free of methods that may wait ([[Handler.may_wait]]). For a program that others ask
     /// something while they answer it: with every worker waiting for them, nobody would be there to say it.
     pub reserve: u64 = 0,
+    /// With a `reserve`: how many workers at most are for methods that wait by their nature ([[Handler.is_long]]), such as one
+    /// that answers when something has happened. The other methods that may wait have the rest, so neither stops the other.
+    pub long: u64 = 0,
     pub connections: u64 = 1024,
 }
 
@@ -49,6 +52,8 @@ pub service Handler {
     fn follow(index: u64, who: SessionInfo, query: Query) -> Follow fails { Fault, Malformed }
     /// With a `reserve`: method `index` asks other programs. `false` only when it surely does not.
     fn may_wait(index: u64) -> bool { true }
+    /// With `long`: method `index` answers only when something has happened, and until then it keeps its worker.
+    fn is_long(index: u64) -> bool { false }
     /// Who is behind this session, for a program that knows that itself: the router. `.None`: the router is asked. A router
     /// that asked its own socket would take a second worker for each call, and stand still when all of them wait for one.
     fn own_session(session: Vec<u8>) -> Option<SessionInfo> fails { Fault } { .None }
@@ -119,6 +124,8 @@ priv enum Done { Idle { conn: u64 }, Stream { conn: u64, sub: u64 }, Over { conn
 
 /// A call that waits for its turn, already read. It holds no worker.
 priv struct Held { priv t: Turn, priv message: Vec<u8> }
+/// Workers that calls have which may wait.
+priv struct Places { priv other: u64 = 0, priv long: u64 = 0 }
 
 /// What the tasks of a server share.
 priv shareable service Desk {
@@ -126,9 +133,9 @@ priv shareable service Desk {
     fn give(t: Turn)
     fn who(session: Vec<u8>) -> SessionInfo fails { Fault }
     /// Whether a call that may wait can start. If not, it is kept, and comes out of `after` later.
-    fn start(t: Turn, message: Vec<u8>) -> bool
-    /// One that may wait is done: the next, or its place is free.
-    fn after() -> Option<Held>
+    fn start(t: Turn, message: Vec<u8>, long: bool) -> bool
+    /// One that may wait is done: the next of its kind, or its place is free.
+    fn after(long: bool) -> Option<Held>
     /// Tells the loop what became of a connection.
     fn back(what: Done)
     fn done() -> Option<Done>
@@ -136,16 +143,25 @@ priv shareable service Desk {
 
 priv layer Desk.On(
     router: Peer, known: std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
-    finished: std.sync.Channel<Done>, waker: std.sys.Waker, waiting: std.sync.Mutex<u64>, held: std.sync.Channel<Held>, most: u64,
+    finished: std.sync.Channel<Done>, waker: std.sys.Waker, waiting: std.sync.Mutex<Places>, held: std.sync.Channel<Held>, held_long: std.sync.Channel<Held>, most: u64, most_long: u64,
 ): Desk needs { std.sys.Net, std.sys.Clock } {
     fn turn() -> Turn fails { std.sync.ChannelClosed } { turns.recv()? }
     fn give(t: Turn) { let _ = turns.try_send(t) }
     fn who(session: Vec<u8>) -> SessionInfo fails { Fault } { who_is(router, session, known)? }
-    fn start(t: Turn, message: Vec<u8>) -> bool {
-        waiting.with { mut n => if n < most { n += 1; true } else { let _ = held.try_send(Held { t, message: message.clone() }); false } }
+    fn start(t: Turn, message: Vec<u8>, long: bool) -> bool {
+        waiting.with { mut n =>
+            if long { if n.long < most_long { n.long += 1; return true } } else if n.other < most { n.other += 1; return true }
+            let h = Held { t, message: message.clone() }
+            let _ = if long { held_long.try_send(h) } else { held.try_send(h) }
+            false
+        }
     }
-    fn after() -> Option<Held> {
-        waiting.with { mut n => if held.try_recv() is .Ok(h) { Option.Some(h) } else { n -= 1; Option.None } }
+    fn after(long: bool) -> Option<Held> {
+        waiting.with { mut n =>
+            if (if long { held_long.try_recv() } else { held.try_recv() }) is .Ok(h) { return .Some(h) }
+            if long { n.long -= 1 } else { n.other -= 1 }
+            .None
+        }
     }
     fn back(what: Done) {
         let _ = finished.try_send(what)
@@ -209,12 +225,12 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
     }
 }
 
-/// Whether this message may keep a worker waiting. One that is no call never does.
-priv fn may_wait(s: Server, m: Vec<u8>) -> bool needs { Handler } {
-    if m.len() < 25 || (m[0] != KIND_CALL && m[0] != KIND_STREAM_OPEN) { return false }
+/// Whether this message may keep a worker waiting, and whether it does so by its nature. One that is no call never does.
+priv fn may_wait(s: Server, m: Vec<u8>) -> (bool, bool) needs { Handler } {
+    if m.len() < 25 || (m[0] != KIND_CALL && m[0] != KIND_STREAM_OPEN) { return (false, false) }
     let id = m.slice(17, 25)
-    for i in 0..s.methods.len() { if s.methods[i].id == id { return Handler.may_wait(i) } }
-    false
+    for i in 0..s.methods.len() { if s.methods[i].id == id { return (Handler.may_wait(i), s.long > 0 && Handler.is_long(i)) } }
+    (false, false)
 }
 
 /// One message of one connection.
@@ -226,10 +242,12 @@ priv fn turn(s: Server, t: Turn) needs { Handler, Desk, Streams, std.sys.Net, st
         let _ = std.os.into_raw(move fd)
         if read is .Some(m) { m } else { return Desk.back(.Over { conn: t.conn }) }
     } catch { _ => { let _ = std.os.into_raw(move fd); return Desk.back(.Over { conn: t.conn }) } }
-    if s.reserve == 0 || !may_wait(s, m) { return say(s, t, m) }
-    if !Desk.start(t, m) { return () }
+    if s.reserve == 0 { return say(s, t, m) }
+    let (waits, long) = may_wait(s, m)
+    if !waits && !long { return say(s, t, m) }
+    if !Desk.start(t, m, long) { return () }
     say(s, t, m)
-    while Desk.after() is .Some(h) { say(s, h.t, h.message) }
+    while Desk.after(long) is .Some(h) { say(s, h.t, h.message) }
 }
 
 priv fn say(s: Server, t: Turn, m: Vec<u8>) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
@@ -426,22 +444,24 @@ priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Ch
     let finished = std.sync.Channel.unbounded<Done>()
     defer std.sync.Channel.release(move finished)
     let s = Server { mark: fingerprint([x.id.clone() for x in s.methods]), ..s.clone() }
-    let waiting: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let waiting: std.sync.Mutex<Places> = std.sync.Mutex.new(Places {})
     defer { let _ = std.sync.Mutex.into_inner(move waiting) }
     let held = std.sync.Channel.unbounded<Held>()
     defer std.sync.Channel.release(move held)
-    run(s, mut p, listener, known, turns, finished, waker, state, due, waiting, held)?
+    let held_long = std.sync.Channel.unbounded<Held>()
+    defer std.sync.Channel.release(move held_long)
+    run(s, mut p, listener, known, turns, finished, waker, state, due, waiting, held, held_long)?
 }
 
 /// A layer can only lend what came in as a param.
 priv fn run(
     s: Server, mut p: std.sys.Poller, listener: std.os.Fd, known: view std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
     finished: std.sync.Channel<Done>, waker: std.sys.Waker, state: view std.sync.Mutex<BusState>, due: std.sync.Channel<u64>,
-    waiting: view std.sync.Mutex<u64>, held: std.sync.Channel<Held>,
+    waiting: view std.sync.Mutex<Places>, held: std.sync.Channel<Held>, held_long: std.sync.Channel<Held>,
 )
     needs { Handler, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
-    provide { Desk.On(s.router, known, turns, finished, waker, waiting, held, if s.reserve < s.workers { s.workers - s.reserve } else { 1 }), Streams.On(state, due) } {
+    provide { Desk.On(s.router, known, turns, finished, waker, waiting, held, held_long, if s.reserve + s.long < s.workers { s.workers - s.reserve - s.long } else { 1 }, s.long), Streams.On(state, due) } {
         crew(s, mut p, listener)?
     }
 }
