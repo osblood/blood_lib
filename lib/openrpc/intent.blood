@@ -101,6 +101,8 @@ priv fn source_hash(s: oschema.Schema, d: oschema.Domain) -> str needs { std.sys
     }
     let others: Vec<str> = []
     for m in d.imports { if !others.contains(m.domain) { others.push(m.domain.clone()) } }
+    // A type that was taken from another domain brings the domains that it names itself.
+    for def in d.defs { if def.origin != "" { for n in def.names { if !others.contains(n) { others.push(n.clone()) } } } }
     others.sort_by() { a, b => std.text.cmp(a, b) }
     for name in others { if s.domain(name) is .Some(i) { h.update(std.bytes.of_str(source_hash(s, s.domains[i])?)) } }
     "sha256:${rpcbin.hex(h.finish())}"

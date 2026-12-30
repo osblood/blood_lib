@@ -1,0 +1,23 @@
+namespace openrpc
+
+priv fn put_schema(domain: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/s/$domain")?
+    std.sys.write_text("/s/$domain/a.oschema", text)?
+}
+
+/// `sales` takes a type of `goods`, and that type names `label`: Rust puts all three in the hash.
+test "the hash has the domains that an imported type names itself" {
+    provide { std.sys.MemFs } {
+        put_schema("label", "Label = {\n  text: str\n}\n")?
+        put_schema("goods", "Item = {\n  label: label:Label\n}\n")?
+        put_schema("sales", "Sale = {\n  item: goods:Item\n}\n")?
+        let s = oschema.load("/s", "shop", [])?
+        let h = std.crypto.Sha256.new()
+        h.update(std.bytes.of_str("${FORMAT}a.oschema"))
+        h.update([0u8])
+        h.update(std.sys.Fs.read("/s/sales/a.oschema")?)
+        h.update([0u8])
+        for name in ["goods", "label"] { h.update(std.bytes.of_str(source_hash(s, s.domains[s.domain(name) ?? 0])?)) }
+        assert source_hash(s, s.domains[s.domain("sales") ?? 0])? == "sha256:${rpcbin.hex(h.finish())}"
+    }
+}
