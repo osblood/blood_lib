@@ -15,7 +15,7 @@ first=$(g rev-parse HEAD)
 cd "$at/app"
 cp ../blood_lib/scripts/lib.mk .
 printf 'include lib.mk\n' > Makefile
-printf 'Workspace { toolchain: "0.0.26", members: ["app", "lib/rpcbin", "lib/command_line"] }\n' > workspace.blood
+printf 'Workspace { toolchain: "0.0.28", members: ["app", "lib/rpcbin", "lib/command_line"] }\n' > workspace.blood
 export BLOOD_LIB=$at/blood_lib
 # `sed -i` is not the same on Linux and macOS.
 edit() { sed "$1" workspace.blood > workspace.new && mv workspace.new workspace.blood; }
@@ -48,9 +48,9 @@ edit 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/none"/'
 out=$(m libs 2>&1) && bad "a library that does not exist"; [[ $out == *"no lib/none"* ]] || bad "it said: $out"
 edit 's/, "lib\/none"//'
 # Without a version of Blood it says what to add.
-edit 's/toolchain: "0.0.26", //'
+edit 's/toolchain: "0.0.28", //'
 out=$(m libs 2>&1) && bad "no toolchain"; [[ $out == *'add this to workspace.blood'* ]] || bad "it said: $out"
-edit 's/{ members/{ toolchain: "0.0.26", members/'
+edit 's/{ members/{ toolchain: "0.0.28", members/'
 # A library of the repo itself, named in lib.own, is not looked for here, not compared and not removed.
 mkdir -p lib/ours; echo "// ours" > lib/ours/package.blood; echo ours > lib.own
 edit 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/ours"/'; m libs
