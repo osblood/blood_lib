@@ -405,8 +405,6 @@ pub fn finish(r: Run) -> i64 needs { sql.Db, Place, std.sys.Clock } fails { rpcb
     r.changed
 }
 
-priv const APPLIED: str = "CREATE TABLE IF NOT EXISTS oschema_applied (domain TEXT PRIMARY KEY, said TEXT NOT NULL) WITHOUT ROWID;"
-
 priv fn applied(domain: str) -> Option<Before> needs { sql.Db, Place } fails { sql.Error } {
     let name = index_name(domain)
     if sql"SELECT count(*) FROM sqlite_schema WHERE name = 'oschema_applied'".scalar<i64>()? == 0 { return .None }
@@ -416,8 +414,12 @@ priv fn applied(domain: str) -> Option<Before> needs { sql.Db, Place } fails { s
 
 priv fn keep(domain: str, text: str) needs { sql.Db, Place } fails { sql.Error } {
     let name = index_name(domain)
-    sql.exec_script(APPLIED)?
-    let _ = sql"INSERT INTO oschema_applied (domain, said) VALUES ($name, $text) ON CONFLICT (domain) DO UPDATE SET said = excluded.said".exec()?
+    sql.tx_write() { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"CREATE TABLE IF NOT EXISTS oschema_applied (domain TEXT PRIMARY KEY, said TEXT NOT NULL) WITHOUT ROWID".exec()?
+            let _ = sql"INSERT INTO oschema_applied (domain, said) VALUES ($name, $text) ON CONFLICT (domain) DO UPDATE SET said = excluded.said".exec()?
+        }
+    }?
 }
 
 test "a record as text, and back" {
