@@ -52,9 +52,10 @@ pub shareable service Sessions {
 
 pub fn no_session() -> Vec<u8> { Vec.filled(16, 0) }
 
-/// `$PATH_SOCKETS/local/<service>/rpc_bin.sock`.
+/// `~/hero/var/sockets/local/<service>/rpc_bin.sock`. As in Rust `HOME` alone says where that is, also when `PATH_SOCKETS` is
+/// set: a program started with a `HOME` of its own must never come upon the sockets of the account it was started from.
 pub fn socket_of(service: str) -> str needs { std.sys.Env } {
-    let root = std.sys.Env.var("PATH_SOCKETS") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var/sockets"
+    let root = if std.sys.Env.var("HOME") is .Some(home) { "$home/hero/var/sockets" } else { std.sys.Env.var("PATH_SOCKETS") ?? "/hero/var/sockets" }
     "$root/local/$service/rpc_bin.sock"
 }
 
