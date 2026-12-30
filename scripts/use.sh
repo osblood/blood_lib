@@ -22,9 +22,6 @@ if [ -d "$lib" ] && [ ! -e "$lib/.from" ] && [ -n "$(ls -A "$lib" | while read -
     echo "$lib has files that are not from blood_lib: move them first" >&2; exit 1
 fi
 here() { git -C "$from" "$@"; }
-# Where a library lies in blood_lib. Those that need the window library of poraui are in lib_window/, beside the
-# workspace: poraui is not in blood_lib, so they are checked and tested in the programs that use them.
-home_of() { if [ -d "$from/lib_window/$1" ]; then echo "lib_window/$1"; else echo "lib/$1"; fi; }
 # The commit to take the libraries from, or nothing for what lies there.
 rev=
 level() {
@@ -82,18 +79,17 @@ take() {
         return
     fi
     mkdir -p "$2"
-    local home; home=$(home_of "$1")
     if [ -n "${3:-}" ]; then
-        here cat-file -e "$3:$home" 2>/dev/null || { echo "blood_lib has no $home at $3 (fetch it first?)" >&2; exit 1; }
+        here cat-file -e "$3:lib/$1" 2>/dev/null || { echo "blood_lib has no lib/$1 at $3 (fetch it first?)" >&2; exit 1; }
         # Through a folder beside it, so that what did not change keeps its time.
         local new=$lib/.new
         rm -rf "$new"; mkdir -p "$new"
-        here archive "$3:$home" | tar -x -C "$new"
+        here archive "$3:lib/$1" | tar -x -C "$new"
         "$from/scripts/mirror.py" --read-only "$new" "$2"
         rm -rf "$new"
     else
-        [ -f "$from/$home/package.blood" ] || { echo "blood_lib has no lib/$1" >&2; exit 1; }
-        mirrors+=("$from/$home" "$2")
+        [ -f "$from/lib/$1/package.blood" ] || { echo "blood_lib has no lib/$1" >&2; exit 1; }
+        mirrors+=("$from/lib/$1" "$2")
     fi
 }
 case ${2:-fill} in
@@ -108,7 +104,7 @@ fill)
     [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only "${mirrors[@]}"
     for d in "$lib"/*/; do n=$(basename "$d"); is_own "$n" || grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
     if [ -n "$rev" ]; then echo "$(here rev-parse "$rev") ${rev#origin/}"
-    else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib lib_window)" ] || echo ' and changes')"; fi > "$lib/.from"
+    else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib)" ] || echo ' and changes')"; fi > "$lib/.from"
     ;;
 check)
     level; at=${rev:-HEAD}
@@ -123,19 +119,18 @@ check)
             [ "$there" = "$ours" ] || { echo "lib/$n has other files than poraui ($pref) has committed" >&2; exit 1; }
             continue
         fi
-        home=$(home_of "$n")
-        here cat-file -e "$at:$home" 2>/dev/null || { echo "lib/$n is not committed in blood_lib" >&2; exit 1; }
-        there=$(here ls-tree -r --name-only "$at:$home" | sort)
+        here cat-file -e "$at:lib/$n" 2>/dev/null || { echo "lib/$n is not committed in blood_lib" >&2; exit 1; }
+        there=$(here ls-tree -r --name-only "$at:lib/$n" | sort)
         ours=$(cd "$lib/$n" 2>/dev/null && find . -type f | sed 's|^\./||' | sort) || true
         [ "$there" = "$ours" ] || { echo "lib/$n has other files than blood_lib has committed:" >&2; diff <(echo "$there") <(echo "$ours") >&2 || true; exit 1; }
         while read -r f; do
-            here show "$at:$home/$f" | cmp -s - "$lib/$n/$f" || { echo "lib/$n/$f is not what blood_lib has committed" >&2; exit 1; }
+            here show "$at:lib/$n/$f" | cmp -s - "$lib/$n/$f" || { echo "lib/$n/$f is not what blood_lib has committed" >&2; exit 1; }
         done <<< "$there"
     done
     echo "lib/ is blood_lib $(here rev-parse --short "$at") ($([ -n "$rev" ] && echo "${rev#origin/}" || here branch --show-current))"
     ;;
 pushed)
-    [ -z "$(here status --porcelain -- lib lib_window)" ] || { echo "blood_lib has changes that are not committed: push it first" >&2; exit 1; }
+    [ -z "$(here status --porcelain -- lib)" ] || { echo "blood_lib has changes that are not committed: push it first" >&2; exit 1; }
     [ -n "$(here branch -r --contains HEAD)" ] || { echo "the commit of blood_lib is not pushed: push it first" >&2; exit 1; }
     "$0" "$repo" check
     ;;
