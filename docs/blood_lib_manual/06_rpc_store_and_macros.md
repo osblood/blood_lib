@@ -58,7 +58,7 @@ grants: [
 | the SQLite file is lost | the first start fills it from Foundry, with the same rows and the same numbers |
 | the repository is lost, or new and empty | it is made, and all rows go there again. Nothing is removed here |
 
-**Where.** The rows of the Hero itself, vault 0, are in the repository `default`, in `_osis/<category>/system`. The communicator has `hero_communicator`. For another vault the router says it: `vault_osis`. The router itself keeps its vaults in its own SQLite, because it runs before Foundry does.
+**Where.** The rows of the Hero itself, vault 0, are in the repository `default`, in `_osis/<category>/system`. The communicator has `hero_communicator`. For another vault the router says it: `vault_osis`. A write in such a vault asks the router each time, so it never goes to a place the vault has left; a read can be two seconds behind. The router itself keeps its vaults in its own SQLite, because it runs before Foundry does.
 
 **Not in Foundry:** keys outside `osis:<service>:`, such as the secret of the communicator. Those are only in SQLite, so keep a backup of that file.
 

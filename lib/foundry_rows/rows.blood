@@ -297,10 +297,21 @@ priv fn note(vid: i64, f: Found) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO foundry_place (vid, name, label, repo, path, archived) VALUES ($vid, ${f.name}, ${f.label}, ${f.repo}, ${f.path}, $archived) ON CONFLICT (vid) DO UPDATE SET label = excluded.label, archived = excluded.archived".exec()?
 }
 
+priv fn is_at(f: Found, at: At) -> bool { f.name == at.name && f.repo == at.repo && f.path == at.path }
+
+/// Before a vault is used at another place: what waits goes to the old one, and the copy of that is taken away here.
+priv fn move_on(vid: u64) needs { sql.Db, store.Place, store.Forms, Shelf, Vaults, std.sys.Stdio } fails { rpcbin.Fault } {
+    try {
+        let .Some(old) = known(vid.to_i64())? else { return () }
+        send(old, kinds())?
+        look_again(old)?
+    } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
 /// Asks the router again about a vault that was used here. A vault can be removed, and its number given to another one.
 priv fn look_again(at: At) needs { sql.Db, store.Place, store.Forms, Vaults, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
     let f: Option<Found> = try { .Some(Vaults.find(at.vid.to_u64())?) } catch { rpcbin.Fault { status, code, text, data } => if code == -32005 || code == -32004 { .None } else { fail rpcbin.Fault { status, code, text, data } } }
-    if f is .Some(x) && x.name == at.name && x.repo == at.repo && x.path == at.path { return note(at.vid, x)? }
+    if f is .Some(x) && is_at(x, at) { return note(at.vid, x)? }
     if waiting(at.vid)?.len() > 0 { std.sys.Stdio.eprintln("vault ${at.name} is gone or moved, and rows of it still wait for ${at.repo}"); return () }
     forget(at.vid)?
 }
@@ -316,8 +327,8 @@ priv fn one_round(vid: u64) -> Vec<str> needs { sql.Db, store.Place, store.Forms
         let .Some(at) = known(vid.to_i64())? else { return [] }
         let all = kinds()
         let changed = take(at, all)?
-        // A vault that is archived is not written; what waited, waits until it is active again.
-        if at.archived == 0 { send(at, all)? }
+        // Also of a vault that is archived: what waits was written before that.
+        send(at, all)?
         changed
     } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
 }
@@ -366,8 +377,15 @@ pub fn enter(vid: u64, reads: bool) needs { sql.Db, store.Place, store.Forms, Sh
     if Main.repo() == "" { if vid == 0 { return () }; fail rpcbin.Fault { status: 1, code: -32004, text: "vault $vid: this server has only the main vault" } }
     let at = known(vid.to_i64()) catch { e => fail store.broken(e) }
     if at is .Some(a) && a.linked == 1 {
-        if a.archived == 1 && !reads { fail rpcbin.Fault { status: 1, code: -32006, text: "${a.label} is archived: it can only be read" } }
-        return ()
+        if reads || vid == 0 { return () }
+        // A vault can be archived, or have its rows elsewhere since a moment. So a write asks: it must not go to the old place.
+        let f = Vaults.find(vid)?
+        if f.archived { fail rpcbin.Fault { status: 1, code: -32006, text: "${f.label} is archived: it can only be read" } }
+        if is_at(f, a) { return () }
+        my_turn()?
+        defer { Turn.give() }
+        move_on(vid)?
+        return admit(vid, Main.repo(), Main.path())?
     }
     my_turn()?
     defer { Turn.give() }
@@ -392,7 +410,7 @@ pub fn look() needs { sql.Db, store.Place, store.Forms, Vaults, Turn, std.sys.St
 pub service Told { fn changed(vid: u64, domains: Vec<str>) }
 pub layer Told.Nobody: Told { fn changed(vid: u64, domains: Vec<str>) { () } }
 
-priv const LOOK_EVERY: u64 = 10
+priv const LOOK_EVERY: u64 = 2
 priv const TAKE_EVERY: u64 = 5
 
 /// Keeps the rows and the repositories the same, until its task is cancelled. What was written here goes within a second.

@@ -183,14 +183,14 @@ fn go_3(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db
         for v in used()? { let _ = round(v)? }
         assert titles()? == "main" && left()? == 0
         assert names_of(all).contains("lumen_data|_osis/planner/lumen/board/card/0001.otoml") && names_of(all).contains("$MAIN/board/card/0001.otoml")
-        // Archived: it can be read.
+        // Archived: it can be read. A write knows it at once, also when nobody looked yet.
         names.with({ mut n => n.lumen = .Some(lumen("lumen_data", true)) })
-        look()?
         assert code_of(try { enter(3, true)? }) == 0 && code_of(try { enter(3, false)? }) == -32006
-        // Another repository: the rows of the first one are not shown for it.
+        // Another repository, before anybody looked: what still waited goes to the first one, and the next row to the new one.
+        provide { store.Place.Is("hero_planner", 3) } { let _ = add("just before")? }
         names.with({ mut n => n.lumen = .Some(lumen("other_data", false)) })
-        look()?
-        enter(3, true)?
+        enter(3, false)?
+        assert text_at(all, "lumen_data|_osis/planner/lumen/board/card/0101.otoml").contains("just before") && left()? == 0
         provide { store.Place.Is("hero_planner", 3) } { assert titles()? == "" }
         assert text_at(all, "lumen_data|_osis/planner/lumen/board/card/0001.otoml").contains("in the vault")
         names.with({ mut n => n.lumen = .None })
