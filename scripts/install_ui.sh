@@ -71,6 +71,11 @@ wgpu() {
     [ -n "${!hash:-}" ] || { echo "no wgpu-native for $cpu" >&2; return 1; }
     file=$(get "${!hash}" "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU_VERSION/wgpu-linux-$cpu-release.zip") || return 1
     python3 -m zipfile -e "$file" "$new/wgpu"
+    # wgpu goes into the program itself: no system has a package of it, so a program that is downloaded would not find
+    # it. The linker takes the first libwgpu_native.so, and this one says: the archive, and what that needs. The real
+    # one stays in lib, for programs that were built before.
+    mkdir "$new/wgpu/inside"
+    echo 'INPUT(-l:libwgpu_native.a -lm -ldl -lpthread -lgcc_s)' > "$new/wgpu/inside/libwgpu_native.so"
 }
 
 # The packages that `ui` is made of: build_window.py builds them together with the program.
@@ -100,7 +105,7 @@ export PATH="\$P/root/usr/lib/llvm-19/bin:/usr/lib/llvm-19/bin:\$PATH"
 # When Blood probes this with -v or --version, skip linker flags so ld is not invoked and caches stay enabled.
 case " \$* " in *" -v "*|*" --version "*) exec clang "\$@" ;; esac
 # Old style tags, so that the libraries of these libraries are found too, and a program runs by itself.
-exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "\$P/wgpu/include" -isystem "\$P/root/usr/include" -isystem "\$P/root/usr/include/harfbuzz" -isystem "\$P/root/usr/include/freetype2" -isystem /usr/include/harfbuzz -isystem /usr/include/freetype2 -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$P/wgpu/lib" -Wl,-rpath,"\$L" -Wl,--disable-new-dtags "\$@"
+exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "\$P/wgpu/include" -isystem "\$P/root/usr/include" -isystem "\$P/root/usr/include/harfbuzz" -isystem "\$P/root/usr/include/freetype2" -isystem /usr/include/harfbuzz -isystem /usr/include/freetype2 -L"\$P/wgpu/inside" -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$L" -Wl,--disable-new-dtags "\$@"
 S
     cat > "$new/bin/ui-run" <<S
 #!/bin/sh
@@ -131,7 +136,7 @@ works() {
     printf '%s\n' '#include <webgpu/webgpu.h>' '#include <hb-ft.h>' '#include <wayland-client.h>' '#include <xkbcommon/xkbcommon.h>' '#include <xcb/randr.h>' '#include <fontconfig/fontconfig.h>' \
         'int main(void) { WGPUInstance i = wgpuCreateInstance(0); FT_Library f; return !(i && !FT_Init_FreeType(&f) && hb_buffer_create() && FcInit() && xkb_context_new(0) && wl_display_connect != 0 && xcb_randr_query_version != 0); }' |
         "$home/bin/ui-clang" -w -x c - -o "$home/works" -lwgpu_native -lharfbuzz -lfreetype -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lfontconfig &&
-        XKB_CONFIG_ROOT=$(keyboards) "$home/works" && rm -f "$home/works"
+        ! ldd "$home/works" | grep -q wgpu && XKB_CONFIG_ROOT=$(keyboards) "$home/works" && rm -f "$home/works"
 }
 
 chosen=(libraries wgpu ui_source)

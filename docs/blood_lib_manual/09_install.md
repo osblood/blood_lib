@@ -46,7 +46,7 @@ There is no Blood UI to install: macOS has all of it. The fonts are in the progr
 
 ## Blood UI, and its version
 
-A program with a window needs more than a server: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries, and the source of `ui`. `scripts/install_ui.sh` puts all of it in one folder, and nothing in the system.
+A program with a window has wgpu-native in itself, and finds the other libraries on any desktop. A program with a window needs more than a server: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries, and the source of `ui`. `scripts/install_ui.sh` puts all of it in one folder, and nothing in the system.
 
 The file `VERSION` in that folder says what it is, for example `1 blood-0.0.26 Linux-x86_64`.
 
