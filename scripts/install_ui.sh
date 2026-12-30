@@ -106,8 +106,10 @@ export LD_LIBRARY_PATH="\$P/root/usr/lib/llvm-19/lib:\$L\${LD_LIBRARY_PATH:+:\$L
 export PATH="\$P/root/usr/lib/llvm-19/bin:/usr/lib/llvm-19/bin:\$PATH"
 # When Blood probes this with -v or --version, skip linker flags so ld is not invoked and caches stay enabled.
 case " \$* " in *" -v "*|*" --version "*) exec clang "\$@" ;; esac
+# The last two places are for a program that was built elsewhere: from ~/hero/bin to the UI libraries of that machine,
+# of this version or in the folder without one.
 # Old style tags, so that the libraries of these libraries are found too, and a program runs by itself.
-exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "\$P/wgpu/include" -isystem "\$P/root/usr/include" -isystem "\$P/root/usr/include/harfbuzz" -isystem "\$P/root/usr/include/freetype2" -isystem /usr/include/harfbuzz -isystem /usr/include/freetype2 -L"\$P/wgpu/inside" -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$L" -Wl,--disable-new-dtags "\$@"
+exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "\$P/wgpu/include" -isystem "\$P/root/usr/include" -isystem "\$P/root/usr/include/harfbuzz" -isystem "\$P/root/usr/include/freetype2" -isystem /usr/include/harfbuzz -isystem /usr/include/freetype2 -L"\$P/wgpu/inside" -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$L" -Wl,-rpath,"\\\$ORIGIN/../../.local/$(basename "$home")/root/usr/lib/$cpu-linux-gnu" -Wl,-rpath,"\\\$ORIGIN/../../.local/blood-ui/root/usr/lib/$cpu-linux-gnu" -Wl,--disable-new-dtags "\$@"
 S
     cat > "$new/bin/ui-run" <<S
 #!/bin/sh

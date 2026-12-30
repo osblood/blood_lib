@@ -1,6 +1,6 @@
 # What the UI parts of a machine must be. Raise UI_VERSION when install_ui.sh puts something else there:
 # every repo then builds them again at its next `make`, once.
-UI_VERSION=2
+UI_VERSION=3
 # The Blood of our repos. BLOOD_BEFORE is the one they come from: a repo that still names it in its workspace.blood
 # builds too, so repos can move one by one. Make it empty when the last one has moved.
 BLOOD_VERSION=0.0.28
