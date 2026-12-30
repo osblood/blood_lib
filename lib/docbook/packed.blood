@@ -1,4 +1,4 @@
-/// A book from the one HTML file that `hdocs` or `hdocs2` made of it: the ebook. Its pictures are in it.
+/// A book from the one HTML file that `hdocs` made of it: the ebook. Its pictures are in it.
 namespace docbook
 
 /// What is read from a page, with what is known of the whole.

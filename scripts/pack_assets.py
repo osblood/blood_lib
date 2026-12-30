@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Packs the fonts, style sheets and scripts of ../hero_doc_generator into lib/docgen_assets/pack.bin, each file by itself
+"""Packs the fonts, style sheets and scripts of ../hero_doc_generator_archive_2 into lib/docgen_assets/pack.bin, each file by itself
 with zstd, and writes their names and places in lib/docgen_assets/files.blood. The pack is in git, so a build does not
 need this: `make docgen-assets` is only for when those files change. Their licences are in lib/docgen_assets/licences."""
 import hashlib, os, subprocess
 
 HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib/docgen_assets")
-FROM = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "hero_doc_generator/crates/hero_doc_generator_lib")
+FROM = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "hero_doc_generator_archive_2/crates/hero_doc_generator_lib")
 found = []
 for folder, to in (("assets", "web"), ("assets/ebook", "web"), ("fonts", "book_fonts"), ("svgfonts", "svg_fonts")):
     for at, dirs, names in os.walk(f"{FROM}/{folder}"):

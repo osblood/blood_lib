@@ -1,6 +1,6 @@
 # docgen
 
-Makes books from folders of Markdown: HTML, ebook, EPUB, Markdown, Word and PDF, with all macros and drawings. It is the engine of `hdocs2`, and Hero Navigator uses it too.
+Makes books from folders of Markdown: HTML, ebook, EPUB, Markdown, Word and PDF, with all macros and drawings. It is the engine of `hdocs`, and Hero Navigator uses it too.
 
 ```blood
 let wishes = docgen.Wishes {}

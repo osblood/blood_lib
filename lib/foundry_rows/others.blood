@@ -71,6 +71,15 @@ pub layer Shelf.Live(router: rpcbin.Peer, me: str): Shelf needs { std.sys.Net, s
     }
 }
 
+/// The repository of these rows. One of another Hero is refused: both would write in it, and could give two rows one sid;
+/// and by its name alone it could be taken for a repository of this Hero.
+priv fn own_repo(at: OsisInstance, ours: OsisInstance, label: str, category: str) -> FoundryRepo fails { rpcbin.Fault } {
+    let .Some(f) = at.repo.foundry else { fail rpcbin.Fault { status: 1, code: -32004, text: "$label keeps its $category in Git, and only Foundry can hold it" } }
+    let me = if ours.repo.foundry is .Some(o) { o.introducer.clone() } else { "" }
+    if f.introducer != "" && f.introducer != me { fail rpcbin.Fault { status: 1, code: -32004, text: "$label keeps its $category in ${f.name} of another Hero, which cannot be used yet: choose a repository of this Hero for it" } }
+    f.clone()
+}
+
 /// `category`: the name of these rows in every vault, `planner` for example.
 pub layer Vaults.Live(router: rpcbin.Peer, me: str, category: str): Vaults needs { std.sys.Net, std.tasks.Tasks } {
     fn find(vid: u64) -> Found fails { rpcbin.Fault } {
@@ -82,7 +91,9 @@ pub layer Vaults.Live(router: rpcbin.Peer, me: str, category: str): Vaults needs
                 provide { VaultList.Remote(r) } {
                     let v = VaultList.vault_get("$vid")?
                     let at = VaultList.vault_osis(VaultOsisReq { vid: vid.to_u16(), category: category.clone() })?
-                    let .Some(f) = at.repo.foundry else { fail rpcbin.Fault { status: 1, code: -32004, text: "${v.label} keeps its $category in Git, and only Foundry can hold it" } }
+                    // Vault 0 is always of this Hero.
+                    let ours = VaultList.vault_osis(VaultOsisReq { vid: 0, category: category.clone() })?
+                    let f = own_repo(at, ours, v.label, category)?
                     Found { name: v.name.clone(), label: if v.label.len() > 0 { v.label.clone() } else { v.name.clone() }, repo: f.name.clone(), path: at.path.clone(), archived: v.state == .Archived }
                 }
             }

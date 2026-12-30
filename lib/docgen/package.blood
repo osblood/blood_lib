@@ -1,4 +1,4 @@
-/// `docgen`: the engine of hdocs2. A folder of Markdown in, and HTML, an ebook, EPUB, Markdown, Word and PDF out.
+/// `docgen`: the engine of hdocs. A folder of Markdown in, and HTML, an ebook, EPUB, Markdown, Word and PDF out.
 Package {
     name: "docgen"
     deps: [

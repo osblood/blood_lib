@@ -1,4 +1,4 @@
-/// `hdocs2 fix`: gives the files and folders of a book names without blanks, capitals and signs, and leads the links
+/// `hdocs fix`: gives the files and folders of a book names without blanks, capitals and signs, and leads the links
 /// in its pages to them. A build never does this.
 namespace docgen
 

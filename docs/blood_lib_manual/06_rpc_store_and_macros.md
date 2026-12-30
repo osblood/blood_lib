@@ -69,4 +69,4 @@ In `server/main.blood` of a service:
 3. Beside the server: `fork { foundry_rows.keep() }`, with a layer for `foundry_rows.Told` that tells open screens to read again.
 4. The layers: `Forms.All` (made by `oschema`), `foundry_rows.Main.At(repo, path)`, `Turn.On`, `Shelf.Live`, `Vaults.Live`. An empty `repo` turns all of it off: what a server in a test does.
 
-Two Heroes that write in one repository could give the same number to two rows. Do not share such a repository for writing yet.
+Two Heroes that write in one repository could give the same number to two rows. So a vault whose place is in a repository of another Hero is refused, with -32004.

@@ -70,7 +70,7 @@ calls: ## The calls of docgen_live again, from ../hero_reflex, ../hero_forge_cli
 	@scripts/calls.py lib/docgen_live/gen/forge_report.blood forge_report hero_forge_client/services/hero_forge_api/oschemas hero_forge_api_server report:report_md
 	@scripts/calls.py lib/docgen_live/gen/git.blood sal_git hero_system_sal/services/hero_system_sal/oschemas hero_system_sal git:repo_clone,pull
 
-docgen-assets: ## Pack the fonts, style sheets and scripts of books again, from ../hero_doc_generator
+docgen-assets: ## Pack the fonts, style sheets and scripts of books again, from ../hero_doc_generator_archive_2
 	@scripts/pack_assets.py
 
 gen-check: ## Fail when gen/ is not what the schemas say (after `make gen`)

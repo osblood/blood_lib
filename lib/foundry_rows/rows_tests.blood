@@ -217,3 +217,18 @@ fn go_4(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db
         assert [n.clone() for n in names_of(all) if n.contains("0001.conflict-") && n.ends_with(".obin")].len() == 1
     }
 }
+
+fn place_in(introducer: str, git: bool) -> OsisInstance {
+    let r = if git { VaultRepo { git: .Some(GitRepo { url: "x" }) } } else { VaultRepo { foundry: .Some(FoundryRepo { introducer: introducer.clone(), name: "lumen_data" }) } }
+    OsisInstance { category: "planner", instance: "lumen", repo: r, path: "_osis/planner/lumen" }
+}
+
+test "a repository of another Hero is not taken for one of ours" {
+    let ours = place_in("aa", false)
+    let code = 0i64
+    assert own_repo(place_in("aa", false), ours, "Lumen", "planner")?.name == "lumen_data"
+    code = code_of(try { let _ = own_repo(place_in("bb", false), ours, "Lumen", "planner")? })
+    assert code == -32004
+    code = code_of(try { let _ = own_repo(place_in("", true), ours, "Lumen", "planner")? })
+    assert code == -32004
+}
