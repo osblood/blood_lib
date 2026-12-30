@@ -44,6 +44,9 @@ pub service Handler {
     fn run(index: u64, who: SessionInfo, params: Vec<u8>) -> Vec<u8> fails { Fault, Malformed }
     /// The topic of stream method `index`.
     fn follow(index: u64, who: SessionInfo, query: Query) -> Follow fails { Fault, Malformed }
+    /// Who is behind this session, for a program that knows that itself: the router. `.None`: the router is asked. A router
+    /// that asked its own socket would take a second worker for each call, and stand still when all of them wait for one.
+    fn own_session(session: Vec<u8>) -> Option<SessionInfo> fails { Fault } { .None }
 }
 
 /// Who is behind the call that runs now. A layer that needs it can ask.
@@ -165,7 +168,7 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
         for i in 0..s.methods.len() {
             let method = s.methods[i]
             if method.id != id { continue }
-            let who = if method.auth == "public" && session == no_session() { nobody() } else { Desk.who(session)? }
+            let who = if method.auth == "public" && session == no_session() { nobody() } else if Handler.own_session(session)? is .Some(w) { w } else { Desk.who(session)? }
             if opening is .Some(o) {
                 if !method.stream { fail Fault { status: 14, code: -32601, text: "${method.full} has no live stream" } }
                 may(method, who)?
