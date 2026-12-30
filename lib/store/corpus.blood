@@ -277,6 +277,24 @@ priv fn read_file<T: Row + std.Json>(file: str) -> (T, Vec<str>) needs { std.sys
     (y, said)
 }
 
+/// The records of a type for a domain with a store of its own: each file, with what is in it or why it cannot be read.
+/// The sid is the name of the file.
+pub fn folder_rows<T: Row + std.Json + std.Clone + std.Storable>(dir: str) -> Vec<(str, Result<T, str>)> needs { std.sys.Fs } {
+    let out: Vec<(str, Result<T, str>)> = []
+    for f in files_of("$dir/${Row.title<T>()}") {
+        let said: Result<T, str> = try {
+            let text = std.sys.Fs.read_text(f)?
+            let (x, _) = row_from<T>(text)?
+            let y: T = x
+            let (made, changed) = (Row.made_at(y), "")
+            Row.stamp(mut y, f[dir.len() + Row.title<T>().len() + 2..f.len() - 6].clone(), made, changed)
+            .Ok(y)
+        } catch { NoRecord { why } => .Err(why), std.sys.IoError { kind, .. } => .Err("$kind"), std.Malformed { .. } => .Err("it is not UTF-8") }
+        out.push((f.clone(), said.clone()))
+    }
+    out
+}
+
 /// Every record of a type, put in the store or changed there. One that is wrong is told on stderr, and the others go on.
 pub fn seed_rows<T: Row + Rules + Obin + std.Json + std.Clone + std.Storable>(dir: str) -> i64 needs { sql.Db, Place, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
     let there: Vec<str> = []
