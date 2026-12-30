@@ -14,7 +14,20 @@ pub struct Expanded {
 }
 
 /// Where the macros look: the root of the code, the home of `~`, and what was found there.
-pub struct Around { pub code: str = "", pub home: str = "", pub looked: bool = false, pub found: Vec<Collection> = [], pub busy: Vec<str> = [] }
+pub struct Around {
+    pub code: str = ""
+    pub home: str = ""
+    pub fetch: Fetch = .Never
+    pub looked: bool = false
+    pub found: Vec<Collection> = []
+    pub busy: Vec<str> = []
+    /// Repos that were fetched for this book.
+    pub fetched: Vec<str> = []
+}
+
+/// What a build may do with the repos that a book names. A window never fetches: only looking changes nothing.
+@derive(Copy, Eq)
+pub enum Fetch { Never, Missing, Pull }
 
 priv const BREAK: str = "<!-- mdbooklet:page-break -->"
 
@@ -116,45 +129,93 @@ priv fn one_macro(name: str, raw: str, page: str, mut around: Around, mut warnin
     let args = Args { all: macro_args(raw)? }
     match name {
         "include" => .Some(include(args, page, mut around, mut warnings)?),
-        "oschemas" => .Some(schema_pages(args, page, around)?),
-        "oschema_api" => .Some(api_pages(args, page, around)?),
-        "flow" => .Some(flow_page(args, page, around, mut warnings)?),
-        "flows" => .Some(flow_pages(args, page, around, mut warnings)?),
-        "happ" => .Some(app_page(args, page, around)?),
-        "happs" => .Some(app_pages(args, page, around)?),
+        "oschemas" => .Some(schema_pages(args, page, mut around, mut warnings)?),
+        "oschema_api" => .Some(api_pages(args, page, mut around, mut warnings)?),
+        "flow" => .Some(flow_page(args, page, mut around, mut warnings)?),
+        "flows" => .Some(flow_pages(args, page, mut around, mut warnings)?),
+        "happ" => .Some(app_page(args, page, mut around, mut warnings)?),
+        "happs" => .Some(app_pages(args, page, mut around, mut warnings)?),
         _ => .Some(forge_pages(name, args, page)?),
     }
 }
 
-/// The file or folder of `path:` or `url:`. A repo of an `url:` must be on this machine: nothing is fetched.
-priv fn source_of(args: Args, page: str, around: Around) -> str needs { std.sys.Fs } fails { Trouble } {
+/// The file or folder of `path:` or `url:`.
+priv fn source_of(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> str needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     let path = args.get("path")
     let url = args.get("url")
     if path.is_empty() == url.is_empty() { fail trouble(if path.is_empty() { "missing path: or url:" } else { "give path: or url:, not both" }) }
+    if url.is_empty() && !args.get("branch").is_empty() { fail trouble("branch: only applies to url:") }
     let found = if !path.is_empty() {
         if path == "~" || path.starts_with("~/") { "${around.home}${path[1..]}" } else if path.starts_with("/") { path } else { std.path.normalize("${folder_of(page)}/$path") }
     } else {
-        let (repo, inside) = repo_in_url(url)
-        if repo.is_empty() { fail trouble("cannot parse git url $url") }
-        if !is_folder("${around.code}/$repo") { fail trouble("the repo $repo is not on this machine: fetch it with `lab repo pull $repo`") }
-        if inside.is_empty() { "${around.code}/$repo" } else { "${around.code}/$repo/$inside" }
+        let at = git_place(url)
+        if !args.get("branch").is_empty() { at.branch = args.get("branch") }
+        let folder = checkout(at, mut around, mut warnings)?
+        if at.inside.is_empty() { folder } else { "$folder/${at.inside}" }
     }
     if !is_there(found) { fail trouble("$found does not exist") }
     found
 }
 
-/// `https://forge/org/repo/src/branch/main/docs`: the repo, and the folder in it.
-pub fn repo_in_url(url: str) -> (str, str) {
-    let s = url.replace("ssh://", "").replace("https://", "").replace("http://", "").replace("git@", "").replace(":", "/")
-    let parts: Vec<str> = [p.clone() for p in s.split("/") if !p.is_empty()]
-    if parts.len() < 3 { return ("", "") }
+/// What the address of a repo says. `inside` is a file or folder in it.
+pub struct GitPlace { pub server: str = "", pub account: str = "", pub repo: str = "", pub branch: str = "", pub inside: str = "", pub from: str = "" }
+
+/// `https://forge/org/repo/src/branch/main/docs`, `https://github.com/org/repo/tree/main/docs`, `git@forge:org/repo.git`.
+pub fn git_place(url: str) -> GitPlace {
+    let s = url.trim().clone()
+    let start = if (try s.find("://")) is .Ok(n) { n + 3 } else { 0 }
+    let user = s.find_from("@", start) ?? s.len()
+    if user < (s.find_from("/", start) ?? s.len()) { start = user + 1 }
+    let tail: str = s[start..].clone()
+    let plain = tail.replace(":", "/")
+    let parts: Vec<str> = [p.clone() for p in plain.split("/") if !p.is_empty()]
+    // A port is no account.
+    let nr: Option<u64> = if parts.len() > 3 { try std.num.parse_u64(parts[1]) } else { .None }
+    if nr is .Some(_) { let port = parts[1].clone(); let gone: Option<str> = try parts.remove(1); if gone is .Some(_) { }; parts[0].push(":$port") }
+    if parts.len() < 3 { return GitPlace {} }
     let repo = parts[2].clone()
     if repo.ends_with(".git") { repo = repo[0..repo.len() - 4].clone() }
-    let from: u64 = 3
-    if parts.len() > 3 && parts[3] == "src" { from = if parts.len() > 4 && is_one_of(parts[4], ["branch", "tag", "commit"]) { 6 } else { 5 } }
+    let p = GitPlace { server: parts[0].clone(), account: parts[1].clone(), repo }
+    let head: str = s[..start].clone()
+    p.from = if head.starts_with("ssh://") || head.starts_with("git@") { "$head${s[start..start + (s.find_from(p.repo, start) ?? s.len()) - start]}${p.repo}.git" } else { "${if head.is_empty() { "https://" } else { head }}${p.server}/${p.account}/${p.repo}.git" }
+    let i: u64 = 3
+    if parts.len() > 3 && parts[3] == "src" {
+        i = if parts.len() > 4 && is_one_of(parts[4], ["branch", "tag", "commit"]) { 5 } else { 4 }
+    } else if parts.len() > 3 && is_one_of(parts[3], ["tree", "blob"]) { i = 4 }
+    if i > 3 && i < parts.len() { p.branch = parts[i].clone(); i += 1 }
     let rest: Vec<str> = []
-    for i in from..std.num.max(parts.len(), from) { rest.push(parts[i].clone()) }
-    (repo, std.text.join(rest, "/"))
+    for k in i..std.num.max(parts.len(), i) { rest.push(parts[k].clone()) }
+    p.inside = std.text.join(rest, "/")
+    p
+}
+
+/// The folder of a repo on this machine. One that is not there is fetched when the build may do that. A checkout that
+/// is there is never put on another branch.
+pub fn checkout(at: GitPlace, mut around: Around, mut warnings: Vec<str>) -> str needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+    if at.repo.is_empty() { fail trouble("cannot parse this git url") }
+    let folder = "${around.code}/${at.repo}"
+    if !is_folder(folder) {
+        if around.fetch == .Never { fail trouble("the repo ${at.repo} is not on this machine: fetch it with `lab repo pull ${at.repo}`") }
+        Elsewhere.fetch_repo(at.from, at.branch, folder, true)?
+        around.fetched.push(at.repo.clone())
+        // There may be new books in it.
+        around.looked = false
+        return folder
+    }
+    let here = repo_of(folder)
+    if !here.origin.is_empty() {
+        let have = git_place(here.origin)
+        if !have.repo.is_empty() && std.text.lower("${have.account}/${have.repo}") != std.text.lower("${at.account}/${at.repo}") { fail trouble("$folder is a checkout of ${have.server}/${have.account}/${have.repo}, not of ${at.server}/${at.account}/${at.repo}") }
+    }
+    if !at.branch.is_empty() && !here.branch.is_empty() && here.branch != at.branch {
+        let said = "$folder is on branch `${here.branch}`, and the book asks for `${at.branch}`: what is there is read"
+        if !warnings.contains(said) { warnings.push(said) }
+    }
+    if around.fetch == .Pull && !around.fetched.contains(at.repo) {
+        around.fetched.push(at.repo.clone())
+        Elsewhere.fetch_repo(at.from, "", folder, false) catch { Trouble { text } => { warnings.push("$folder is read as it is, not pulled: $text") } }
+    }
+    folder
 }
 
 // A page of another book.
@@ -239,7 +300,7 @@ priv fn from_there(text: str, source: str, book: str, mut warnings: Vec<str>) ->
     let out: Vec<str> = []
     let f = Fences {}
     for line in lines_of(text) {
-        if f.hides(line) || (!line.contains("![") && !line.contains("src=")) { out.push(line.to_owned()); continue }
+        if f.hides(line) || (!line.contains("![") && !line.contains("src=") && !line.contains("fallback=")) { out.push(line.to_owned()); continue }
         let made = line.to_owned()
         for target in targets_in(made) {
             if target.starts_with("/") || is_external(target) || target.starts_with("data:") { continue }
@@ -261,10 +322,14 @@ priv fn targets_in(line: str) -> Vec<str> {
     while i < line.len() {
         let picture = line.find_from("![", i) ?? line.len()
         let tag = line.find_from("src=\"", i) ?? line.len()
+        let paper = line.find_from("fallback=\"", i) ?? line.len()
+        let long: u64 = 5
+        if paper < tag { tag = paper; long = 10 }
         if picture == line.len() && tag == line.len() { break }
-        let from = if picture < tag { (line.find_from("](", picture) ?? line.len() - 2) + 2 } else { tag + 5 }
+        let from = if picture < tag { (line.find_from("](", picture) ?? line.len() - 2) + 2 } else { tag + long }
         let end = from
-        while end < line.len() && line.byte(end) != ')' && line.byte(end) != '"' && line.byte(end) != ' ' { end += 1 }
+        if from < line.len() && line.byte(from) == '<' { from += 1; end = line.find_from(">", from) ?? line.len() }
+        while end < line.len() && line.byte(end) != '>' && line.byte(end) != ')' && line.byte(end) != '"' && line.byte(end) != ' ' { end += 1 }
         if end > from && !out.contains(line[from..end].clone()) { out.push(line[from..end].clone()) }
         i = std.num.max(end, i + 1)
     }
@@ -290,7 +355,7 @@ priv fn chapter(page: str, name: str) -> str needs { std.sys.Fs } fails { Troubl
 }
 
 /// Which domains, and in which order.
-priv fn chosen(args: Args, names: Vec<str>) -> Vec<str> fails { Trouble } {
+priv fn chosen(args: Args, names: Vec<str>, mut warnings: Vec<str>) -> Vec<str> fails { Trouble } {
     let order: Vec<str> = [x.trim() for x in args.get("order").split(",") if !x.trim().is_empty()]
     let only: Vec<str> = [x.trim() for x in args.get("domains").split(",") if !x.trim().is_empty()]
     if only.len() > 0 {
@@ -298,6 +363,7 @@ priv fn chosen(args: Args, names: Vec<str>) -> Vec<str> fails { Trouble } {
         for o in only { if !names.contains(o) { fail trouble("domains: names `$o`, which has no schema files (have: ${std.text.join(names, ", ")})") } }
         return only
     }
+    for o in order { if !names.contains(o) { warnings.push("order: names `$o`, and there is none of that name") } }
     let out: Vec<str> = order.filter { o => names.contains(o) }
     for n in names { if !out.contains(n) { out.push(n.clone()) } }
     out
@@ -327,9 +393,9 @@ priv fn below_with(root: str, ends: [str], deep: bool) -> Vec<str> needs { std.s
 }
 
 /// `!!oschemas`: a page for each domain, with its files.
-priv fn schema_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+priv fn schema_pages(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     args.only(["path", "url", "name", "order", "domains", "files", "branch", "show"])?
-    let root = source_of(args, page, around)?
+    let root = source_of(args, page, mut around, mut warnings)?
     let name = or(args.get("name").trim(), "oschemas")
     let show_files = args.flag("files", true)?
     let svg = args.get("show").trim().is_empty()
@@ -352,7 +418,7 @@ priv fn schema_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs 
         of.push(domain)
     }
     names.sort()
-    let order = chosen(args, names)?
+    let order = chosen(args, names, mut warnings)?
     let folder = chapter(page, name)?
     let out: Vec<Extra> = [Extra { path: "$folder/00_${slug(name, "oschemas")}.md", content: "# $name\n\nGenerated from `$root_name/`: ${order.len()} domain(s), ${files.len()} schema file(s).\n", had_heading: false }]
     for i in 0..order.len() {
@@ -380,15 +446,22 @@ priv fn schema_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs 
 // Flows.
 
 priv const FLOWS: [str; 4] = ["hflow", "pyflow", "jsflow", "tomlflow"]
+/// The endings of files, with those of before.
+priv const FLOW_ENDS: [str; 7] = ["hflow", "pyflow", "jsflow", "tomlflow", "hdag", "pydag", "jsdag"]
+
+/// A form by its name, or by the name that it had before.
+priv fn form_named(name: str) -> str { match std.text.lower(name) { "hdag" => "hflow", "pydag" => "pyflow", "jsdag" => "jsflow", n => n.clone() } }
 
 priv struct Flow { stem: str, title: str, summary: str, form: str, markdown: str }
 
 /// What `show:`, `forms:`, `svgflow:` and `files:` ask for. No forms: the one that the file has.
 priv struct FlowShow { drawing: bool = true, code: bool = true, forms: Vec<str> = [], options: str = "", files: bool = true }
 
-priv fn shown_forms(args: Args) -> FlowShow fails { Trouble } {
+priv fn shown_forms(args: Args, mut warnings: Vec<str>) -> FlowShow fails { Trouble } {
     let s = FlowShow { files: args.flag("files", true)?, options: args.get("svgflow").trim() }
     if s.options.contains("\n") { fail trouble("svgflow: must be one line") }
+    let look = FlowLook {}
+    for w in look.read(s.options) { warnings.push("svgflow: `$w` says nothing, and is left out") }
     let parts = args.get("show").split(",").filter { p => !p.trim().is_empty() }
     if parts.len() > 0 {
         s.drawing = false
@@ -398,7 +471,7 @@ priv fn shown_forms(args: Args) -> FlowShow fails { Trouble } {
     let list = args.get("forms").trim().clone()
     if list == "all" { list = "hflow,pyflow,jsflow,tomlflow" }
     if list != "source" { for f in list.split(",") {
-        let f = f.trim().clone()
+        let f = form_named(f.trim())
         if f.is_empty() || s.forms.contains(f) { continue }
         if !is_one_of(f, FLOWS) { fail trouble("forms:$f — use source, all, or a list of hflow, pyflow, jsflow, tomlflow") }
         s.forms.push(f)
@@ -406,28 +479,28 @@ priv fn shown_forms(args: Args) -> FlowShow fails { Trouble } {
     s
 }
 
-priv fn flow_page(args: Args, page: str, around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+priv fn flow_page(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     args.only(["path", "url", "branch", "show", "forms", "svgflow", "files"])?
-    let file = source_of(args, page, around)?
+    let file = source_of(args, page, mut around, mut warnings)?
     if !is_file(file) { fail trouble("$file is not a file (use !!flows for a directory)") }
-    if !is_one_of(ext_of(file), FLOWS) { fail trouble("$file is not a flow file (.hflow, .pyflow, .jsflow, .tomlflow)") }
-    let f = one_flow(file, base_name(file), shown_forms(args)?, mut warnings)?
+    if !is_one_of(ext_of(file), FLOW_ENDS) { fail trouble("$file is not a flow file (.hflow, .pyflow, .jsflow, .tomlflow)") }
+    let f = one_flow(file, base_name(file), shown_forms(args, mut warnings)?, mut warnings)?
     [Extra { path: "${folder_of(page)}/${stem_of(page)}__flow__${slug(stem_of(file), "flow")}.md", content: f.markdown, had_heading: true }]
 }
 
-priv fn flow_pages(args: Args, page: str, around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
+priv fn flow_pages(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     args.only(["path", "url", "branch", "name", "show", "forms", "svgflow", "order", "recursive", "files"])?
-    let root = source_of(args, page, around)?
+    let root = source_of(args, page, mut around, mut warnings)?
     let name = or(args.get("name").trim(), "flows")
-    let files = below_with(root, FLOWS, args.flag("recursive", true)?)
+    let files = below_with(root, FLOW_ENDS, args.flag("recursive", true)?)
     if files.len() == 0 { fail trouble("no flow files (.hflow, .pyflow, .jsflow, .tomlflow) under $root") }
     let base = if is_file(root) { folder_of(root) } else { root.clone() }
     let stems: Vec<str> = []
     for f in files { if !stems.contains(stem_of(f)) { stems.push(stem_of(f)) } }
     let folder = chapter(page, name)?
     let flows: Vec<Flow> = []
-    let show = shown_forms(args)?
-    for s in chosen(args, stems)? { for f in files { if stem_of(f) == s { flows.push(one_flow(f, "${base_name(base)}/${below(f, base)}", show, mut warnings)?) } } }
+    let show = shown_forms(args, mut warnings)?
+    for s in chosen(args, stems, mut warnings)? { for f in files { if stem_of(f) == s { flows.push(one_flow(f, "${base_name(base)}/${below(f, base)}", show, mut warnings)?) } } }
     let intro = "# $name\n\nGenerated from `${base_name(base)}/`: ${flows.len()} flow(s).\n\n| Flow | Form | What it does |\n|---|---|---|\n"
     for f in flows { intro.push("| ${in_cell(f.title)} | ${f.form} | ${in_cell(f.summary)} |\n") }
     let out: Vec<Extra> = [Extra { path: "$folder/00_${slug(name, "flows")}.md", content: intro, had_heading: false }]
@@ -439,7 +512,7 @@ priv fn in_cell(s: str) -> str { std.text.join(std.text.split_whitespace(s), " "
 
 priv fn one_flow(file: str, shown: str, show: FlowShow, mut warnings: Vec<str>) -> Flow needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     let text = no_end(std.sys.Fs.read_text(file) catch { _ => fail trouble("cannot read $file") })
-    let form = ext_of(file)
+    let form = form_named(ext_of(file))
     let printed: Vec<str> = if !show.code { [] } else if show.forms.len() == 0 { [form.clone()] } else { show.forms.clone() }
     let texts: Map<str, str> = Map.new()
     texts.insert(form.clone(), text.clone())

@@ -17,7 +17,10 @@ pub fn markdown_files(book: Book) -> Files needs { std.sys.Fs } fails { Trouble 
     let top = "${book.stem}-md"
     let out = Files { lost: b.lost.clone() }
     out.all.push(("$top/${book.stem}.md", std.bytes.of_str(text)))
-    for (name, bytes) in b.files { out.all.push(("$top/$name", bytes.clone())) }
+    // Taken, not copied: all pictures of the book are here.
+    let beside = std.mem.take(mut b.files)
+    beside.reverse()
+    while (try beside.pop()).ok() is .Some(x) { out.all.push(("$top/${x.0}", move x.1)) }
     out.all.push(("$top.tgz", packed(out.all) catch { _ => fail Trouble { text: "cannot pack $top.tgz" } }))
     out
 }
@@ -78,7 +81,7 @@ priv fn with_files(content: str, mut b: Beside) -> str needs { std.sys.Fs } {
         for target in targets_in(made) {
             if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("img/diagram_") { continue }
             let name = b.taken_in(target)
-            if name != target { made = made.replace("($target", "($name").replace("src=\"$target\"", "src=\"$name\"") }
+            if name != target { made = made.replace("(<$target>", "($name").replace("($target", "($name").replace("src=\"$target\"", "src=\"$name\"") }
         }
         out.push(made)
     }

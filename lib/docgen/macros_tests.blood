@@ -40,8 +40,14 @@ test "what follows a macro, and a url" {
     assert a[0].1 == "../x" && a[1].1 == "two words"
     let twice: Option<Vec<(str, str)>> = try macro_args("a:1 a:2")
     assert twice is .None
-    let (repo, inside) = repo_in_url("https://forge.x/org/repo/src/branch/main/docs/a")
-    assert repo == "repo" && inside == "docs/a"
+    let at = git_place("https://forge.x/org/repo/src/branch/main/docs/a")
+    assert at.repo == "repo" && at.inside == "docs/a" && at.branch == "main" && at.from == "https://forge.x/org/repo.git"
+    let hub = git_place("https://github.com/org/repo/tree/v1/docs")
+    assert hub.repo == "repo" && hub.inside == "docs" && hub.branch == "v1"
+    let ssh = git_place("git@forge.x:org/repo.git")
+    assert ssh.account == "org" && ssh.repo == "repo" && ssh.from == "git@forge.x:org/repo.git" && ssh.inside == ""
+    assert git_place("https://u:p@forge.x/org/repo").repo == "repo" && git_place("http://forge.x:3000/org/repo/src/a").account == "org"
+    assert git_place("nothing").repo == ""
 }
 
 test "names that are nearly right are found" {
@@ -53,6 +59,7 @@ test "names that are nearly right are found" {
 
 /// A report of two people, in the form of hero_forge_api.
 priv layer Elsewhere.Team: Elsewhere {
+    fn fetch_repo(url: str, branch: str, folder: str, fresh: bool) fails { Trouble } { fail Trouble { text: "not here" } }
     fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { fail Trouble { text: "not here" } }
     fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } {
         if ask.scope == "group" { fail Trouble { text: "no group ${ask.name}" } }
@@ -92,4 +99,34 @@ test "the apps of the Navigator as pages" {
         let all = expand_macros("!!happs path:apps name:Tools order:tasks show:summary\n", "/b/x.md", mut around)?
         assert all.pages.len() == 3 && all.pages[1].path == "/b/tools/01_tasks.md" && all.pages[0].content.contains("| Notes | `n` | — | 1 | To \\| write |")
     }
+}
+
+/// Makes the repo that is asked for, with one schema in it.
+priv layer Elsewhere.Git: Elsewhere needs { std.sys.Fs } {
+    fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { fail Trouble { text: "not here" } }
+    fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } { fail Trouble { text: "not here" } }
+    fn fetch_repo(url: str, branch: str, folder: str, fresh: bool) fails { Trouble } {
+        if !fresh { fail Trouble { text: "no network" } }
+        std.sys.Fs.make_dir_all("$folder/s/notes") catch { _ => fail Trouble { text: "no folder" } }
+        std.sys.Fs.write("$folder/s/notes/a.oschema", std.bytes.of_str("service Notes {\n  version: \"1\"\n  count() -> u64 # of $branch\n}\n")) catch { _ => fail Trouble { text: "no file" } }
+    }
+}
+
+test "a repo that is not here is fetched when a build may do that, and one of another owner is refused" {
+    provide { std.sys.MemFs } { provide { Elsewhere.Git } {
+        std.sys.Fs.make_dir_all("/code/other/.git")?
+        std.sys.write_text("/code/other/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.write_text("/code/other/.git/config", "[remote \"origin\"]\n\turl = https://forge.x/them/other.git\n")?
+        std.sys.Fs.make_dir_all("/b")?
+        let ask = "!!oschema_api url:https://forge.x/org/new/src/branch/dev/s order:nothing\n"
+        let around = Around { code: "/code" }
+        assert (try expand_macros(ask, "/b/x.md", mut around)) is .Err(_)
+        around.fetch = .Missing
+        let made = expand_macros(ask, "/b/x.md", mut around)?
+        assert made.pages[1].content.contains("of dev") && around.fetched.len() == 1 && made.warnings.len() == 1
+        around.fetch = .Pull
+        around.fetched = []
+        assert expand_macros("!!oschema_api url:https://forge.x/org/new/src/branch/dev/s\n", "/b/x.md", mut around)?.warnings[0].contains("no network")
+        for wrong in ["!!flows url:https://forge.x/org/other", "!!flows path:s branch:x", "!!flows url:x"] { assert (try expand_macros("$wrong\n", "/b/x.md", mut around)) is .Err(_) }
+    } }
 }

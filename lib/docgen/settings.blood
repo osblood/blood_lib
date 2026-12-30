@@ -11,7 +11,9 @@ pub fn Format.name(f: Format) -> str {
 }
 
 pub fn Format.of(name: str) -> Option<Format> {
-    for f in FORMATS { if f.name() == std.text.lower(name) { return .Some(f) } }
+    let low = std.text.lower(name)
+    if low == "md" { return .Some(.Markdown) }
+    for f in FORMATS { if f.name() == low { return .Some(f) } }
     .None
 }
 
@@ -36,6 +38,14 @@ pub struct Settings {
     pub image_align: str = "center"
     pub image_caption: bool = true
     pub screen_width: u64 = 1600
+    /// How good a photo is on a screen, 0 to 1. 1: nothing is lost.
+    pub screen_quality: f64 = 0.82
+    /// On paper: dots per inch at most, and how good a photo is. No quality: a JPEG stays as it is.
+    pub max_dpi: f64 = 200.0
+    pub quality: Option<f64> = .None
+    /// Also a small PDF, with its photos at this quality.
+    pub compact: bool = false
+    pub compact_quality: f64 = 0.7
     /// The source of a drawing below it.
     pub show_source: bool = false
     pub h1_new_page: bool = true
@@ -83,6 +93,11 @@ pub fn Settings.parse(source: str) -> Settings fails { Trouble } {
     s.image_align = images.get_str("default_align") ?? "center"
     s.image_caption = images.get_bool("caption") ?? true
     s.screen_width = small(in_table(images, "screen"), "max_width", 1600)
+    s.screen_quality = fraction(in_table(images, "screen"), "quality") ?? 0.82
+    s.max_dpi = std.num.clamp(number(images, "max_dpi") ?? 200.0, 20.0, 2400.0)
+    s.quality = fraction(images, "quality")
+    s.compact = images.get_bool("pdf_compact") ?? false
+    s.compact_quality = fraction(images, "pdf_compact_quality") ?? 0.7
     s.show_source = in_table(v, "mermaid").get_bool("caption") ?? false
     s.h1_new_page = in_table(v, "pagination").get_bool("h1_page_break_before") ?? true
     let ebook = in_table(v, "ebook")
@@ -92,6 +107,11 @@ pub fn Settings.parse(source: str) -> Settings fails { Trouble } {
     for r in in_table(v, "dependencies").get_array("repos") ?? [] { if r is .Str(url) { s.repos.push(url.clone()) } }
     s
 }
+
+priv fn number(v: toml.Value, name: str) -> Option<f64> { if v.get_float(name) is .Some(f) { .Some(f) } else if v.get_int(name) is .Some(n) { .Some(n.to_f64()) } else { .None } }
+
+/// 0.8 and 80 say the same.
+priv fn fraction(v: toml.Value, name: str) -> Option<f64> { if number(v, name) is .Some(q) { .Some(std.num.clamp(if q > 1.0 { q / 100.0 } else { q }, 0.05, 1.0)) } else { .None } }
 
 priv fn small(v: toml.Value, name: str, otherwise: u64) -> u64 {
     let n = v.get_int(name) ?? otherwise.to_i64()

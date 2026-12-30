@@ -26,6 +26,8 @@ pub fn build(book: Book, formats: Vec<Format>, to: str, strict: bool) -> Report 
             save(path, bytes)?
         }
         r.outputs.push(Output { format: f, path: "$to/${made.all[0].0}", bytes: made.all[0].1.len() })
+        // The small PDF is a file of its own, not a part of the first.
+        if f == .Pdf && made.all.len() > 1 { r.outputs.push(Output { format: f, path: "$to/${made.all[1].0}", bytes: made.all[1].1.len() }) }
     }
     r
 }

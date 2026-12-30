@@ -6,7 +6,7 @@ priv const DEEPEST: u64 = 4
 priv const NEVER: [str; 15] = ["target", "node_modules", "venv", "__pycache__", "dist", "build", "out", "coverage", "vendor", "graphify-out", ".git", ".next", ".nuxt", ".gradle", ".terraform"]
 
 /// The folder of a repo, and where in it something is.
-pub struct Repo { pub name: str = "", pub below: str = "" }
+pub struct Repo { pub name: str = "", pub below: str = "", pub branch: str = "", pub origin: str = "" }
 
 pub struct Collection { pub name: str, pub path: str, pub repo: Repo }
 pub struct Shelf { pub name: str, pub path: str }
@@ -17,11 +17,39 @@ pub fn is_skipped(name: str) -> bool { name.starts_with(".") || name.starts_with
 pub fn repo_of(path: str) -> Repo needs { std.sys.Fs } {
     let at = path.clone()
     while at.len() > 1 {
-        if is_there("$at/.git") { return Repo { name: base_name(at), below: below(path, at) } }
+        if is_there("$at/.git") { let (branch, origin) = git_says(at); return Repo { name: base_name(at), below: if at == path { "" } else { below(path, at) }, branch, origin } }
         at = folder_of(at)
         if at.is_empty() { break }
     }
     Repo { name: base_name(path) }
+}
+
+/// The same, where the first folder below `code` is the repo, whether Git knows it or not.
+pub fn repo_in(path: str, code: str) -> Repo needs { std.sys.Fs } {
+    let rest = below(path, code)
+    if code.is_empty() || rest == path || rest.is_empty() { return repo_of(path) }
+    let cut = rest.find("/") ?? rest.len()
+    let name: str = rest[0..cut].clone()
+    let inside: str = if cut < rest.len() { rest[cut + 1..].clone() } else { "" }
+    Repo { name, below: inside }
+}
+
+/// The branch that a checkout is on, and where it comes from. Nothing of what cannot be read.
+priv fn git_says(root: str) -> (str, str) needs { std.sys.Fs } {
+    let head: Option<str> = try std.sys.Fs.read_text("$root/.git/HEAD")
+    let said = (head ?? "").trim().clone()
+    let branch = if said.starts_with("ref: refs/heads/") { said[16..].clone() } else { "" }
+    let config: Option<str> = try std.sys.Fs.read_text("$root/.git/config")
+    let origin = ""
+    let inside = false
+    for line in lines_of(config ?? "") {
+        let t = line.trim()
+        if t.starts_with("[") { inside = t == "[remote \"origin\"]"; continue }
+        if !inside || !t.starts_with("url") { continue }
+        let at = t.find("=") ?? t.len()
+        if at < t.len() { origin = t[at + 1..].trim().clone(); break }
+    }
+    (branch, origin)
 }
 
 /// All collections below `root`, by name.

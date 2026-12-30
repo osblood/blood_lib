@@ -7,6 +7,8 @@ pub struct Paper {
     priv faces: Map<str, u64> = Map.new()
     /// How far the first 256 characters move the pen, for each font; below 0 when the font does not have it.
     priv widths: Vec<Vec<f32>> = []
+    /// How good a photo is, 0 to 1. Nothing: a JPEG that is small enough stays as it is, and a PNG loses nothing.
+    pub quality: Option<f64> = .None
 }
 
 pub fn Paper.new() -> Paper { Paper {} }

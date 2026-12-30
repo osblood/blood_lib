@@ -1,0 +1,217 @@
+/// The calls to hero_system_sal that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace sal_git
+
+/// Which repository: a path inside its work tree, or a bare repo; the base of every git request
+@derive(rpcbin.Wire, std.Json)
+pub struct GitAt {
+    /// abs path inside work tree, or bare repo
+    pub path: str,
+    /// abs git dir when path=work tree; ?=""=discover upward
+    pub git_dir: std.Option<str> = .None,
+}
+
+/// Clone a repository
+@derive(rpcbin.Wire, std.Json)
+pub struct GitCloneReq {
+    /// remote url
+    pub url: str,
+    /// abs dest (must be missing or empty)
+    pub path: str,
+    /// branch/tag/commit; ?=remote default
+    pub branch: std.Option<str> = .None,
+    /// ?=0=full history
+    pub depth: std.Option<u32> = .None,
+    /// ?=false
+    pub bare: std.Option<bool> = .None,
+}
+
+/// Unsigned commit built in memory; pass to commit_write. CAS on HEAD.
+@derive(rpcbin.Wire, std.Json)
+pub struct GitCommitDraft {
+    /// HEAD CAS; ?=unborn
+    pub parent: std.Option<str> = .None,
+    /// raw commit bytes to sign
+    pub payload: str = "",
+    /// index paths to update
+    pub paths: std.Vec<str> = [],
+    /// also checkout tree (merge/pick)
+    pub checkout: bool = false,
+    /// clears MERGE_HEAD etc.
+    pub merged: bool = false,
+}
+
+/// One conflicted file with the text of each side
+@derive(rpcbin.Wire, std.Json)
+pub struct GitConflict {
+    /// rel to root
+    pub path: str,
+    /// ?=deleted/binary
+    pub ours: std.Option<str> = .None,
+    /// ?=deleted/binary
+    pub theirs: std.Option<str> = .None,
+    /// ?=deleted/binary
+    pub base: std.Option<str> = .None,
+    /// with conflict markers; ?=deleted/binary
+    pub merged: std.Option<str> = .None,
+}
+
+/// allow=fast-forward when possible, only=refuse a real merge, never=always make a merge commit
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum GitFastForward {
+    Allow,
+    Only,
+    Never,
+}
+
+/// Where HEAD points
+@derive(rpcbin.Wire, std.Json)
+pub struct GitHead {
+    /// ?=unborn
+    pub commit: std.Option<str> = .None,
+    /// ?=unborn
+    pub short: std.Option<str> = .None,
+    /// ?=detached
+    pub branch: std.Option<str> = .None,
+    /// true=not on a branch
+    pub detached: bool = false,
+    /// tracked upstream, e.g. "origin/main"
+    pub upstream: std.Option<str> = .None,
+}
+
+/// pending=no_commit
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum GitMergeOutcome {
+    UpToDate,
+    FastForward,
+    Merged,
+    Draft,
+    Conflicts,
+    NotFastForward,
+    Pending,
+}
+
+/// Outcome of a merge with any conflicts
+@derive(rpcbin.Wire, std.Json)
+pub struct GitMergeResult {
+    /// what happened
+    pub outcome: GitMergeOutcome,
+    /// merge commit; ?=none made
+    pub commit: std.Option<str> = .None,
+    /// unsigned commit when draft=true
+    pub draft: std.Option<GitCommitDraft> = .None,
+    /// files still conflicted
+    pub conflicts: std.Vec<GitConflict> = [],
+}
+
+/// Author or committer identity of a commit
+@derive(rpcbin.Wire, std.Json)
+pub struct GitPerson {
+    /// display name
+    pub name: str = "",
+    /// address
+    pub email: str = "",
+    /// ?=now
+    pub time: std.Option<rpcbin.Time> = .None,
+    /// UTC minutes; ?=0 (ignored if time=None)
+    pub offset: std.Option<i32> = .None,
+}
+
+/// Facts about a repository found at a path
+@derive(rpcbin.Wire, std.Json)
+pub struct GitProbe {
+    /// work tree root (or git dir if bare)
+    pub root: str = "",
+    /// abs
+    pub git_dir: str = "",
+    /// main git dir (worktrees)
+    pub common_dir: str = "",
+    /// at.path rel to root; ""=root
+    pub prefix: str = "",
+    /// no work tree
+    pub bare: bool = false,
+    /// history is truncated
+    pub shallow: bool = false,
+    /// current HEAD
+    pub head: GitHead,
+    /// merge | rebase | cherry_pick | revert
+    pub state: std.Option<str> = .None,
+    /// true=index.lock exists, a git process is running or crashed
+    pub index_locked: bool = false,
+    /// url of remote "origin" without credentials
+    pub origin_url: std.Option<str> = .None,
+}
+
+/// Fetch and integrate (merge or rebase)
+@derive(rpcbin.Wire, std.Json)
+pub struct GitPullReq {
+    /// repository
+    pub at: GitAt,
+    /// ?=wait <=30s
+    pub lease: std.Option<str> = .None,
+    /// ?=branch remote else "origin"
+    pub remote: std.Option<str> = .None,
+    /// ?=upstream or same-named branch
+    pub branch: std.Option<str> = .None,
+    /// ?=false
+    pub rebase: std.Option<bool> = .None,
+    /// ?="allow"
+    pub ff: std.Option<GitFastForward> = .None,
+    /// build draft in memory; ?=false
+    pub draft: std.Option<bool> = .None,
+    /// content chosen per conflicted file
+    pub resolutions: std.Option<std.Vec<GitResolution>> = .None,
+    /// auto-resolve conflicts
+    pub take: std.Option<GitSide> = .None,
+    /// merge commit message
+    pub message: std.Option<str> = .None,
+    /// merge commit author
+    pub author: std.Option<GitPerson> = .None,
+}
+
+/// Outcome of a pull
+@derive(rpcbin.Wire, std.Json)
+pub struct GitPullResult {
+    /// local branch
+    pub branch: str = "",
+    /// upstream pulled from
+    pub upstream: str = "",
+    /// ?=no matching remote branch
+    pub remote_tip: std.Option<str> = .None,
+    /// ""=unborn
+    pub before: str = "",
+    /// HEAD after
+    pub after: str = "",
+    /// commits integrated
+    pub commits: u32 = 0,
+    /// merge outcome
+    pub merge: GitMergeResult,
+}
+
+/// Chosen final content of a conflicted file
+@derive(rpcbin.Wire, std.Json)
+pub struct GitResolution {
+    /// rel to root
+    pub path: str,
+    /// ?=delete file
+    pub content: std.Option<str> = .None,
+}
+
+/// which side wins a conflict: ours=current branch, theirs=incoming
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum GitSide {
+    Ours,
+    Theirs,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "git")
+pub shareable service GitCalls {
+    fn repo_clone(input: GitCloneReq) -> GitProbe fails { rpcbin.Fault }
+    fn pull(input: GitPullReq) -> GitPullResult fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_system_sal`: a test holds ours against it.
+pub const IDS: [(str, str, str); 2] = [("git", "repo_clone", "2703b7143b98cfaa"), ("git", "pull", "fc0578b2edcc4315")]

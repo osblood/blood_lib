@@ -20,7 +20,9 @@ test "terms in the words of a flow are a list" {
 }
 
 /// Says what it was asked.
-priv layer Elsewhere.Echo: Elsewhere { fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { if wanted == "tomlflow" { SMALL } else { "$wanted of $was" } }
+priv layer Elsewhere.Echo: Elsewhere {
+    fn fetch_repo(url: str, branch: str, folder: str, fresh: bool) fails { Trouble } { fail Trouble { text: "not here" } }
+    fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { if wanted == "tomlflow" { SMALL } else { "$wanted of $was" } }
     fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } { fail Trouble { text: "not here" } }
 }
 
@@ -40,5 +42,55 @@ test "a page of a flow has its drawing and the forms that are asked for" {
             let r = expand_macros("!!flow path:a.hflow\n", "/b/x.md", mut around)?
             assert r.warnings.len() == 1 && r.pages[0].content.contains("flow a {}")
         }
+    }
+}
+
+/// Twenty steps, one after the other.
+priv fn long_flow(more: str) -> str {
+    let out = "${more}name = \"long\"\n"
+    for i in 0..20u64 { out.push("\n[[steps]]\nid = \"s$i\"\nkind = \"call\"\ncall = \"a/b/c\"\ndescription = \"About $i\"\n${if i > 0 { "after = [\"s${i - 1}\"]\n" } else { "" }}") }
+    out
+}
+
+test "a flow is drawn the way its options say" {
+    provide { std.sys.MemFs } {
+        let t = template_named("clean-eu", "")?
+        let plain = draw("tomlflow", SMALL, t, true)[0].clone()
+        assert plain.contains(">The A</text>") && plain.contains(">choice</text>") && plain.contains("var(--mdbk-d-")
+        let bare = draw("tomlflow", "# svgflow: header=false legend=no terminals=0 mode=dark width=300 font=lato\n$SMALL", t, true)[0].clone()
+        assert !bare.contains(">The A</text>") && !bare.contains(">choice<") && !bare.contains(">Start<") && !bare.contains("var(--") && bare.contains("font-family=\"Lato, ") && bare.contains("width=\"${n2(std.num.min(300.0, 300.0))}\"") == (drawn_size(bare).0 > 300.0)
+        assert draw("tomlflow", "# svgflow: detail=full\n$SMALL", t, false).len() == 1
+        // On a page it comes in parts, with a letter where a line goes on.
+        let parts = draw_on_paper("tomlflow", long_flow(""), t)
+        assert parts.len() > 1 && parts[0].contains("part 1 of ${parts.len()}") && parts[0].contains(">A</text>") && parts[1].contains(">A</text>")
+        assert draw("tomlflow", long_flow(""), t, false).len() == 1
+        assert draw_on_paper("tomlflow", long_flow("# svgflow: parts=2\n"), t).len() <= 2
+        assert draw_on_paper("tomlflow", long_flow("# svgflow: direction=lr\n"), t).len() == 1
+        let (_, bad) = flow_look("# svgflow: detail=some width=x colour=red parts=3\nname = 1\n# svgflow: y=1")
+        assert bad.len() == 3
+    }
+}
+
+test "the flows inside a flow, and a flow as JSON" {
+    provide { std.sys.MemFs } {
+        let t = template_named("clean-eu", "")?
+        let text = "# svgflow: subflows=true\nname = \"up\"\n[[steps]]\nid = \"a\"\nkind = \"loop\"\nbody = \"in_it\"\n[[subflows]]\nname = \"in_it\"\n[[subflows.steps]]\nid = \"deep\"\nkind = \"transform\"\nexpr = \"1\"\n[[subflows]]\nname = \"unused\"\n"
+        let made = draw("tomlflow", text, t, false)
+        assert made.len() == 2 && made[1].contains("Up › In it") && made[1].contains("Deep")
+        let json = draw("tomlflow", "{\"name\": \"j\", \"steps\": [{\"id\": \"get\", \"kind\": \"call\", \"call\": \"a/b/c\", \"timeout_ms\": 2000, \"after\": null}]}", t, false)
+        assert json.len() == 1 && json[0].contains("CALL a.b.c") && json[0].contains("timeout 2s")
+    }
+}
+
+test "a drawing as a PNG keeps its size and its colours" {
+    provide { assets.Inside } {
+        let paper = Paper {}
+        let .Some(d) = read_svg(std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"#c01020\"/><circle cx=\"30\" cy=\"10\" r=\"8\" fill=\"#0040ff\"/></svg>"), mut paper) else { assert false; return }
+        let .Some(png) = d.png(paper, 2.0) else { assert false; return }
+        let back = image.decode(png, image.Caps { max_pixels: 100_000 })?
+        assert back.w == 80 && back.h == 40
+        assert back.pixels[0] == 0xc0 && back.pixels[1] == 0x10 && back.pixels[2] == 0x20 && back.pixels[3] == 255
+        let mid = (20 * 80 + 60) * 4
+        assert back.pixels[mid] == 0 && back.pixels[mid + 1] == 0x40 && back.pixels[mid + 2] == 255 && back.pixels[79 * 4 + 3] == 0
     }
 }

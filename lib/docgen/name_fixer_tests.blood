@@ -1,0 +1,27 @@
+namespace docgen
+
+test "names are made plain, and links go along" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/b/My Part/Pics")?
+        std.sys.Fs.make_dir_all("/b/_work")?
+        std.sys.write_text("/b/booklet.toml", "title = \"x\"\n")?
+        std.sys.write_text("/b/_work/Not Me.md", "x")?
+        std.sys.write_text("/b/My Part/Pics/Hero Shot.PNG", "p")?
+        std.sys.write_text("/b/My Part/my_page.md", "# Taken\n")?
+        std.sys.write_text("/b/My Part/My-Page.md", "# A\n\n![x](Pics/Hero%20Shot.PNG \"t\") <img src=\"./Pics/Hero Shot.PNG\"> [i](<../01 Intro.md#top>)\n\n```\n[no](Pics/Hero Shot.PNG)\n```\n")?
+        std.sys.write_text("/b/01 Intro.md", "# É [a](My Part/My-Page.md) [b](my%20part/my_page.md) [web](https://x.y/A B) [gone](No.md)\n\n[r]: My%20Part/My-Page.md \"t\"\n")?
+        let would = fix_names("/b", true)?
+        assert would.renames.len() == 5 && is_file("/b/01 Intro.md")
+        let r = fix_names("/b", false)?
+        assert r.renames.len() == 5 && r.links == 6 && r.pages.len() == 2
+        let intro = std.sys.Fs.read_text("/b/01_intro.md")?
+        assert intro == "# É [a](my_part/my_page_2.md) [b](my_part/my_page.md) [web](https://x.y/A B) [gone](No.md)\n\n[r]: my_part/my_page_2.md \"t\"\n"
+        let page = std.sys.Fs.read_text("/b/my_part/my_page_2.md")?
+        assert page.contains("![x](pics/hero_shot.png \"t\") <img src=\"pics/hero_shot.png\"> [i](<../01_intro.md#top>)") && page.contains("[no](Pics/Hero Shot.PNG)")
+        assert is_file("/b/my_part/pics/hero_shot.png") && is_file("/b/_work/Not Me.md")
+        let again = fix_names("/b", false)?
+        assert again.renames.len() == 0 && again.links == 0
+        std.sys.write_text("/b/x.rs", "")?
+        assert (try fix_names("/b", false)) is .Err(_)
+    }
+}

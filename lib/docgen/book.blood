@@ -28,6 +28,10 @@ pub struct Wishes {
     pub code: str = ""
     pub home: str = ""
     pub now: i64 = 0
+    /// Whether repos that the book names may be cloned or pulled.
+    pub fetch: Fetch = .Never
+    /// Another file than `booklet.toml` in the folder.
+    pub config: str = ""
 }
 
 /// Where the headings of a page are in the whole book.
@@ -59,7 +63,8 @@ pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewher
     if !alone && !is_folder(path) { fail Trouble { text: "there is no book at $path" } }
     let folder = if alone { folder_of(path) } else { path.clone() }
     let settings = Settings {}
-    let config: Option<str> = try std.sys.Fs.read_text("$folder/booklet.toml")
+    let config: Option<str> = try std.sys.Fs.read_text(or(wishes.config, "$folder/booklet.toml"))
+    if !wishes.config.is_empty() && config is .None { fail Trouble { text: "cannot read ${wishes.config}" } }
     if config is .Some(source) { settings = Settings.parse(source)? }
     if !wishes.title.is_empty() { settings.title = wishes.title.clone() }
     if !wishes.template.is_empty() { settings.template = wishes.template.clone() }
@@ -82,7 +87,9 @@ pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewher
     let warnings: Vec<str> = []
     let parts: Vec<Part> = []
     let cover = ""
-    let around = Around { code: wishes.code.clone(), home: wishes.home.clone() }
+    let around = Around { code: wishes.code.clone(), home: wishes.home.clone(), fetch: wishes.fetch }
+    // A repo that is not here is an error where a page of it is asked for, unless it may be fetched.
+    if wishes.fetch != .Never { for r in settings.repos { let _ = checkout(git_place(r), mut around, mut warnings)? } }
     for file in files {
         let text = std.sys.Fs.read_text(file) catch {
             std.sys.IoError { .. } => fail Trouble { text: "cannot read $file" },

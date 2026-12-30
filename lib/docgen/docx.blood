@@ -267,7 +267,7 @@ priv fn Word.code(mut w: Word, info: str, text: str) needs { std.sys.Fs, assets.
     let t = w.book.template.clone()
     let words = std.text.split_whitespace(info)
     if is_drawing(info) {
-        let all = draw(words[0], text, t, false)
+        let all = draw_on_paper(words[0], text, t)
         if all.len() > 0 {
             for x in all { w.out.push_str("<w:p><w:pPr><w:pStyle w:val=\"BodyText\"/><w:jc w:val=\"center\"/></w:pPr>"); w.picture(std.bytes.of_str(x), "drawing", "$x", ""); w.out.push_str("</w:p>") }
             w.asked = []
@@ -393,10 +393,11 @@ priv fn Word.picture(mut w: Word, bytes: Vec<u8>, alt: str, key: str, width: str
         let ids = ""
         if mime_of(bytes) == "image/svg+xml" {
             let .Some(d) = read_svg(bytes, mut w.paper) else { return false }
-            // As sharp as 192 dots per inch on the page.
-            let shown = std.num.min(d.w, room.to_f32() / 9525.0)
-            let .Some(png) = d.png(w.paper, shown * 2.0 / d.w) else { return false }
-            ids = "${w.keep(png, "png")} ${w.keep(bytes, "svg")}"
+            // As sharp as 192 dots per inch on the page, and never larger than the page shows it.
+            let high = std.num.max(page_size(w.book.template.page).1 - 60.0, 40.0) * 96.0 / 25.4
+            let shown = std.num.min(std.num.min(1.0, room.to_f32() / 9525.0 / d.w), high / std.num.max(d.h, 1.0))
+            let .Some(png) = d.png(w.paper, shown * 2.0) else { return false }
+            ids = "${w.keep(move png, "png")} ${w.keep(bytes.clone(), "svg")}"
             wide = d.w
             high = d.h
         } else {
@@ -404,13 +405,13 @@ priv fn Word.picture(mut w: Word, bytes: Vec<u8>, alt: str, key: str, width: str
             wide = h.w.to_f32()
             high = h.h.to_f32()
             let kind = mime_of(bytes)
-            let (small, now) = for_screen(bytes, 1600)
+            let (small, now) = for_screen(bytes, 1600, 0.82)
             // WebP is not known to Word.
             if now == "image/webp" || kind == "image/webp" {
                 let made: Option<Vec<u8>> = try as_png(bytes, 1600)
                 let .Some(png) = made else { return false }
-                ids = w.keep(png, "png")
-            } else { ids = w.keep(small, ext_of_mime(now)) }
+                ids = w.keep(move png, "png")
+            } else { ids = w.keep(move small, ext_of_mime(now)) }
         }
         found = "$ids|${n2(wide)}|${n2(high)}"
         w.known.insert(key.clone(), found.clone())
@@ -433,9 +434,9 @@ priv fn Word.picture(mut w: Word, bytes: Vec<u8>, alt: str, key: str, width: str
 }
 
 /// Keeps a file in the document, and gives the id that the text uses for it.
-priv fn Word.keep(mut w: Word, bytes: Vec<u8>, ext: str) -> str {
+priv fn Word.keep(mut w: Word, move bytes: Vec<u8>, ext: str) -> str {
     let name = "image${w.media.len() + 1}.$ext"
-    w.media.push((name.clone(), bytes.clone()))
+    w.media.push((name.clone(), move bytes))
     w.rels.push(("image", "media/$name", false))
     "rId${w.rels.len()}"
 }

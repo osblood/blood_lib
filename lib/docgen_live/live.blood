@@ -13,6 +13,19 @@ pub layer Services(who: str): docgen.Elsewhere needs { std.sys.Net, std.sys.Env 
         let r = reported(who, ask) catch { rpcbin.Fault { text, .. } => fail docgen.Trouble { text: "hero_forge_api_server: $text" } }
         [(f.path.clone(), f.content.clone()) for f in r.files]
     }
+    fn fetch_repo(url: str, branch: str, folder: str, fresh: bool) fails { docgen.Trouble } {
+        fetched(who, url, branch, folder, fresh) catch { rpcbin.Fault { text, .. } => fail docgen.Trouble { text: "hero_system_sal: $text" } }
+    }
+}
+
+/// hero_system_sal does the work: it has the keys of the Forge. A pull only goes forward, so that no work is mixed.
+priv fn fetched(who: str, url: str, branch: str, folder: str, fresh: bool) needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let peer = open_at(who, "hero_system_sal")?
+    defer { leave(peer) }
+    provide { sal_git.GitCalls.Remote(peer) } {
+        if fresh { let _ = sal_git.GitCalls.repo_clone(sal_git.GitCloneReq { url: url.clone(), path: folder.clone(), branch: said(branch) })? }
+        else { let _ = sal_git.GitCalls.pull(sal_git.GitPullReq { at: sal_git.GitAt { path: folder.clone() }, ff: .Some(.Only) })? }
+    }
 }
 
 /// A session at a service of this Hero. Close it with `leave`.

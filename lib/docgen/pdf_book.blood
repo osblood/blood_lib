@@ -2,6 +2,12 @@
 namespace docgen
 
 pub fn pdf_book(book: Book) -> Files needs { std.sys.Fs, assets.Inside } {
+    let out = one_pdf(book, "${book.stem}.pdf", book.settings.quality)
+    if book.settings.compact { let small = one_pdf(book, "${book.stem}-compact.pdf", .Some(book.settings.compact_quality)); while (try small.all.pop()).ok() is .Some(x) { out.all.push(move x) } }
+    out
+}
+
+priv fn one_pdf(book: Book, name: str, quality: Option<f64>) -> Files needs { std.sys.Fs, assets.Inside } {
     let set = book.settings
     let tree = read_markdown(slides_as_pictures(book.whole.content, true))
     let heads = heads_of(tree.blocks)
@@ -9,6 +15,7 @@ pub fn pdf_book(book: Book) -> Files needs { std.sys.Fs, assets.Inside } {
     let pages: Vec<PageAt> = []
     for p in places_of(book, tree.blocks) { pages.push(PageAt { stem: p.stem.clone(), first: p.first, end: p.end, goes_to: if p.first < heads.len() { heads[p.first].id.clone() } else { "" } }) }
     let s = Sheet.new(set, book.template, book.folder, Map2 { heads: heads.clone(), pages })
+    s.paper.quality = quality
     s.paper.pdf.title = set.title.clone()
     s.paper.pdf.author = set.author.clone()
     s.new_page()
@@ -23,7 +30,7 @@ pub fn pdf_book(book: Book) -> Files needs { std.sys.Fs, assets.Inside } {
     if set.toc && !asks_for_contents(tree.blocks) { s.new_page(); s.contents(book, heads) }
     s.finish(book, heads)
     let lost = s.lost.clone()
-    Files { lost, all: [("${book.stem}.pdf", s.paper.pdf.to_bytes())] }
+    Files { lost, all: [(name.clone(), s.paper.pdf.to_bytes())] }
 }
 
 priv fn asks_for_contents(blocks: Vec<Block>) -> bool {
@@ -311,8 +318,8 @@ priv fn Sheet.picture(mut s: Sheet, src: str) -> Option<u64> needs { std.sys.Fs,
         if mime_of(bytes) == "image/svg+xml" {
             if read_svg(bytes, mut s.paper) is .Some(d) { made = .Some(.Drawn { drawing: d.clone(), w: d.w * 0.75, h: d.h * 0.75 }) }
         } else {
-            // 200 dots per inch is what paper needs.
-            let most = (s.room() / 72.0 * 200.0).to_u64()
+            // 200 dots per inch is what paper needs, unless the book says something else.
+            let most = (s.room().to_f64() / 72.0 * s.settings.max_dpi).to_u64()
             if s.paper.picture(bytes, most) is .Some(p) { made = .Some(.Photo { n: p.0, w: p.1 * 0.75, h: p.2 * 0.75 }) }
         }
         if made is .None { s.lost.push("picture that cannot be read: $src") }
@@ -330,7 +337,7 @@ priv fn Sheet.drawings(mut s: Sheet, name: str, text: str) -> Vec<u64> needs { s
     let i: u64 = 0
     while s.shown.lookup("$i:$key") is .Some(n) { out.push(n); i += 1 }
     if out.len() > 0 { return out }
-    for x in draw(name, text, s.template, false) {
+    for x in draw_on_paper(name, text, s.template) {
         if read_svg(x, mut s.paper) is .Some(d) {
             s.pictures.push(.Drawn { drawing: d.clone(), w: d.w * 0.75, h: d.h * 0.75 })
             s.shown.insert("${out.len()}:$key", s.pictures.len() - 1)

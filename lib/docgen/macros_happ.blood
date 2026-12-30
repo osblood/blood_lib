@@ -22,20 +22,20 @@ priv fn app_show(args: Args) -> AppShow fails { Trouble } {
     s
 }
 
-priv fn app_page(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+priv fn app_page(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     args.only(["path", "show", "files"])?
     let show = app_show(args)?
-    let at = source_of(args, page, around)?
+    let at = source_of(args, page, mut around, mut warnings)?
     if base_name(at) == "app.toml" { at = folder_of(at) }
     if !is_file("$at/app.toml") { fail trouble("$at is not the folder of an app (it has no app.toml)") }
     let a = one_app(at, base_name(at), show)?
     [Extra { path: "${folder_of(page)}/${stem_of(page)}__happ__${slug(a.folder, "app")}.md", content: a.markdown, had_heading: true }]
 }
 
-priv fn app_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+priv fn app_pages(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     args.only(["path", "name", "show", "order", "files"])?
     let show = app_show(args)?
-    let root = source_of(args, page, around)?
+    let root = source_of(args, page, mut around, mut warnings)?
     if !is_folder(root) { fail trouble("$root is not a folder (use !!happ for one app)") }
     let name = or(args.get("name").trim(), "Apps")
     let names: Vec<str> = []

@@ -16,3 +16,23 @@ test "a book becomes a Word document: its parts, a list that counts from three, 
         assert notes.contains("What it says.")
     }
 }
+
+test "how good photos are in a PDF, a small PDF, and pictures with a blank in their name" {
+    provide { std.sys.MemFs, assets.Inside } {
+        // Grey, and never twice the same beside each other: a photo.
+        let grey: Vec<u8> = []
+        let n: u64 = 7
+        for _ in 0..160 * 120 { n = (n * 1103515245 + 12345) % 2147483648; let g = (n / 65536 % 256).to_u8(); for v in [g, g, g, 255u8] { grey.push(v) } }
+        std.sys.Fs.make_dir_all("/b/My Pics")?
+        std.sys.Fs.write("/b/My Pics/One.jpg", image.jpeg_encode(image.Image { w: 160, h: 120, pixels: grey }, 95)?)?
+        std.sys.write_text("/b/a.md", "# A\n\n![p](<My Pics/One.jpg>)\n")?
+        std.sys.write_text("/b/booklet.toml", "title = \"t\"\nformats = [\"md\"]\n[images]\nquality = 90\npdf_compact = true\npdf_compact_quality = 0.3\n[images.screen]\nquality = 1\n")?
+        let book = provide { Elsewhere.Nobody } { open_book("/b", Wishes {})? }
+        assert book.settings.formats[0] == .Markdown && book.settings.screen_quality == 1.0 && book.settings.quality is .Some(_)
+        let made = pdf_book(book)
+        assert made.all.len() == 2 && made.all[1].0 == "t-compact.pdf" && made.lost.len() == 0
+        assert made.all[1].1.len() + 2000 < made.all[0].1.len()
+        let md = markdown_files(book)?
+        assert md.lost.len() == 0 && !std.text.from_utf8_lossy(md.all[0].1).contains("My Pics")
+    }
+}

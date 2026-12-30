@@ -1,0 +1,326 @@
+/// How a flow is drawn: what its lines `# svgflow:` ask for, how much each box says, its header, its legend, and
+/// the parts it is cut in when it does not fit on a page.
+namespace docgen
+
+pub struct FlowLook {
+    /// Of each drawing, in pixels. 0: what it needs.
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    /// At most so many drawings. 0: as many as it takes.
+    pub parts: u64 = 0
+    /// `td`, `lr`, or nothing: what fits.
+    pub direction: str = ""
+    /// `full`, `normal`, `compact`, or nothing: what fits.
+    pub detail: str = ""
+    /// `light`, `dark`, or nothing: that of the template.
+    pub mode: str = ""
+    /// A font for figures. Nothing: any sans serif.
+    pub font: str = ""
+    pub title: str = ""
+    pub header: bool = true
+    pub legend: bool = true
+    pub terminals: bool = true
+    /// Also the flows inside it that it runs.
+    pub subflows: bool = false
+}
+
+/// Takes in `width=900 detail=compact`. Gives the words that say nothing.
+pub fn FlowLook.read(mut l: FlowLook, words: str) -> Vec<str> {
+    let bad: Vec<str> = []
+    for w in std.text.split_whitespace(words) {
+        let mid = w.find("=") ?? w.len()
+        let key = w[..mid].clone()
+        let value: str = if mid == w.len() { "true" } else { w[mid + 1..].clone() }
+        let low = std.text.lower(value)
+        let yes = is_one_of(low, ["true", "yes", "1", "on"])
+        let size = if value.ends_with("px") { value[..value.len() - 2].clone() } else { value.clone() }
+        let number: f32 = (std.num.parse_f64(size) ?? 0.0).to_f32()
+        let good = match key {
+            "width" | "w" => { l.width = std.num.max(number, 0.0); number > 0.0 },
+            "height" | "h" => { l.height = std.num.max(number, 0.0); number > 0.0 },
+            "parts" | "max_parts" => { let n: Option<u64> = try std.num.parse_u64(value); l.parts = n ?? 0; n is .Some(_) },
+            "direction" | "dir" => match low {
+                "auto" => { l.direction = ""; true },
+                "td" | "tb" | "down" | "topdown" | "top-down" | "vertical" => { l.direction = "td"; true },
+                "lr" | "right" | "leftright" | "left-right" | "horizontal" => { l.direction = "lr"; true },
+                _ => false,
+            },
+            "detail" => match low {
+                "auto" => { l.detail = ""; true },
+                "full" | "normal" | "compact" => { l.detail = low.clone(); true },
+                "small" => { l.detail = "compact"; true },
+                _ => false,
+            },
+            "mode" | "theme" => match low { "light" | "day" => { l.mode = "light"; true }, "dark" | "night" => { l.mode = "dark"; true }, _ => false },
+            "dark" => { l.mode = if yes { "dark" } else { "light" }; true },
+            "font" => { l.font = low.clone(); (try figure_font(low)) is .Ok(_) },
+            "title" => { l.title = value.replace("_", " "); true },
+            "subflows" => { l.subflows = yes; true },
+            "legend" => { l.legend = yes; true },
+            "header" => { l.header = yes; true },
+            "terminals" => { l.terminals = yes; true },
+            // Our drawing has no columns to wrap in.
+            "wrap" => true,
+            _ => false,
+        }
+        if !good { bad.push(w.clone()) }
+    }
+    bad
+}
+
+/// What the lines `# svgflow:` before the first key of a flow ask for, and the words there that say nothing.
+pub fn flow_look(text: str) -> (FlowLook, Vec<str>) {
+    let l = FlowLook {}
+    let bad: Vec<str> = []
+    for line in lines_of(text) {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if !t.starts_with("#") { break }
+        let said = t[1..].trim()
+        if said.starts_with("svgflow:") { for b in l.read(said[8..]) { bad.push(b.clone()) } }
+    }
+    (l, bad)
+}
+
+/// The flow with a line of options behind those that it has: what is said last counts.
+pub fn with_look(text: str, options: str) -> str {
+    let all = lines_of(text)
+    let at: u64 = 0
+    while at < all.len() && (all[at].trim().is_empty() || all[at].trim().starts_with("#")) { at += 1 }
+    let out: Vec<str> = [all[i].to_owned() for i in 0..at]
+    out.push("# svgflow: $options")
+    for i in at..all.len() { out.push(all[i].to_owned()) }
+    std.text.join(out, "\n")
+}
+
+/// Drawings below each other, as one.
+pub fn stacked(all: Vec<str>) -> str {
+    if all.len() == 1 { return all[0].clone() }
+    let wide: f32 = 0.0
+    for x in all { wide = std.num.max(wide, drawn_size(x).0) }
+    let p = Pen {}
+    let y: f32 = 0.0
+    for x in all {
+        let (w, h) = drawn_size(x)
+        let open = x.find(">") ?? 0
+        p.out.push_str("<g transform=\"translate(${n2((wide - w) / 2.0)} ${n2(y)})\">${x[open + 1..x.rfind("</svg>") ?? x.len()]}</g>")
+        y += h + 16.0
+    }
+    p.svg(wide, y - 16.0, 1.0)
+}
+
+/// The flows inside a document that it runs, also those that these run, in that order.
+priv fn reached(doc: toml.Value) -> Vec<toml.Value> {
+    let inside = doc.get_array("subflows") ?? []
+    let out: Vec<toml.Value> = []
+    let names: Vec<str> = []
+    let todo: Vec<toml.Value> = [doc.clone()]
+    let at: u64 = 0
+    while at < todo.len() {
+        for s in steps_of(todo[at]) {
+            let body = (s.v.get_str("body") ?? "").clone()
+            if body.is_empty() || names.contains(body) { continue }
+            for x in inside { if (x.get_str("name") ?? "") == body { names.push(body.clone()); out.push(x.clone()); todo.push(x.clone()); break } }
+        }
+        at += 1
+    }
+    out
+}
+
+/// A flow as drawings. `room` is how wide the text of a page is, `page` how high; 0 when a page has no end.
+priv fn draw_flow(text: str, template: Template, themed: bool, page: f32) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(doc) = read_flow(text) else { return [] }
+    let (look, _) = flow_look(text)
+    let room = width_of(template)
+    let title = if look.title.is_empty() { flow_title(doc) } else { look.title.clone() }
+    let made = flow_parts(doc, doc, look, title, room, page)
+    if look.subflows { for x in reached(doc) { for svg in flow_parts(x, doc, look, "${flow_title(doc)} › ${flow_title(x)}", room, page) { made.push(svg.clone()) } } }
+    let roles = roles_of(template)
+    let own = themed
+    if look.mode == "dark" {
+        own = false
+        for i in 0..roles.len() { roles[i].light = roles[i].dark.clone() }
+    } else if look.mode == "light" {
+        own = false
+        let day: Option<Template> = if template.dark { try template_named("clean-eu", "") } else { .None }
+        if day is .Some(t) { roles = roles_of(t) }
+    }
+    [coloured(x, roles, own) for x in made]
+}
+
+priv fn flow_title(v: toml.Value) -> str { let t = (v.get_str("title") ?? "").trim().clone(); if t.is_empty() { as_words(v.get_str("name") ?? "") } else { t } }
+
+/// What the header and the legend need besides the drawing itself.
+priv const AROUND: f32 = 76.0
+
+/// The drawings of one flow: one, or as many parts as it takes to keep its letters readable on a page.
+priv fn flow_parts(v: toml.Value, doc: toml.Value, look: FlowLook, title: str, room: f32, page: f32) -> Vec<str> {
+    let f = Drawn { doc: doc.clone(), v: v.clone(), steps: steps_of(v), look: look.clone() }
+    f.wires = wires_of(f.steps)
+    let wide = if look.width > 0.0 { look.width } else { room }
+    // One that is told to go to the right, or how high it is, keeps what it asks for.
+    let high = if look.height > 0.0 { look.height } else if look.direction == "lr" { 0.0 } else { page }
+    let first = if !look.direction.is_empty() { look.direction == "lr" } else { look.height > 0.0 && look.width == 0.0 }
+    let details: Vec<str> = if !look.detail.is_empty() { [look.detail.clone()] } else if f.steps.len() <= 8 { ["full", "normal", "compact"] } else { ["normal", "compact"] }
+    let best: Vec<str> = []
+    for detail in details {
+        let count: u64 = 1
+        let right = first
+        let made = f.drawn(detail, 1, right, room)
+        if made.len() == 0 { return [] }
+        // Many steps beside each other: to the right, when that is narrower.
+        if look.direction.is_empty() && !right && drawn_size(made[0]).0 > WIDE {
+            let other = f.drawn(detail, 1, true, room)
+            if other.len() > 0 && drawn_size(other[0]).0 < drawn_size(made[0]).0 { right = true; made = other }
+        }
+        let tall = highest(made, wide)
+        if high > 0.0 && tall > high - AROUND && !(right && look.height == 0.0) {
+            count = std.num.max(std.f32.ceil(tall / std.num.max(high - AROUND, 60.0)).to_u64(), 2)
+            let most = if look.parts > 0 { std.num.min(look.parts, f.steps.len()) } else { f.steps.len() }
+            for _ in 0..6u64 {
+                count = std.num.clamp(count, 1, std.num.max(most, 1))
+                made = f.drawn(detail, count, right, room)
+                if highest(made, wide) <= high - AROUND || count >= most { break }
+                count += 1
+            }
+        }
+        best = made.clone()
+        if look.parts == 0 || highest(made, wide) <= high - AROUND || high == 0.0 { break }
+    }
+    let out: Vec<str> = []
+    for i in 0..best.len() {
+        let side = if best.len() > 1 { "part ${i + 1} of ${best.len()}" } else { "" }
+        out.push(framed(best[i], if look.header { title.clone() } else { "" }, side, if look.legend && i + 1 == best.len() { f.legend() } else { [] }, look))
+    }
+    out
+}
+
+/// The highest of some drawings, when each is not wider than `wide`.
+priv fn highest(all: Vec<str>, wide: f32) -> f32 {
+    let out: f32 = 0.0
+    for x in all { let (w, h) = drawn_size(x); out = std.num.max(out, h * std.num.min(1.0, wide / std.num.max(w, 1.0))) }
+    out
+}
+
+priv fn drawn_size(svg: str) -> (f32, f32) {
+    let at = svg.find("viewBox=\"") catch { _ => return (0.0, 0.0) }
+    let all = numbers_in(svg[at + 9..svg.find_from("\"", at + 9) ?? svg.len()])
+    if all.len() == 4 { (all[2], all[3]) } else { (0.0, 0.0) }
+}
+
+/// A flow on its way to a drawing.
+pub struct Drawn { pub doc: toml.Value, pub v: toml.Value, pub steps: Vec<Step>, pub wires: Vec<Wire> = [], pub look: FlowLook }
+
+/// The flow in `count` drawings.
+pub fn Drawn.drawn(f: Drawn, detail: str, count: u64, right: bool, room: f32) -> Vec<str> {
+    let part_of = f.shared_out(count)
+    let out: Vec<str> = []
+    for p in 0..count {
+        let chart = f.chart(detail, part_of, p, count)
+        if right { chart = chart.replace("flowchart TD", "flowchart LR") }
+        if draw_mermaid(chart, room) is .Some(svg) { out.push(svg.clone()) } else { return [] }
+    }
+    out
+}
+
+/// In which part each step is: in the order in which they run, and what cleans up at the end.
+pub fn Drawn.shared_out(f: Drawn, count: u64) -> Vec<u64> {
+    let n = f.steps.len()
+    let level: Vec<u64> = [0u64 for _ in 0..n]
+    for _ in 0..n {
+        let moved = false
+        for w in f.wires { if level[w.b] < level[w.a] + 1 && level[w.a] + 1 < n { level[w.b] = level[w.a] + 1; moved = true } }
+        if !moved { break }
+    }
+    let order: Vec<(u64, u64)> = [(if is_clean(f.steps[i]) { n + level[i] } else { level[i] }, i) for i in 0..n]
+    order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let out: Vec<u64> = [0u64 for _ in 0..n]
+    for k in 0..n { out[order[k].1] = k * count / n }
+    out
+}
+
+/// Which colours and lines there are, and what they mean.
+pub fn Drawn.legend(f: Drawn) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let has: Set<str> = Set.new()
+    for s in f.steps { let _ = has.insert(look_of(s)) }
+    for (look, ink, words) in [("call", accent(0), "call"), ("pick", accent(2), "choice"), ("inner", accent(1), "flow inside"), ("other", MUTED, "step"), ("clean", accent(3), "clean up")] {
+        if has.contains(look) { out.push((ink.clone(), words.clone())) }
+    }
+    out
+}
+
+priv fn look_of(s: Step) -> str {
+    if is_clean(s) { return "clean" }
+    match s.kind { "call" => "call", "branch" | "join" => "pick", "foreach" | "flow" | "loop" => "inner", _ => "other" }
+}
+
+/// A drawing with its title above it and what the colours mean below it.
+priv fn framed(svg: str, title: str, side: str, legend: Vec<(str, str)>, look: FlowLook) -> str {
+    let (iw, ih) = drawn_size(svg)
+    let open = svg.find(">") ?? 0
+    let inner = svg[open + 1..svg.rfind("</svg>") ?? svg.len()]
+    let w = std.num.max(iw, 260.0)
+    let p = Pen {}
+    let y: f32 = 0.0
+    if !title.is_empty() || !side.is_empty() {
+        y = 6.0
+        for l in in_lines(title, 14.0, w - 40.0 - wide(side, 10.5)) { y += 17.0; p.words(20.0, y, 14.0, INK, " font-weight=\"700\"", l) }
+        if !side.is_empty() { p.words(w - 20.0, 23.0, 10.5, MUTED, " text-anchor=\"end\"", side) }
+        y += 9.0
+        p.rule((20.0, y), (w - 20.0, y), LINE, 1.0)
+    }
+    p.out.push_str("<g transform=\"translate(${n2((w - iw) / 2.0)} ${n2(y)})\">$inner</g>")
+    y += ih
+    if legend.len() > 0 {
+        p.rule((20.0, y), (w - 20.0, y), LINE, 1.0)
+        y += 17.0
+        let x: f32 = 20.0
+        for (ink, words) in legend {
+            let long = 24.0 + wide(words, 10.5)
+            if x + long > w - 12.0 && x > 20.0 { x = 20.0; y += 17.0 }
+            p.box(x, y - 8.5, 15.0, 10.0, 2.5, CARD, ink)
+            p.words(x + 20.0, y, 10.5, MUTED, "", words)
+            x += long + 12.0
+        }
+        y += 12.0
+    }
+    let whole = Pen {}
+    if !look.mode.is_empty() { whole.box(0.0, 0.0, w, y, 0.0, PAGE, "none") }
+    whole.out.push_bytes(p.out)
+    let scale: f32 = 1.0
+    if look.width > 0.0 { scale = std.num.min(scale, look.width / w) }
+    if look.height > 0.0 { scale = std.num.min(scale, look.height / y) }
+    let out = whole.svg(w, y, scale)
+    if look.font.is_empty() { return out }
+    let font = figure_font(look.font) catch { _ => return out }
+    let family = "font-family=\"${font.name}, ${font.fallback}\""
+    out.replace("font-family=\"sans-serif\"", family).replace("font-family=\"Liberation Sans, Helvetica, Arial, sans-serif\"", family)
+}
+
+/// A flow as JSON, the form in which services send it, as the same value.
+priv fn flow_from_json(text: str) -> Option<toml.Value> {
+    let v: Option<toml.Value> = try json_value(std.json.Cursor.new(std.bytes.of_str(text).view_of()), 0)
+    v
+}
+
+priv fn json_value(c: std.json.Cursor, depth: u64) -> toml.Value fails { std.json.Bad } {
+    match c.kind()? {
+        .Object => {
+            let all: Vec<toml.Entry> = []
+            let at = c
+            while at.next_field()? is .Some(f) { if f.value.kind()? != .Null && depth < 40 { all.push(toml.Entry { key: f.key_str()?, value: json_value(f.value, depth + 1)? }) } }
+            .Table { entries: all }
+        },
+        .Array => {
+            let all: Vec<toml.Value> = []
+            let at = c
+            while at.next_elem()? is .Some(x) { if depth < 40 { all.push(json_value(x, depth + 1)?) } }
+            .Array { items: all }
+        },
+        .Bool => .Bool { v: c.as_bool()? },
+        .Number => { let n: Option<i64> = try c.as_i64(); if n is .Some(v) { .Int { v } } else { .Float { v: c.as_f64()? } } },
+        .Null => .Str { v: "" },
+        .Str => .Str { v: c.as_str()? },
+    }
+}

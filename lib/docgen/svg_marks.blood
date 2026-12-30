@@ -665,16 +665,24 @@ pub fn Paper.picture(mut p: Paper, bytes: Vec<u8>, most: u64) -> Option<(u64, f3
     let kind = mime_of(bytes)
     let .Some(h) = image.probe(bytes, image.Caps { max_pixels: 100_000_000 }) else { return .None }
     let (w, high) = (h.w.to_u64(), h.h.to_u64())
-    if kind == "image/jpeg" && w <= most && h.channels == 3 { return .Some((p.pdf.image(.Jpeg { data: bytes.clone() }, w, high), w.to_f32(), high.to_f32())) }
-    let made: Option<(pdf_writer.Image, u64, u64)> = try as_pixels(bytes, w, high, most, kind)
-    let .Some((picture, a, b)) = made else { return .None }
-    .Some((p.pdf.image(picture.clone(), a, b), w.to_f32(), high.to_f32()))
+    if kind == "image/jpeg" && w <= most && h.channels == 3 && p.quality is .None { return .Some((p.pdf.image(.Jpeg { data: bytes.clone() }, w, high), w.to_f32(), high.to_f32())) }
+    let made: Option<(pdf_writer.Image, u64, u64)> = try as_pixels(bytes, w, high, most, kind, p.quality)
+    let .Some((picture, a, b)) = move made else { return .None }
+    .Some((p.pdf.image(move picture, a, b), w.to_f32(), high.to_f32()))
 }
 
-priv fn as_pixels(bytes: Vec<u8>, w: u64, h: u64, most: u64, kind: str) -> (pdf_writer.Image, u64, u64) fails { image.Error } {
+priv fn as_pixels(bytes: Vec<u8>, w: u64, h: u64, most: u64, kind: str, quality: Option<f64>) -> (pdf_writer.Image, u64, u64) fails { image.Error } {
     let p = image.decode(bytes, image.Caps { max_pixels: 100_000_000 })?
     let (a, b) = (w, h)
     if w > most { a = most; b = std.num.max(h * most / w, 1); p = image.resample(p, a.to_u32(), b.to_u32(), .Lanczos)? }
+    if quality is .Some(q) && q < 0.999 {
+        let (few, clear) = colours_in(p)
+        if !clear && (kind == "image/jpeg" || !few) {
+            let data = image.jpeg_encode(p, percent_of(q))?
+            // Written again it is larger now and then: then it stays.
+            return (.Jpeg { data: if kind == "image/jpeg" && a == w && data.len() > bytes.len() { bytes.clone() } else { data } }, a, b)
+        }
+    }
     if kind == "image/jpeg" { return (.Jpeg { data: image.jpeg_encode(p, 88)? }, a, b) }
-    (.Pixels { data: p.pixels.clone() }, a, b)
+    (.Pixels { data: std.mem.take(mut p.pixels) }, a, b)
 }

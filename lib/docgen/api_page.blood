@@ -1,16 +1,16 @@
 /// `!!oschema_api`: the contract of a service as tables.
 namespace docgen
 
-priv fn api_pages(args: Args, page: str, around: Around) -> Vec<Extra> needs { std.sys.Fs } fails { Trouble } {
+priv fn api_pages(args: Args, page: str, mut around: Around, mut warnings: Vec<str>) -> Vec<Extra> needs { std.sys.Fs, Elsewhere } fails { Trouble } {
     args.only(["path", "url", "name", "order", "domains", "branch"])?
-    let root = source_of(args, page, around)?
+    let root = source_of(args, page, mut around, mut warnings)?
     let name = or(args.get("name").trim(), "API reference")
     let s = oschema.load_draft(root, "service", []) catch {
         oschema.Wrong { file, line, what, .. } => fail Trouble { text: "$file:$line: $what" },
         std.sys.IoError { .. } => fail Trouble { text: "cannot read $root" },
         std.Malformed { .. } => fail Trouble { text: "a schema in $root is not UTF-8" },
     }
-    let order = chosen(args, [d.name.clone() for d in s.domains])?
+    let order = chosen(args, [d.name.clone() for d in s.domains], mut warnings)?
     let folder = chapter(page, name)?
     let count: u64 = 0
     for d in s.domains { for m in d.methods { if !m.made { count += 1 } } }

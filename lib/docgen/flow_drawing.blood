@@ -8,11 +8,14 @@ pub service Elsewhere {
     fn convert(text: str, was: str, wanted: str) -> str fails { Trouble };
     /// The files of a report on the forge: path and text, pages and charts.
     fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble };
+    /// Clones a repo into a folder that is not there yet, or pulls the one that is. No branch: the one of the server.
+    fn fetch_repo(url: str, branch: str, folder: str, fresh: bool) fails { Trouble };
 }
 /// When there is nobody to ask.
 pub layer Elsewhere.Nobody: Elsewhere {
     fn convert(text: str, was: str, wanted: str) -> str fails { Trouble } { fail Trouble { text: "hero_reflex does not answer" } }
     fn forge_report(ask: ForgeAsk) -> Vec<(str, str)> fails { Trouble } { fail Trouble { text: "hero_forge_api_server does not answer" } }
+    fn fetch_repo(url: str, branch: str, folder: str, fresh: bool) fails { Trouble } { fail Trouble { text: "hero_system_sal does not answer" } }
 }
 
 priv struct Step { id: str, kind: str, phase: str, v: toml.Value }
@@ -33,7 +36,8 @@ priv fn without_head(text: str) -> str {
 }
 
 priv fn read_flow(text: str) -> Option<toml.Value> {
-    let v = toml.parse(without_head(text)) catch { _ => return .None }
+    let body = without_head(text)
+    let v: toml.Value = if body.trim().starts_with("{") { flow_from_json(body) ?? toml.Value.Table { entries: [] } } else { toml.parse(body) catch { _ => return .None } }
     if (v.get_str("name") ?? "").is_empty() && v.get_array("steps") is .None { return .None }
     .Some(v)
 }
@@ -197,37 +201,77 @@ priv fn what_of(s: Step) -> (str, str) {
 
 priv fn is_clean(s: Step) -> bool { !s.phase.is_empty() }
 
-/// The flow as the text of a chart. Nothing when it is not a flow.
+/// The flow as the text of one chart. Nothing when it is not a flow.
 pub fn flow_chart(text: str) -> Option<str> {
     let .Some(v) = read_flow(text) else { return .None }
-    let steps = steps_of(v)
-    let wires = wires_of(steps)
-    let out = "flowchart TD\nclassDef call fill:$CARD,stroke:${accent(0)}\nclassDef pick fill:$CARD,stroke:${accent(2)}\nclassDef inner fill:$CARD,stroke:${accent(1)}\nclassDef other fill:$CARD,stroke:$MUTED\nclassDef clean fill:$CARD,stroke:${accent(3)}\nclassDef ends fill:$SURFACE,stroke:$LINE\n"
-    let ins = std.text.join([x.get_str("name") ?? "" for x in v.get_array("inputs") ?? []], ", ")
-    let outs = std.text.join([x.get_str("name") ?? "" for x in v.get_array("outputs") ?? []], ", ")
-    out.push("first([\"Start<br/>${if ins.is_empty() { "no inputs" } else { label_lines("in: $ins", 3) }}\"]):::ends\n")
-    for i in 0..steps.len() {
-        let s = steps[i].clone()
-        let title = (s.v.get_str("label") ?? "").trim().clone()
-        let (what, more) = what_of(s)
-        let words = "${label_lines(if title.is_empty() { as_words(s.id) } else { title }, 2)}<br/>${label_lines(what, 3)}${if more.is_empty() { "" } else { "<br/>${label_lines(more, 2)}" }}"
-        let (open, shut, look) = match s.kind { "call" => ("[", "]", "call"), "branch" | "join" => ("{{", "}}", "pick"), "foreach" | "flow" | "loop" => ("[[", "]]", "inner"), _ => ("[", "]", "other") }
-        out.push("n$i$open\"$words\"$shut:::${if s.phase.is_empty() { look } else { "clean" }}\n")
+    let f = Drawn { doc: v.clone(), v: v.clone(), steps: steps_of(v), look: FlowLook {} }
+    f.wires = wires_of(f.steps)
+    .Some(f.chart("normal", f.shared_out(1), 0, 1))
+}
+
+/// `A`, `B`, ... for a step whose line goes on in another part.
+priv fn letter(n: u64) -> str { let s = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[n % 26..n % 26 + 1].clone(); if n < 26 { s } else { "$s${n / 26}" } }
+
+/// What a box says: as much as `detail` wants.
+pub fn Drawn.words(f: Drawn, s: Step, detail: str) -> str {
+    let title = (s.v.get_str("label") ?? "").trim().clone()
+    let (what, more) = what_of(s)
+    let small = detail == "compact"
+    let out: Vec<str> = [label_lines(if title.is_empty() { as_words(s.id) } else { title }, if small { 1 } else { 2 }), label_lines(what, if small { 1 } else { 3 })]
+    if !more.is_empty() && !small { out.push(label_lines(more, 2)) }
+    if detail == "full" {
+        let about = value_line(s.v, "description")
+        if !about.is_empty() { out.push(label_lines(about, 2)) }
+        let body = value_line(s.v, "body")
+        for x in f.doc.get_array("subflows") ?? [] {
+            if body.is_empty() || (x.get_str("name") ?? "") != body { continue }
+            let names = std.text.join([as_words(i.id) for i in steps_of(x)], " → ")
+            if !names.is_empty() { out.push(label_lines(names, 2)) }
+        }
     }
-    out.push("last([\"End${if outs.is_empty() { "" } else { "<br/>${label_lines("out: $outs", 3)}" }}\"]):::ends\n")
+    std.text.join(out, "<br/>")
+}
+
+/// One part of the flow as the text of a chart. A line to another part ends in a letter, and begins again there.
+pub fn Drawn.chart(f: Drawn, detail: str, part_of: Vec<u64>, p: u64, count: u64) -> str {
+    let steps = f.steps
+    let out = "flowchart TD\nclassDef call fill:$CARD,stroke:${accent(0)}\nclassDef pick fill:$CARD,stroke:${accent(2)}\nclassDef inner fill:$CARD,stroke:${accent(1)}\nclassDef other fill:$CARD,stroke:$MUTED\nclassDef clean fill:$CARD,stroke:${accent(3)}\nclassDef ends fill:$SURFACE,stroke:$LINE\n"
+    let ins = std.text.join([x.get_str("name") ?? "" for x in f.v.get_array("inputs") ?? []], ", ")
+    let outs = std.text.join([x.get_str("name") ?? "" for x in f.v.get_array("outputs") ?? []], ", ")
+    let (start, end) = (f.look.terminals && p == 0, f.look.terminals && p + 1 == count)
+    if start || steps.len() == 0 { out.push("first([\"Start<br/>${if ins.is_empty() { "no inputs" } else { label_lines("in: $ins", 3) }}\"]):::ends\n") }
+    for i in 0..steps.len() {
+        if part_of[i] != p { continue }
+        let (open, shut) = match steps[i].kind { "branch" | "join" => ("{{", "}}"), "foreach" | "flow" | "loop" => ("[[", "]]"), _ => ("[", "]") }
+        out.push("n$i$open\"${f.words(steps[i], detail)}\"$shut:::${look_of(steps[i])}\n")
+    }
+    if end || steps.len() == 0 { out.push("last([\"End${if outs.is_empty() { "" } else { "<br/>${label_lines("out: $outs", 3)}" }}\"]):::ends\n") }
     // Steps for when something failed, and for the end, hang below the end.
-    let kept = wires.filter { w => !(is_clean(steps[w.b]) && !is_clean(steps[w.a])) }
+    let kept = f.wires.filter { w => !(is_clean(steps[w.b]) && !is_clean(steps[w.a])) }
+    let far: Vec<u64> = []
+    let shown: Set<str> = Set.new()
     for w in kept {
         if w.label.is_empty() && goes_round(kept, w.a, w.b, steps.len()) { continue }
-        out.push("n${w.a} ${if w.why == .Failed { "-.->" } else { "-->" }}${if w.label.is_empty() { "" } else { "|\"${w.label.replace("\"", "'")}\"|" }} n${w.b}\n")
+        let (a, b) = (part_of[w.a], part_of[w.b])
+        if a != b && !far.contains(w.a) { far.push(w.a) }
+        if a != p && b != p { continue }
+        let line = "${if w.why == .Failed { "-.->" } else { "-->" }}${if w.label.is_empty() { "" } else { "|\"${w.label.replace("\"", "'")}\"|" }}"
+        if a == b { out.push("n${w.a} $line n${w.b}\n"); continue }
+        // Both ends of a cut line have the letter of the step it comes from.
+        let other = if a == p { b } else { a }
+        let nr = for k in 0..far.len() { if far[k] == w.a { break k } } else { 0 }
+        let mark = "${if a == p { "to" } else { "of" }}${w.a}x$other"
+        if shown.insert(mark.clone()) { out.push("$mark((\"${letter(nr)}<br/>part ${other + 1}\")):::ends\n") }
+        out.push(if a == p { "n${w.a} $line $mark\n" } else { "$mark $line n${w.b}\n" })
     }
     for i in 0..steps.len() {
+        if part_of[i] != p { continue }
         let (before, next) = (false, false)
         for w in kept { if w.b == i { before = true }; if w.a == i { next = true } }
-        if is_clean(steps[i]) { if !before { out.push("last -.->|\"${if steps[i].phase == "fail" { "on failure" } else { "finally" }}\"| n$i\n") }; continue }
-        if !before { out.push("first --> n$i\n") }
-        if !next { out.push("n$i --> last\n") }
+        if is_clean(steps[i]) { if !before && end { out.push("last -.->|\"${if steps[i].phase == "fail" { "on failure" } else { "finally" }}\"| n$i\n") }; continue }
+        if !before && start { out.push("first --> n$i\n") }
+        if !next && end { out.push("n$i --> last\n") }
     }
     if steps.len() == 0 { out.push("first --> last\n") }
-    .Some(out)
+    out
 }

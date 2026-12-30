@@ -65,9 +65,10 @@ gen: ## Write the gen/ folders from their schemas, with the generator of ../bloo
 	@$(OSCHEMA)/target/bin/oschema gen $(GEN_DEBUG)
 	@$(OSCHEMA)/target/bin/oschema gen $(GEN_HTTP)
 
-calls: ## The calls of docgen_live again, from ../hero_reflex and ../hero_forge_client
+calls: ## The calls of docgen_live again, from ../hero_reflex, ../hero_forge_client and ../hero_system_sal
 	@scripts/calls.py lib/docgen_live/gen/reflex.blood reflex hero_reflex/services/hero_reflex/oschemas hero_reflex define:flow_convert
 	@scripts/calls.py lib/docgen_live/gen/forge_report.blood forge_report hero_forge_client/services/hero_forge_api/oschemas hero_forge_api_server report:report_md
+	@scripts/calls.py lib/docgen_live/gen/git.blood sal_git hero_system_sal/services/hero_system_sal/oschemas hero_system_sal git:repo_clone,pull
 
 docgen-assets: ## Pack the fonts, style sheets and scripts of books again, from ../hero_doc_generator
 	@scripts/pack_assets.py

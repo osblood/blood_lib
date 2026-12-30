@@ -50,14 +50,22 @@ priv const ON_ACCENT: str = "#0a0b08"
 priv fn accent(i: u64) -> str { hex_of(10, 11, (ACCENT_AT + i % 6).to_u8()) }
 
 /// The drawing as SVG. Nothing when the text is not understood: then the page shows the text.
-pub fn draw(name: str, text: str, template: Template, themed: bool) -> Vec<str> needs { std.sys.Fs } {
+pub fn draw(name: str, text: str, template: Template, themed: bool) -> Vec<str> needs { std.sys.Fs } { draw_within(name, text, template, themed, 0.0) }
+
+/// The same for paper: a flow that is higher than a page comes in parts.
+pub fn draw_on_paper(name: str, text: str, template: Template) -> Vec<str> needs { std.sys.Fs } {
+    let high = page_size(template.page).1 - millimetres(template.top, 25.0) - millimetres(template.bottom, 25.0)
+    draw_within(name, text, template, false, std.num.max(high, 60.0) * 96.0 / 25.4 - 40.0)
+}
+
+priv fn draw_within(name: str, text: str, template: Template, themed: bool, page: f32) -> Vec<str> needs { std.sys.Fs } {
     if name == "oschema_diagram" { return [coloured(x, roles_of(template), themed) for x in draw_schema(text)] }
+    if name == "tomlflow" { return draw_flow(text, template, themed, page) }
     let made: Option<str> = match name {
         "mermaid" => draw_mermaid(text, width_of(template)),
         "kanban" => draw_board(text, width_of(template)),
         "mindmap" => draw_mindmap(text, width_of(template)),
         "chart" => draw_chart(text),
-        "tomlflow" => draw_flow(text, width_of(template)),
         _ => .None,
     }
     let .Some(svg) = made else { return [] }
@@ -66,21 +74,6 @@ pub fn draw(name: str, text: str, template: Template, themed: bool) -> Vec<str> 
 
 /// More than this, and the letters of a flow are too small to read on a page.
 priv const WIDE: f32 = 1100.0
-
-/// A flow goes down the page. One with many steps beside each other goes to the right, when that is narrower.
-priv fn draw_flow(text: str, width: f32) -> Option<str> {
-    let .Some(chart) = flow_chart(text) else { return .None }
-    let .Some(down) = draw_mermaid(chart, width) else { return .None }
-    if drawn_width(down) <= WIDE { return .Some(down) }
-    let .Some(right) = draw_mermaid(chart.replace("flowchart TD", "flowchart LR"), width) else { return .Some(down) }
-    .Some(if drawn_width(right) < drawn_width(down) { right } else { down })
-}
-
-priv fn drawn_width(svg: str) -> f32 {
-    let at = svg.find("viewBox=\"") catch { _ => return 0.0 }
-    let all = numbers_in(svg[at + 9..svg.find_from("\"", at + 9) ?? svg.len()])
-    if all.len() == 4 { all[2] } else { 0.0 }
-}
 
 /// How wide the text of a page is, in pixels.
 priv fn width_of(t: Template) -> f32 { std.num.max(page_size(t.page).0 - millimetres(t.left, 25.0) - millimetres(t.right, 25.0), 40.0) * 96.0 / 25.4 }

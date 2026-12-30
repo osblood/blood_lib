@@ -1,4 +1,4 @@
-/// `docgen_live`: what a book asks of the services that run: forms of flows of hero_reflex, reports of hero_forge_api.
+/// `docgen_live`: what a book asks of the services that run: forms of flows of hero_reflex, reports of hero_forge_api, repos of hero_system_sal.
 Package {
     name: "docgen_live"
     deps: [

@@ -1,0 +1,164 @@
+/// `hdocs2 fix`: gives the files and folders of a book names without blanks, capitals and signs, and leads the links
+/// in its pages to them. A build never does this.
+namespace docgen
+
+pub struct NameFixes {
+    /// From and to, below the folder of the book, a folder after what is in it.
+    pub renames: Vec<(str, str)> = []
+    /// How many links were led to a new name.
+    pub links: u64 = 0
+    pub pages: Vec<str> = []
+}
+
+/// Files that something else than a page asks for by their exact name.
+priv const KEEP: [str; 19] = ["toml", "yaml", "yml", "json", "lock", "css", "scss", "less", "ttf", "otf", "woff", "woff2", "eot", "html", "htm", "tmpl", "hbs", "j2", "oschema"]
+priv const CODE_FILES: [str; 10] = ["Cargo.toml", "Cargo.lock", "package.json", "go.mod", "pyproject.toml", "setup.py", "build.gradle", "pom.xml", "CMakeLists.txt", "Makefile"]
+priv const CODE_ENDS: [str; 22] = ["rs", "go", "py", "js", "mjs", "ts", "jsx", "tsx", "java", "c", "h", "cpp", "hpp", "cc", "rb", "php", "swift", "kt", "scala", "vy", "sol", "blood"]
+
+/// With `dry` it only says what it would do.
+pub fn fix_names(folder: str, dry: bool) -> NameFixes needs { std.sys.Fs } fails { Trouble } {
+    if is_there("$folder/.git") { fail Trouble { text: "$folder is a repo, not a book: nothing is renamed" } }
+    no_code(folder, 0)?
+    let out = NameFixes {}
+    // From the whole old path to the whole new one, of all that is in the book.
+    let now: Map<str, str> = Map.new()
+    let steps: Vec<(str, str)> = []
+    plan(folder, folder, folder, mut now, mut steps)
+    for (a, b) in steps { out.renames.push((below(a, folder), below(b, folder))) }
+    let written: Vec<(str, str)> = []
+    for (old, new) in now.entries() {
+        if !is_markdown(old) || !is_file(old) { continue }
+        let text = std.sys.Fs.read_text(old) catch { _ => fail Trouble { text: "cannot read $old" } }
+        let (fixed, n) = with_new_links(text, folder_of(old), folder_of(new), now)
+        if n > 0 { out.links += n; out.pages.push(below(new, folder)); written.push((new.clone(), fixed)) }
+    }
+    out.pages.sort_by { a, b => std.text.cmp(a, b) }
+    if dry { return out }
+    for (a, b) in steps { std.sys.Fs.rename(a, b) catch { e => fail trouble_io(a, e) } }
+    for (path, text) in written { std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => fail trouble_io(path, e) } }
+    out
+}
+
+/// Renaming files in a tree of code breaks it.
+priv fn no_code(dir: str, depth: u64) needs { std.sys.Fs } fails { Trouble } {
+    if depth > 8 { return }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if is_hidden_name(e.name) { continue }
+        let path = "$dir/${e.name}"
+        let is_code = is_one_of(e.name, CODE_FILES) || is_one_of(e.name, ["node_modules", "target"])
+        if leads_to_folder(e, path) && !is_code { no_code(path, depth + 1)?; continue }
+        if is_code || is_one_of(ext_of(e.name), CODE_ENDS) { fail Trouble { text: "$path is code, so this is not only a book: nothing is renamed" } }
+    }
+}
+
+priv fn is_hidden_name(name: str) -> bool { name.starts_with(".") || name.starts_with("_") }
+
+/// What is in `dir`, which will be `new`. In `steps` a folder comes after what is in it, so that each path is still
+/// right when its turn comes.
+priv fn plan(root: str, dir: str, new: str, mut now: Map<str, str>, mut steps: Vec<(str, str)>) needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    all.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let taken: Vec<str> = [e.name.clone() for e in all]
+    let mine: Vec<(str, str)> = []
+    for e in all {
+        let name = e.name.clone()
+        let path = "$dir/$name"
+        let folder = leads_to_folder(e, path)
+        if is_hidden_name(name) || folder && dir == root && is_one_of(name, ["instructions", "research", "templates"]) { continue }
+        let end = ext_of(name)
+        let wanted = if folder { name_fix(name) } else if is_one_of(end, KEEP) { name.clone() } else if is_markdown(name) { "${name_fix(stem_of(name))}.$end" } else { name_fix(name) }
+        if wanted.is_empty() || wanted.starts_with(".") { wanted = name.clone() }
+        if wanted != name && taken.contains(wanted) {
+            let (stem, tail) = if folder || end.is_empty() { (wanted.clone(), "") } else { (stem_of(wanted), ".$end") }
+            let n: u64 = 2
+            while taken.contains("${stem}_$n$tail") { n += 1 }
+            wanted = "${stem}_$n$tail"
+        }
+        for i in 0..taken.len() { if taken[i] == name { taken[i] = wanted.clone() } }
+        now.insert(path.clone(), "$new/$wanted")
+        if folder { plan(root, path, "$new/$wanted", mut now, mut steps) }
+        if wanted != name { mine.push((path, "$dir/$wanted")) }
+    }
+    for m in mine { steps.push(m.clone()) }
+}
+
+/// The text of a page with its links to files of the book led to where those will be, and how many changed.
+priv fn with_new_links(text: str, was: str, will: str, now: Map<str, str>) -> (str, u64) {
+    let out: Vec<str> = []
+    let count: u64 = 0
+    let f = Fences {}
+    for line in lines_of(text) {
+        if f.hides(line) { out.push(line.to_owned()); continue }
+        let made = ""
+        let done: u64 = 0
+        for (from, to) in places_in(line) {
+            let target: str = line[from..to].clone()
+            let cut = std.num.min(target.find("#") ?? target.len(), target.find("?") ?? target.len())
+            let bare: str = target[..cut].clone()
+            let path = percent_free(bare)
+            if path.is_empty() || path.starts_with("/") || is_external(target) || target.starts_with("data:") { continue }
+            let old = std.path.normalize("$was/$path")
+            let new = now.get_cloned(old) ?? ""
+            if new.is_empty() {
+                // Written with other capitals than the file has.
+                for (a, b) in now.entries() { if std.text.lower(a) == std.text.lower(old) { new = b.clone() } }
+            }
+            if new.is_empty() { continue }
+            let there = "${way_to(will, new)}${target[cut..]}"
+            if there == target || new == old && std.path.normalize("$will/$path") == new { continue }
+            made.push(line[done..from])
+            made.push(there)
+            done = to
+            count += 1
+        }
+        made.push(line[done..])
+        // `<...>` is only needed around a blank.
+        out.push(made)
+    }
+    let all = std.text.join(out, "\n")
+    if text.ends_with("\n") { all.push("\n") }
+    (all, count)
+}
+
+/// Where in a line the targets of its links and pictures are.
+priv fn places_in(line: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let end = i
+        let from = i
+        let rest = line[i..]
+        if rest.starts_with("](") {
+            from = i + 2
+            if from < line.len() && line.byte(from) == '<' { from += 1; end = line.find_from(">", from) ?? line.len() }
+            else {
+                let deep: u64 = 0
+                end = from
+                while end < line.len() && !(line.byte(end) == ')' && deep == 0) { if line.byte(end) == '(' { deep += 1 } else if line.byte(end) == ')' { deep -= 1 }; end += 1 }
+                // A title behind it.
+                let title = line.find_from(" \"", from) ?? line.len()
+                if title < end { end = title }
+            }
+        } else {
+            for name in ["src=\"", "href=\"", "fallback=\""] { if rest.starts_with(name) { from = i + name.len(); end = line.find_from("\"", from) ?? line.len() } }
+            if i == 0 && rest.starts_with("[") && !rest.starts_with("[^") {
+                let at = rest.find("]: ") ?? rest.len()
+                if at < rest.len() { from = at + 3; end = line.find_from(" ", from) ?? line.len() }
+            }
+        }
+        if end > from && end <= line.len() { out.push((from, end)); i = end } else { i += 1; while i < line.len() && line.byte(i) >= 128 && line.byte(i) < 192 { i += 1 } }
+    }
+    out
+}
+
+/// The way from a folder to a file, with `..` where that is needed.
+priv fn way_to(folder: str, file: str) -> str {
+    let a = folder.split("/")
+    let b = file.split("/")
+    let same: u64 = 0
+    while same < a.len() && same + 1 < b.len() && a[same] == b[same] { same += 1 }
+    let out: Vec<str> = []
+    for _ in same..a.len() { out.push("..") }
+    for k in same..b.len() { out.push(b[k].clone()) }
+    std.text.join(out, "/")
+}

@@ -5,8 +5,83 @@ namespace docgen
 /// A PNG that is `scale` times as large as the drawing. Nothing when it cannot be made.
 pub fn Drawing.png(d: Drawing, paper: Paper, scale: f32) -> Option<Vec<u8>> {
     let .Some(p) = d.picture(paper, scale) else { return .None }
+    // Colours that run over into each other need them all.
+    if !d.marks.any({ m => m is .Shade { .. } }) { return .Some(flat_png(p)) }
     let png: Option<Vec<u8>> = try image.png_encode(p)
     png
+}
+
+/// A PNG with a list of 256 colours: a quarter of the bytes to keep and to pack. The colours that are used most are
+/// exact; the others, at the edges of letters, become the one that is nearest.
+priv fn flat_png(p: image.Image) -> Vec<u8> {
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let px = p.pixels.view_of()
+    let count: Map<u32, u64> = Map.new()
+    let last = std.bytes.load_u32_le(px, 0)
+    let run: u64 = 0
+    for i in 0..w * h {
+        let c = std.bytes.load_u32_le(px, i * 4)
+        if c == last { run += 1; continue }
+        count.insert(last, (count.get_cloned(last) ?? 0) + run)
+        last = c
+        run = 1
+    }
+    count.insert(last, (count.get_cloned(last) ?? 0) + run)
+    let all: Vec<(u32, u64)> = [(c, n) for (c, n) in count.entries()]
+    all.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    let many = std.num.min(all.len(), 256)
+    let nr: Map<u32, u8> = Map.new()
+    for i in 0..all.len() {
+        let best: u64 = i
+        if i >= many {
+            let least: i64 = 1 << 40
+            for k in 0..many { let far = apart(all[i].0, all[k].0); if far < least { least = far; best = k } }
+        }
+        nr.insert(all[i].0, best.to_u8())
+    }
+    let raw: Vec<u8> = Vec.filled(h * (w + 1), 0)
+    let seen = all[0].0
+    let its: u8 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let c = std.bytes.load_u32_le(px, (y * w + x) * 4)
+            if c != seen { seen = c; its = nr.get_cloned(c) ?? 0 }
+            raw[y * (w + 1) + 1 + x] = its
+        }
+    }
+    let colours: Vec<u8> = []
+    let clear: Vec<u8> = []
+    for k in 0..many { for s in 0..3u32 { colours.push(((all[k].0 >> (s * 8)) & 255).to_u8()) }; clear.push((all[k].0 >> 24).to_u8()) }
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let head: Vec<u8> = []
+    push_u32(mut head, p.w)
+    push_u32(mut head, p.h)
+    for b in [8u8, 3, 0, 0, 0] { head.push(b) }
+    chunk(mut out, "IHDR", head)
+    chunk(mut out, "PLTE", colours)
+    chunk(mut out, "tRNS", clear)
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 6))
+    chunk(mut out, "IEND", [])
+    out
+}
+
+/// How different two colours are. What is nearly clear has nearly no colour.
+@overflow(wrap)
+priv fn apart(a: u32, b: u32) -> i64 {
+    let (ca, cb) = ((a >> 24).to_i64(), (b >> 24).to_i64())
+    let sum = (ca - cb) * (ca - cb) * 3
+    for s in 0..3u32 { let d = ((a >> (s * 8)) & 255).to_i64() * ca / 255 - ((b >> (s * 8)) & 255).to_i64() * cb / 255; sum += d * d }
+    sum
+}
+
+priv fn push_u32(mut out: Vec<u8>, n: u32) { for s in [24u32, 16, 8, 0] { out.push(((n >> s) & 255).to_u8()) } }
+
+priv fn chunk(mut out: Vec<u8>, name: str, bytes: Vec<u8>) {
+    push_u32(mut out, bytes.len().to_u32())
+    let from = out.len()
+    for i in 0..4u64 { out.push(name.byte(i)) }
+    out.append_cloned(bytes)
+    push_u32(mut out, std.hash.crc32(out.view_of()[from..]))
 }
 
 /// The same as pixels, for a window.
@@ -44,10 +119,14 @@ pub fn Drawing.picture(d: Drawing, paper: Paper, scale: f32) -> Option<image.Ima
         }
     }
     out.push_str("</svg>")
-    let (w, h) = (std.num.clamp((d.w * scale).to_u64(), 1, 4000), std.num.clamp((d.h * scale).to_u64(), 1, 6000))
+    // A very large one is made smaller, and keeps its form.
+    let by = std.num.min(scale, std.num.min(4000.0 / std.num.max(d.w, 1.0), 6000.0 / std.num.max(d.h, 1.0)))
+    let (w, h) = (std.num.max((d.w * by).to_u64(), 1), std.num.max((d.h * by).to_u64(), 1))
     let made: Option<svg.Surface> = try svg.render(out.view_of(), w, h)
     let .Some(s) = made else { return .None }
-    .Some(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: s.pixels.clone() })
+    // Taken, not copied: a page of pixels is many megabytes.
+    let pixels = std.mem.take(mut s.pixels)
+    .Some(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels })
 }
 
 priv fn n3(x: f32) -> str { std.text.fmt_f64_fixed(x.to_f64(), 3) }
