@@ -53,6 +53,7 @@ poraui_spec() {
         *)              echo "" ;;
     esac
 }
+# Its openssl/ is of this Mac, put there by the build: it is not compared and not removed.
 # A library that lives with its program, in the lib/ of another repo beside this one. As it lies there; with its own branch.
 home_of() { case "$1" in mycelium_node) echo "$(cd "$from/.." && pwd)/blood_mycelium" ;; esac; }
 ensure_home() {
@@ -113,7 +114,7 @@ fill)
     touch "$lib/.from"
     mirrors=()
     for n in $names; do take "$n" "$lib/$n" "$rev"; done
-    [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only "${mirrors[@]}"
+    [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only --keep openssl "${mirrors[@]}"
     for d in "$lib"/*/; do n=$(basename "$d"); is_own "$n" || grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
     if [ -n "$rev" ]; then echo "$(here rev-parse "$rev") ${rev#origin/}"
     else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib)" ] || echo ' and changes')"; fi > "$lib/.from"
@@ -125,7 +126,7 @@ check)
         if [ -n "$home" ]; then
             ensure_home "$home"
             there=$(git -C "$home" ls-tree -r "HEAD:lib/$n" 2>/dev/null | awk '{print $3, $4}' | sort)
-            ours=$(cd "$lib/$n" 2>/dev/null && find . -type f | sed 's|^\./||' | while read -r f; do echo "$(git hash-object --no-filters "$f") $f"; done | sort) || true
+            ours=$(cd "$lib/$n" 2>/dev/null && find . -path ./openssl -prune -o -type f -print | sed 's|^\./||' | while read -r f; do echo "$(git hash-object --no-filters "$f") $f"; done | sort) || true
             [ -n "$there" ] && [ "$there" = "$ours" ] || { echo "lib/$n is not what $(basename "$home") has committed" >&2; exit 1; }
             continue
         fi

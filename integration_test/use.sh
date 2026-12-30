@@ -86,6 +86,8 @@ echo "// node" > ../blood_mycelium/lib/mycelium_node/package.blood; n init -q; n
 edit 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/mycelium_node"/'; m libs > /dev/null
 grep -q '// node' lib/mycelium_node/package.blood || bad "mycelium_node does not come from its repo"
 m libs-check > /dev/null || bad "libs-check does not take mycelium_node"
+mkdir -p lib/mycelium_node/openssl; touch lib/mycelium_node/openssl/x; m libs > /dev/null; m libs-check > /dev/null || bad "libs-check compares openssl/"
+[ -e lib/mycelium_node/openssl/x ] || bad "openssl/ is gone"
 m libs-pushed > /dev/null 2>&1 && bad "libs-pushed takes a mycelium_node that is not pushed"
 echo "// more" >> ../blood_mycelium/lib/mycelium_node/package.blood; m libs > /dev/null
 m libs-check > /dev/null 2>&1 && bad "libs-check takes a mycelium_node that is not committed"
