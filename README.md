@@ -6,8 +6,9 @@ The libraries that Blood programs share. One place, and no copies in other repos
 |---|---|
 | `rpcbin` | binary RPC: packing, server, client, sessions, live streams |
 | `command_line` | `--start`, `--stop`, `--list`, `--debug` and the others |
-| `store` | rows in SQLite, in the form of the Rust library |
+| `store` | rows in SQLite, in the form of the Rust library; and as a folder of OTOML files (`export`, `seed`, `apply`, `plan`), the same text as from Rust |
 | `oschema` | reads the `.oschema` files of a service |
+| `openrpc` | the OpenRPC document of an `.oschema`, with its intents, word for word as Rust makes it |
 | `pdf_writer` | makes PDF files, and reads the fonts for that |
 | `webrpc` | web pages over binary RPC |
 | `ui_debug`, `ui_debug_api` | see and use a window from a test or an agent |
@@ -27,12 +28,11 @@ Call it again to bring everything up to date. What you have not committed stays 
 
 ## Use it
 
-Copy `scripts/lib.mk` to your repo, name the libraries in `workspace.blood` as `lib/<name>`, and `include lib.mk`. `make` then takes them from `../blood_lib`, which `lab` clones when it is not there.
+Copy `scripts/lib.mk` to your repo, name the libraries in `workspace.blood` as `lib/<name>`, and `include lib.mk`. `make` then takes the newest of the branch from `../blood_lib`, which `lab` clones when it is not there.
 
 ```bash
 make build                             # with blood_lib as it lies there
 make build LIB_BRANCH=development      # lab puts it on that branch first
-make build LIB_REV=pinned              # the commit this repo was pushed with
 scripts/new_window.sh FOLDER NAME      # a new program with a window
 ```
 

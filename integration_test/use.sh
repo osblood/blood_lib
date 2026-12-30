@@ -32,7 +32,7 @@ m libs
 grep -q '// more' lib/rpcbin/proto.blood && [ -e lib/rpcbin/extra.blood ] || bad "a change does not come in"
 grep -q 'and changes' lib/.from || bad "lib/.from does not name the changes"
 m libs-check > /dev/null 2>&1 && bad "libs-check takes what is not committed"
-m libs-pin > /dev/null 2>&1 && bad "libs-pin takes what is not committed"
+m libs-pushed > /dev/null 2>&1 && bad "libs-pushed takes what is not committed"
 # One new file, and nothing else; and a library that is not committed at all.
 g checkout -q -- lib; m libs
 m libs-check > /dev/null 2>&1 && bad "libs-check does not see a new file"
@@ -40,11 +40,6 @@ g rm -rq --cached lib/rpcbin; g -c user.name=test -c user.email=test@localhost c
 m libs-check > /dev/null 2>&1 && bad "libs-check takes a library that is not committed"
 g reset -q --mixed "$first"
 echo "// more" >> ../blood_lib/lib/rpcbin/proto.blood; m libs
-# A commit, whatever lies there.
-m libs LIB_REV="$first"
-! grep -q '// more' lib/rpcbin/proto.blood && [ ! -e lib/rpcbin/extra.blood ] || bad "LIB_REV takes the changes"
-echo "$first" > lib.rev; m libs LIB_REV=pinned
-[ "$(cat lib/.from)" = "$first" ] || bad "pinned gave $(cat lib/.from)"
 # What is not used any more goes away; what is not there is named.
 g checkout -q -- lib; g clean -fdq lib
 edit 's/, "lib\/command_line"//'; m libs
@@ -64,15 +59,23 @@ rm -rf lib/ours lib.own; edit 's/, "lib\/ours"//'
 # A lib/ that somebody made is never written over.
 rm -rf lib; mkdir -p lib/mine; touch lib/mine/x
 m libs > /dev/null 2>&1 && bad "it wrote over a lib/ of ours"; [ -e lib/mine/x ] || bad "a file is lost"
-# What is newer on the Forge comes in by itself. Not over open work, not with LIB_NEWEST=0, not with LIB_REV.
+# What is newer on the Forge comes in by itself. Not over open work, not with LIB_NEWEST=0.
 rm -rf lib; git clone -q --bare ../blood_lib ../forge.git; branch=$(g branch --show-current)
 g remote set-url origin "$at/forge.git"; g fetch -q; g branch -q -u "origin/$branch"
 git clone -q ../forge.git ../other; o() { git -C ../other -c user.name=test -c user.email=test@localhost "$@"; }
 newer() { echo "// $1" >> ../other/lib/rpcbin/proto.blood; o commit -qam "$1"; o push -q; }
 has() { grep -q "// $1" lib/rpcbin/proto.blood; }
 newer one; m libs LIB_NEWEST=0; ! has one || bad "LIB_NEWEST=0 took it"
-m libs LIB_REV="$first"; ! has one || bad "LIB_REV took it"
 m libs LIB_NEWEST=1 > /dev/null; has one || bad "the newest is not taken"
+# A repo on main gets main of blood_lib, the newest, and the checkout there stays where it is. The other levels too.
+git init -q -b main .
+o checkout -q -b main; newer level_main 2>/dev/null || o push -qu origin main; o checkout -q "$branch"
+m libs LIB_NEWEST=1 > /dev/null; has level_main || bad "a repo on main does not get main"
+[[ $(cat lib/.from) == *" main" ]] && [ "$(g branch --show-current)" = "$branch" ] || bad "lib/.from says $(cat lib/.from)"
+m libs-check > /dev/null || bad "libs-check does not compare with main"
+git checkout -q -b integration
+[ "$branch" = integration ] || { out=$(m libs 2>&1); [[ $out == *"no branch integration yet"* ]] && ! has level_main || bad "no integration: $out"; }
+rm -rf .git
 newer two; echo "// open" >> ../blood_lib/README.md
 out=$(m libs LIB_NEWEST=1 2>&1); [[ $out == *"1 commits behind"* ]] && ! has two || bad "over open work: $out"
 g checkout -q -- README.md; g remote set-url origin "$at/nowhere.git"

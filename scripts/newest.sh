@@ -3,6 +3,7 @@
 #   newest.sh FOLDER
 # Only a plain step forward on the branch it is on, and only when nothing is open there. Else it says that
 # there is something newer, and changes nothing. No network, or no Forge: the build goes on with what is here.
+# The Forge wants a login: hlab gives it to git, when it is there.
 # It asks the Forge once in 5 minutes. LIB_NEWEST=0 leaves it out; LIB_NEWEST=1 asks now.
 set -uo pipefail
 d=$1
@@ -12,8 +13,10 @@ up=$(g rev-parse --abbrev-ref '@{upstream}' 2>/dev/null) || exit 0
 seen=$(g rev-parse --absolute-git-dir)/hero_newest
 if [ "${LIB_NEWEST:-}" = 1 ] || [ -z "$(find "$seen" -mmin -5 2>/dev/null)" ]; then
     touch "$seen"
+    hlab=${PATH_BIN:-$HOME/hero/bin}/hlab login=()
+    [ ! -x "$hlab" ] || login=(-c "credential.helper=!'$hlab' git-credential")
     GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=5 -o BatchMode=yes" \
-        git -C "$d" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=5 fetch -q 2>/dev/null \
+        git -C "$d" ${login[@]+"${login[@]}"} -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=5 fetch -q 2>/dev/null \
         || echo "note: cannot ask whether $(basename "$d") has something newer; building with what is here" >&2
 fi
 n=$(g rev-list --count "HEAD..$up" 2>/dev/null || echo 0)

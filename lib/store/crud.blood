@@ -32,6 +32,8 @@ pub trait Row {
     fn only(x: Self) -> Vec<Only> { [] }
     fn points(x: Self) -> Vec<Point> { [] }
     fn holders() -> Vec<Holder> { [] }
+    /// What a file of a row writes in another way than JSON: the place of each `time` and `float`, as `a.b[].c`.
+    fn forms() -> Vec<(str, str)> { [] }
 }
 
 /// The rules of a stored type that no schema can say. All have a default: write only what you need.

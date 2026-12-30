@@ -81,6 +81,14 @@ pub layer Live.On(state: std.sync.Mutex<BusState>, due: std.sync.Channel<u64>): 
     fn finish(topic: str, name: str, json: str) { add_event(state, due, topic, name, json, true, seconds()) }
 }
 
+/// Whether somebody follows this topic now: what nobody will see may have to be kept for later.
+pub fn is_followed(state: std.sync.Mutex<BusState>, topic: str) -> bool {
+    state.with { mut s =>
+        let .Some(life) = s.names.lookup(topic) else { return false }
+        if s.lives.get_view(life) is .Some(t) { t.subs.len() > 0 } else { false }
+    }
+}
+
 /// What the server does with streams.
 pub shareable service Streams {
     /// Follows `topic` from now, or from the event after `after`. `.None`: there are too many.

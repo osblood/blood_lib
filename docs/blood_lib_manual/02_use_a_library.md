@@ -36,7 +36,7 @@ For a service, the skill `blood_service` has a template that does the same.
    include lib.mk
    build: libs
    	@blood build server.main -o target/my_app
-   push: check libs-pin
+   push: check libs-pushed
    	@lab repo push . -m "$(M)"
    ```
 5. Add `/lib/` to `.gitignore`.

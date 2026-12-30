@@ -1,0 +1,440 @@
+/// The rows of a domain as a folder of files, `<Type>/<sid>.otoml`: `export` writes it, `seed` puts what it has in the
+/// store, and `apply` makes the store what the folder says, by the rules of `herolib_oschema::corpus`:
+///
+/// | In the folder | Applied before | |
+/// |---|---|---|
+/// | yes, the same | yes, and still stored | nothing is written |
+/// | yes | no, or another | written |
+/// | no | yes | removed |
+/// | no | no | stays, unless the folder says that it is everything (`kind = "snapshot"`, as an export does) |
+///
+/// What was applied is remembered in the store itself. When that is not there, or is of another folder, only a snapshot removes.
+/// Translations in a file count for whether it changed, and are not stored: no service in Blood has them.
+namespace store
+
+priv const MARK: str = "O:\n"
+priv const ABOUT: str = "MANIFEST.toml"
+
+pub struct NoRecord { pub why: str }
+
+@derive(std.Json) priv struct Source { priv kind: str = "", priv id: str = "", priv version: str = "" }
+@derive(std.Json) priv struct Before { priv source_dir: str = "", priv applied_at: str = "", priv entries: Map<str, str> = Map.new() }
+
+priv struct Record { priv kind: str, priv title: str, priv sid: str, priv hash: str, priv file: str }
+
+/// One `apply` or `plan` of one domain.
+pub struct Run {
+    priv domain: str,
+    priv dir: str,
+    priv dry: bool,
+    priv whole: bool,
+    priv verb: str,
+    priv known: Vec<str>,
+    priv found: Vec<Record> = [],
+    /// `<Type>/<sid>` of what is stored.
+    priv stored: Vec<str> = [],
+    priv bad: Vec<str> = [],
+    priv before: Map<str, str> = Map.new(),
+    /// Nobody may take away what this does not tell of.
+    priv lost: bool = false,
+    /// Nothing was ever applied: then a row that is as its file says needs no writing.
+    priv first: bool = false,
+    priv next: Map<str, str> = Map.new(),
+    priv changed: i64 = 0,
+    priv failed: Vec<str> = [],
+}
+
+// The text of a record.
+
+priv fn key_text(k: str) -> str {
+    for i in 0..k.len() { let c = k.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return string_text(k) } }
+    if k.is_empty() { "\"\"" } else { k.clone() }
+}
+
+priv fn string_text(s: str) -> str {
+    let many = s.contains("\n")
+    let out = if many { "\"\"\"" } else { "\"" }
+    let quotes = 0u64
+    let first = true
+    for c in s.chars() {
+        if c == '"' {
+            if !many || quotes == 2 { out.push("\\\""); quotes = 0 } else { out.push("\""); quotes += 1 }
+            first = false
+            continue
+        }
+        quotes = 0
+        if c == '\\' { out.push("\\\\") }
+        else if c == '\n' { out.push(if first { "\\n" } else { "\n" }) }
+        else if c == '\t' { out.push(if many { "\t" } else { "\\t" }) }
+        else if c == '\r' { out.push("\\r") }
+        else if c < 32 || (c >= 127 && c < 160) {
+            let hex = "0123456789ABCDEF"
+            let (a, b) = ((c / 16).to_u64(), (c % 16).to_u64())
+            out.push("\\u00${hex[a..a + 1]}${hex[b..b + 1]}")
+        } else { out.push_char(c) }
+        first = false
+    }
+    out.push(if many { "\"\"\"" } else { "\"" })
+    out
+}
+
+priv fn form_of(forms: Vec<(str, str)>, path: str) -> str { for (p, f) in forms { if p == path { return f.clone() } }; "" }
+
+priv fn one_text(v: std.json.Value, forms: Vec<(str, str)>, path: str) -> str {
+    match v {
+        .Null => "\"\"",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Number { value } => {
+            let n = value.text.clone()
+            let form = form_of(forms, path)
+            if form == "time" { string_text(std.time.format_rfc3339(std.time.Timestamp { ns: (std.text.parse_i64(n) ?? 0) * 1000000000 })) }
+            else if form == "float" && !n.contains(".") && !n.contains("e") && !n.contains("E") { "$n.0" } else { n }
+        },
+        .Str { value } => string_text(value),
+        .List { .. } => {
+            let parts: Vec<str> = []
+            for x in items_of(v) { parts.push(one_text(x, forms, "$path[]")) }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Object { .. } => {
+            let parts: Vec<str> = []
+            for (k, x) in members(v) { parts.push("${key_text(k)} = ${one_text(x, forms, under(forms, path, k))}") }
+            "{ ${std.text.join(parts, ", ")} }"
+        },
+    }
+}
+
+/// A map has its own keys: for all of them one form is known.
+priv fn under(forms: Vec<(str, str)>, path: str, key: str) -> str {
+    for (p, _) in forms { if p.starts_with("$path{}") { return "$path{}" } }
+    if path.is_empty() { key.clone() } else { "$path.$key" }
+}
+
+/// Its members by name; what is empty is left out.
+priv fn members(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } { for i in 0..keys.len() { if !(values[i] is .Null) { out.push((keys[i].clone(), values[i].clone())) } } }
+    out.sort_by() { a, b => std.text.cmp(a.0, b.0) }
+    out
+}
+
+priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }
+    out
+}
+
+priv fn is_tables(v: std.json.Value) -> bool { let all = items_of(v); !all.is_empty() && all[0] is .Object { .. } }
+
+priv fn table_text(v: std.json.Value, forms: Vec<(str, str)>, path: str, name: str) -> str {
+    let out = ""
+    let all = members(v)
+    for (k, x) in all { if !is_tables(x) { out.push("${key_text(k)} = ${one_text(x, forms, under(forms, path, k))}\n") } }
+    for (k, x) in all {
+        if !is_tables(x) { continue }
+        let full = if name.is_empty() { key_text(k) } else { "$name.${key_text(k)}" }
+        for item in items_of(x) {
+            if !out.is_empty() && !out.ends_with("\n\n") { out.push("\n") }
+            out.push("[[$full]]\n")
+            out.push(table_text(item, forms, "${under(forms, path, k)}[]", full))
+        }
+    }
+    out
+}
+
+/// The text of a row, as Rust writes it: sorted, with times to read.
+pub fn row_text<T: Row + std.Json>(x: T) -> str { "$MARK${table_text(std.json.Value.parse(std.json.encode(x)) ?? std.json.Value.Null, Row.forms<T>(), "", "")}" }
+
+/// Times as numbers again.
+priv fn back(v: std.json.Value, forms: Vec<(str, str)>, path: str) -> str {
+    match v {
+        .Str { value } => if form_of(forms, path) == "time" { "${seconds(value) ?? 0}" } else { std.json.encode(value) },
+        .List { .. } => { let parts: Vec<str> = []; for x in items_of(v) { parts.push(back(x, forms, "$path[]")) }; "[${std.text.join(parts, ",")}]" },
+        .Object { .. } => "{${std.text.join(["${std.json.encode(k)}:${back(x, forms, under(forms, path, k))}" for (k, x) in members(v)], ",")}}",
+        _ => std.json.encode(v),
+    }
+}
+
+/// `2026-12-28T08:44:12Z`, with a blank for the T, or only the day.
+priv fn seconds(s: str) -> Option<i64> {
+    let t = s.trim().replace(" ", "T")
+    let n = std.text.parse_i64(t) ?? 0
+    if n != 0 { return .Some(n) }
+    if t.len() == 10 { t.push("T00:00:00") }
+    if !t.ends_with("Z") && !t[std.num.min(t.len(), 11)..t.len()].contains("+") && !t[std.num.min(t.len(), 11)..t.len()].contains("-") { t.push("Z") }
+    try { .Some(std.time.parse_rfc3339(t)?.ns / 1000000000) } catch { std.Malformed { .. } => .None }
+}
+
+/// The translations of a record apart: a table of languages, each a table. A field may have the same name in another form.
+priv fn split(v: std.json.Value) -> (std.json.Value, Vec<str>) fails { NoRecord } {
+    let .Object { keys, values } = v else { return (v.clone(), []) }
+    let (k, w): (Vec<str>, Vec<std.json.Value>) = ([], [])
+    let said: Vec<str> = []
+    for i in 0..keys.len() {
+        let langs = if keys[i] == "translations" && values[i] is .Object { .. } { members(values[i]) } else { [] }
+        let texts = 0u64
+        for (_, x) in langs { if x is .Str { .. } { texts += 1 } }
+        if langs.is_empty() || texts == langs.len() { k.push(keys[i].clone()); w.push(values[i].clone()); continue }
+        for (lang, x) in langs { if x is .Object { .. } { translated(lang, "", x, mut said)? } else { fail NoRecord { why: "`translations.$lang` must be a table of field = \"text\"" } } }
+    }
+    let parts = ["${std.json.encode(k[i])}:${std.json.encode(w[i])}" for i in 0..k.len()]
+    said.sort()
+    (std.json.Value.parse("{${std.text.join(parts, ",")}}") ?? std.json.Value.Null, said)
+}
+
+priv fn translated(lang: str, before: str, v: std.json.Value, mut out: Vec<str>) fails { NoRecord } {
+    for (k, x) in members(v) {
+        let path = if before.is_empty() { k.clone() } else { "$before.$k" }
+        match x {
+            .Str { value } => {
+                if value.trim().is_empty() { fail NoRecord { why: "`translations.$lang.$path` is empty — remove the line to leave the field machine-translated; an empty string would delete the stored translation" } }
+                out.push("$lang\u{1}$path\u{1}$value")
+            },
+            .Object { .. } => translated(lang, path, x, mut out)?,
+            _ => fail NoRecord { why: "`translations.$lang.$path` must be a string, or a table of them for a list or map field" },
+        }
+    }
+}
+
+/// A row from its text, and the translations that were in it.
+pub fn row_from<T: Row + std.Json>(text: str) -> (T, Vec<str>) fails { NoRecord } {
+    if !text.starts_with(MARK) { fail NoRecord { why: "OTOML data must start with 'O:' prefix" } }
+    let json = toml_as_json(text[MARK.len()..text.len()]) catch { BadToml { line, what } => fail NoRecord { why: "line ${line + 1}: $what" } }
+    let (v, said) = split(std.json.Value.parse(json) ?? std.json.Value.Null)?
+    let x: T = std.json.decode<T>(back(v, Row.forms<T>(), "")) catch { e => fail NoRecord { why: "$e" } }
+    (x, said)
+}
+
+// Files.
+
+priv fn wrong(verb: str, why: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: "$verb: $why" } }
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is .Dir } catch { std.sys.IoError { .. } => false } }
+
+/// The folder a caller names must be there: 0 rows would else look like all is well.
+pub fn need_folder(dir: str) needs { std.sys.Fs } fails { rpcbin.Fault } {
+    if !(std.sys.Fs.exists(dir) ?? false) { fail refused("dir: no such directory `$dir`") }
+    if !is_folder(dir) { fail refused("dir: `$dir` is not a directory") }
+}
+
+priv fn files_of(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = ["$dir/${e.name}" for e in std.sys.Fs.list(dir) ?? [] if e.name.ends_with(".otoml")]
+    out.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}
+
+/// The first part of an export: the folder, with what says that it is everything. Only for this Hero itself, since it writes
+/// where the caller says.
+pub fn export_folder(dir: str, domain: str) needs { rpcbin.Caller, Place, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    if !rpcbin.Caller.who().box { fail rpcbin.Fault { status: 4, code: -32001, text: "export writes files on this Hero: only a caller of this Hero itself may ask it" } }
+    if dir.trim().is_empty() { fail refused("dir: name the directory to export into") }
+    let text = "# Written by `export`. `kind` is what tells `apply` this is the whole\n# world for the types below, so restoring it removes what it does not\n# carry. Hand-authored corpora omit the file and are read as partial.\nkind = \"snapshot\"\nid = \"${Place.service()}/$domain\"\nversion = \"${std.sys.Clock.wall().ns / 1000000000}\"\n"
+    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write("$dir/$ABOUT", std.bytes.of_str(text))? } catch { std.sys.IoError { kind, path } => fail wrong("export", "$path: $kind") }
+}
+
+/// Every row of a type. One that cannot be read stops it: the next `apply` of this folder would remove that row.
+pub fn export_rows<T: Row + Obin + std.Json>(dir: str) -> i64 needs { sql.Db, Place, std.sys.Fs } fails { rpcbin.Fault } {
+    let rows = rows_in(Row.kind<T>()) catch { e => fail broken(e) }
+    let folder = "$dir/${Row.title<T>()}"
+    for (sid, b) in rows {
+        let x: T = row_of<T>(b) catch { rpcbin.Malformed { what } => fail wrong("export", "export ${Row.title<T>()}/$sid: $what — refusing to write a snapshot that omits a row it cannot read") }
+        try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write("$folder/$sid.otoml", std.bytes.of_str(row_text(x)))? } catch { std.sys.IoError { kind, .. } => fail wrong("export", "export write $sid: $kind") }
+    }
+    rows.len().to_i64()
+}
+
+/// Stores a row under its own sid, by the rules of its type. It may point at what is `there` in the folder and comes later.
+priv fn write_as<T: Row + Rules + Obin + std.Json + std.Clone + std.Storable>(x: T, there: Vec<str>) needs { sql.Db, Place, std.sys.Clock } fails { rpcbin.Fault, sql.Error } {
+    let row = x.clone()
+    let sid = Row.sid(row)
+    need_sid(sid)?
+    Row.tidy(mut row)?
+    Row.check(row)?
+    Rules.before(mut row)?
+    for p in Row.points(row) {
+        for to in p.sids { if !to.is_empty() && !there.contains("${p.title}/$to") { need_sid(to)?; if !is_there(p.kind, to)? { fail refused("${p.field}: no ${p.title} `$to`") } } }
+    }
+    check_only<T>(row, sid)?
+    let now = "${std.sys.Clock.wall().ns / 1000000000}"
+    let v = std.json.Value.parse(std.json.encode(row)) ?? std.json.Value.Null
+    let changed = if v.get_view("updated_at") is .Some(u) && u is .Str { value } && !value.is_empty() { value.clone() } else { now.clone() }
+    Row.stamp(mut row, sid, if Row.made_at(row).is_empty() { now } else { Row.made_at(row) }, changed)
+    put_row(Row.domain<T>(), Row.index_fields<T>(), Row.kind<T>(), sid, row_bytes(row), Row.cells(row))?
+}
+
+priv fn write_one<T: Row + Rules + Obin + std.Json + std.Clone + std.Storable>(x: T, there: Vec<str>) needs { sql.Db, Place, std.sys.Clock } fails { NoRecord } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { write_as<T>(x, there)? } }? } catch {
+        rpcbin.Fault { text, .. } => fail NoRecord { why: text },
+        e => fail NoRecord { why: broken(e).text },
+    }
+}
+
+priv fn read_file<T: Row + std.Json>(file: str) -> (T, Vec<str>) needs { std.sys.Fs } fails { NoRecord } {
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { kind, .. } => fail NoRecord { why: "$kind" }, std.Malformed { .. } => fail NoRecord { why: "it is not UTF-8" } }
+    let (x, said) = row_from<T>(text)?
+    let y: T = x
+    if rpcbin.number_of(Row.sid(y)) is .None { fail NoRecord { why: "no sid; a corpus record carries its own sid, its file name" } }
+    (y, said)
+}
+
+/// The records of a type for a domain with a store of its own: each file, with what is in it or why it cannot be read.
+/// The sid is the name of the file.
+pub fn folder_rows<T: Row + std.Json + std.Clone + std.Storable>(dir: str) -> Vec<(str, Result<T, str>)> needs { std.sys.Fs } {
+    let out: Vec<(str, Result<T, str>)> = []
+    for f in files_of("$dir/${Row.title<T>()}") {
+        let said: Result<T, str> = try {
+            let text = std.sys.Fs.read_text(f)?
+            let (x, _) = row_from<T>(text)?
+            let y: T = x
+            let (made, changed) = (Row.made_at(y), "")
+            Row.stamp(mut y, f[dir.len() + Row.title<T>().len() + 2..f.len() - 6].clone(), made, changed)
+            .Ok(y)
+        } catch { NoRecord { why } => .Err(why), std.sys.IoError { kind, .. } => .Err("$kind"), std.Malformed { .. } => .Err("it is not UTF-8") }
+        out.push((f.clone(), said.clone()))
+    }
+    out
+}
+
+/// Every record of a type, put in the store or changed there. One that is wrong is told on stderr, and the others go on.
+pub fn seed_rows<T: Row + Rules + Obin + std.Json + std.Clone + std.Storable>(dir: str) -> i64 needs { sql.Db, Place, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    let there: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { for f in files_of("$dir/${e.name}") { let name = f[dir.len() + 1..f.len() - 6].clone(); there.push(name) } }
+    let n = 0
+    for f in files_of("$dir/${Row.title<T>()}") {
+        try {
+            let (x, said) = read_file<T>(f)?
+            write_one<T>(x, there)?
+            if !said.is_empty() { std.sys.Stdio.eprintln("seed $f: ${said.len()} translation(s) ignored") }
+            n += 1
+        } catch { NoRecord { why } => std.sys.Stdio.eprintln("seed $f: $why") }
+    }
+    n
+}
+
+// Apply.
+
+/// Begins an `apply`, or a `plan`, which writes nothing. `known`: the types of the domain.
+pub fn run_of(dir: str, domain: str, known: Vec<str>, dry: bool) -> Run needs { sql.Db, Place, std.sys.Fs } fails { rpcbin.Fault } {
+    let about = std.json.decode<Source>(toml_as_json(std.sys.Fs.read_text("$dir/$ABOUT") ?? "") ?? "{}") ?? Source {}
+    let r = Run { domain: domain.clone(), dir: dir.clone(), dry, whole: about.kind == "snapshot", verb: if dry { "plan" } else { "apply" }, known: known.clone() }
+    let was = applied(domain) catch { e => fail broken(e) }
+    if was is .Some(b) {
+        r.lost = b.source_dir != dir
+        for (k, h) in b.entries.entries() { r.before.insert(k.clone(), h.clone()) }
+    } else { r.lost = true; r.first = true }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !is_folder("$dir/${e.name}") || known.contains(e.name) { continue }
+        for f in files_of("$dir/${e.name}") { r.bad.push("$f: no rootobject named ${e.name} in this domain") }
+    }
+    r
+}
+
+/// The records of a type in the folder, and its rows in the store.
+pub fn scan<T: Row + Obin + std.Json>(mut r: Run) needs { sql.Db, Place, std.sys.Fs } fails { rpcbin.Fault } {
+    let (kind, title) = (Row.kind<T>(), Row.title<T>())
+    for f in files_of("${r.dir}/$title") {
+        try {
+            let (x, said) = read_file<T>(f)?
+            let y: T = x
+            r.found.push(Record { kind: kind.clone(), title: title.clone(), sid: Row.sid(y), hash: hash_of(row_text<T>(y), said), file: f.clone() })
+        } catch { NoRecord { why } => r.bad.push("$f: $why") }
+    }
+    for (sid, b) in rows_in(kind) catch { e => fail broken(e) } {
+        r.stored.push("$title/$sid")
+        if r.first { try { let x: T = row_of<T>(b)?; r.before.insert("$title/$sid", hash_of(row_text<T>(x), [])) } catch { rpcbin.Malformed { .. } => () } }
+    }
+}
+
+priv fn hash_of(text: str, said: Vec<str>) -> str { rpcbin.hex(std.crypto.sha256(std.bytes.of_str("$text\u{2}${std.text.join(said, "\u{2}")}"))[..].to_vec()) }
+
+/// What there is to do is known when all is looked at. An `apply` of a folder with a file that cannot be read is refused.
+pub fn decide(mut r: Run) fails { rpcbin.Fault } {
+    if !r.dry && !r.bad.is_empty() { fail wrong("apply", "${r.bad.len()} record(s) could not be read: ${std.text.join(r.bad, ", ")} — refusing, since applying a short corpus prunes what it is missing") }
+    if !r.lost { for (k, h) in r.before.entries() { r.next.insert(k.clone(), h.clone()) } }
+    for x in r.found { if r.same(x) { r.next.insert("${x.title}/${x.sid}", x.hash.clone()) } }
+}
+
+priv fn Run.same(r: Run, x: Record) -> bool { let k = "${x.title}/${x.sid}"; (r.before.get(k) ?? "") == x.hash && r.stored.contains(k) }
+
+priv fn Run.gone(r: Run, title: str) -> Vec<str> {
+    let here = [x.sid.clone() for x in r.found if x.title == title]
+    let out: Vec<str> = []
+    let head = "$title/"
+    if !r.lost { for (k, _) in r.before.entries() { if k.starts_with(head) && !here.contains(k[head.len()..k.len()]) { out.push(k[head.len()..k.len()].clone()) } } }
+    // A snapshot tells only of the types that it has.
+    if r.whole && !here.is_empty() { for k in r.stored { if k.starts_with(head) { let sid = k[head.len()..k.len()].clone(); if !here.contains(sid) && !out.contains(sid) { out.push(sid) } } } }
+    out.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}
+
+/// Writes what is new or other. A `plan` only counts.
+pub fn write_rows<T: Row + Rules + Obin + std.Json + std.Clone + std.Storable>(mut r: Run) needs { sql.Db, Place, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    let title = Row.title<T>()
+    let there = ["${x.title}/${x.sid}" for x in r.found]
+    let todo = [x.clone() for x in r.found if x.title == title && !r.same(x)]
+    todo.sort_by() { a, b => std.text.cmp(a.sid, b.sid) }
+    for x in todo {
+        if r.dry { r.changed += 1; continue }
+        try {
+            let (row, _) = read_file<T>(x.file)?
+            write_one<T>(row, there)?
+            r.changed += 1
+            r.next.insert("$title/${x.sid}", x.hash.clone())
+        } catch { NoRecord { why } => r.failed.push("${x.file}: $why") }
+    }
+}
+
+/// Removes what is not there any more. One that others point at stays.
+pub fn drop_rows<T: Row>(mut r: Run) needs { sql.Db, Place } fails { rpcbin.Fault } {
+    let title = Row.title<T>()
+    for sid in r.gone(title) {
+        if r.dry { r.changed += 1; continue }
+        try {
+            let _ = delete<T>(sid)?
+            r.changed += 1
+            let _ = r.next.remove("$title/$sid")
+        } catch { rpcbin.Fault { text, .. } => r.failed.push("$title/$sid: $text") }
+    }
+}
+
+/// Remembers what was applied, after all of it was. Gives how many rows changed, or would.
+pub fn finish(r: Run) -> i64 needs { sql.Db, Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if r.dry { return r.changed }
+    keep(r.domain, std.json.encode(Before { source_dir: r.dir.clone(), applied_at: "${std.sys.Clock.wall().ns / 1000000000}", entries: r.next.clone() })) catch { e => fail broken(e) }
+    if !r.failed.is_empty() { fail wrong("apply", "${r.failed.len()} record(s) failed to write: ${std.text.join(r.failed, ", ")}") }
+    r.changed
+}
+
+priv fn applied(domain: str) -> Option<Before> needs { sql.Db, Place } fails { sql.Error } {
+    let name = index_name(domain)
+    if sql"SELECT count(*) FROM sqlite_schema WHERE name = 'oschema_applied'".scalar<i64>()? == 0 { return .None }
+    let text = sql"SELECT said FROM oschema_applied WHERE domain = $name".scalar_opt<str>()? ?? { return .None }
+    try { .Some(std.json.decode<Before>(text)?) } catch { _ => .None }
+}
+
+priv fn keep(domain: str, text: str) needs { sql.Db, Place } fails { sql.Error } {
+    let name = index_name(domain)
+    sql.tx_write() { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"CREATE TABLE IF NOT EXISTS oschema_applied (domain TEXT PRIMARY KEY, said TEXT NOT NULL) WITHOUT ROWID".exec()?
+            let _ = sql"INSERT INTO oschema_applied (domain, said) VALUES ($name, $text) ON CONFLICT (domain) DO UPDATE SET said = excluded.said".exec()?
+        }
+    }?
+}
+
+test "a record as text, and back" {
+    let v = std.json.Value.parse("{\"b\":1,\"a\":\"x\\ty\",\"none\":null,\"at\":1766911452,\"n\":2,\"list\":[1,2],\"two\":[{\"at\":0,\"z\":\"l1\\n\\\"\\\"\\\"l2\"},{\"in\":[{\"q\":true}]}],\"map\":{\"k 1\":3,\"a\":{\"x\":1.5}}}")?
+    let forms: Vec<(str, str)> = [("at", "time"), ("two[].at", "time"), ("n", "float"), ("map{}", "float")]
+    let text = table_text(v, forms, "", "")
+    assert text == "a = \"x\\ty\"\nat = \"2025-12-28T08:44:12Z\"\nb = 1\nlist = [1, 2]\nmap = { a = { x = 1.5 }, \"k 1\" = 3.0 }\nn = 2.0\n\n[[two]]\nat = \"1970-01-01T00:00:00Z\"\nz = \"\"\"l1\n\"\"\\\"l2\"\"\"\n\n[[two]]\n[[two.in]]\nq = true\n"
+    let again = std.json.Value.parse(back(std.json.Value.parse(toml_as_json(text)?)?, forms, ""))?
+    assert table_text(again, forms, "", "") == text
+}
+
+test "the translations of a record" {
+    let (v, said) = split(std.json.Value.parse("{\"t\":1,\"translations\":{\"fr\":{\"title\":\"x\",\"tags\":{\"0\":\"y\"}}}}")?)?
+    assert std.json.encode(v) == "{\"t\":1}" && said == ["fr\u{1}tags.0\u{1}y", "fr\u{1}title\u{1}x"]
+    assert split(std.json.Value.parse("{\"translations\":{\"fr\":\"x\"}}")?)?.1.is_empty()
+}
+
+test "a time in every form" { assert seconds("2025-12-28T08:44:12Z") == .Some(1766911452) && seconds("2025-12-28 08:44:12") == .Some(1766911452) && seconds("2025-12-28") == .Some(1766880000) && seconds("no") is .None }
