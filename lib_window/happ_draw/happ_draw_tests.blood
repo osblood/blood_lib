@@ -1,0 +1,68 @@
+namespace happ_draw
+
+test "keys of a terminal and of shortcuts" {
+    let none = ui.Mods {}
+    assert key_bytes(.Enter, none, false) == [13u8]
+    assert key_bytes(.Up, none, false) == std.bytes.of_str("\u{1b}[A")
+    assert key_bytes(.Up, none, true) == std.bytes.of_str("\u{1b}OA")
+    assert key_bytes(.Char { ch: 99u32 }, ui.Mods { ctrl: true }, false) == [3u8]
+    assert key_bytes(.Tab, ui.Mods { ctrl: true }, false).len() == 0
+    assert paste_bytes(std.bytes.of_str("a\nb"), false) == std.bytes.of_str("a\rb")
+    assert paste_bytes(std.bytes.of_str("a\u{1b}[201~b"), true) == std.bytes.of_str("\u{1b}[200~a[201~b\u{1b}[201~")
+    assert chord("Mod++") is .Some((.Char { ch: 43u32 }, _, true, false))
+    assert chord("Ctrl+Shift+ArrowRight") is .Some((.Right, ui.Mods { shift: true, .. }, false, true))
+    assert chord("Ctrl+Tab") is .Some((.Tab, _, false, true))
+    assert chord("nothing") is .None
+}
+
+test "the lines of a log" {
+    assert plain_text("e\u{8}echo") == "echo"
+    assert level_word("warning") == "WARN" && level_word("err") == "ERROR" && level_in("thread panicked at x") == "ERROR" && level_in("all is well") == ""
+    assert local_hour(1798761600, 1798761700, 0) == "00:00:00" && local_hour(1798761600, 1798761700, 3600) == "01:00:00"
+    assert local_hour(1798761600 - 86400, 1798761700, 0) == "12-31 00:00:00"
+    // From the newest: up, down again to the end, and not above the first.
+    assert rolled(-1, -3, 100) == 97 && rolled(97, 3, 100) == -1 && rolled(2, -5, 100) == 0
+    let two: Vec<LogLine> = [LogLine { n: 1, text: "a" }, LogLine { n: 2, at: 1798761600, level: "INFO", source: "s", text: "b" }]
+    assert log_text(two) == "a\n2027-01-01 00:00:00 INFO s b"
+}
+
+test "a graph runs from left to right, and what stands alone lies under it" {
+    let p = placed(5, [(0, 1), (1, 2), (0, 3)], 900.0)
+    assert p.at[0].0 < p.at[1].0 && p.at[1].0 < p.at[2].0 && p.at[3].0 == p.at[1].0 && p.at[3].1 != p.at[1].1
+    assert p.at[4].1 > p.at[1].1 && p.at[4].1 > p.at[3].1 && p.at[4].1 + DAG_H <= p.h
+    // A circle ends too.
+    assert placed(2, [(0, 1), (1, 0)], 900.0).at.len() == 2
+}
+
+test "lines and arrows of an editor" {
+    assert rows_of("", 10) == 1 && rows_of("one two three", 8) == 2 && rows_of("abcdefghijkl", 5) == 3
+    let s = "one\ntwo2\nx"
+    assert moved_to(s, 2, .Down) == 6 && moved_to(s, 7, .Down) == 10 && moved_to(s, 6, .Up) == 2 && moved_to(s, 6, .Home) == 4 && moved_to(s, 4, .End) == 8
+}
+
+test "Markdown that is broken in any way ends, and nothing in it is empty" (seed: u64) {
+    let rnd = seed | 1
+    for _ in 0..200 {
+        let s = ""
+        for i in 0..40 { rnd = happ.mix(rnd, i); s.push(["#", " ", "\n", "- ", "|", "|\n", "---", "`", "```\n", "[", "](", ")", "!", "é", "> ", "1. ", "**", "x"][rnd % 18]) }
+        let bad: u64 = 0
+        for b in blocks(s) { if (match b { .Table { rows } => rows.len() == 0 || rows[0].len() == 0, .Head { deep, .. } => deep == 0 || deep > 6, _ => false }) { bad += 1 } }
+        assert bad == 0
+    }
+}
+
+test "Markdown in blocks" {
+    let b = blocks("# A **b**\none\ntwo [x](http://y) `z`\n\n- p\n  goes on\n  - q\n1. n\n> said\n> more\n\n| a | b |\n|---|:-:|\n| 1 | |\n```sh\nls\n\n-l\n```\n---\n![pic](f.png) #tag\n- [x] done")
+    assert b == [
+        .Head { deep: 1, text: "A b" }, .Text { text: "one two x z" }, .Point { deep: 0, mark: "•", text: "p goes on" }, .Point { deep: 1, mark: "•", text: "q" }, .Point { deep: 0, mark: "1.", text: "n" }
+        .Quote { text: "said more" }, .Table { rows: [["a", "b"], ["1", ""]] }, .Code { text: "ls\n\n-l" }, .Line, .Text { text: "(picture: pic) #tag" }, .Point { deep: 0, mark: "☑", text: "done" }
+    ]
+    assert blocks("```\nnever closed") == [.Code { text: "never closed" }]
+    assert plain_marks("a [b] c [d](e") == "a [b] c [d](e"
+}
+
+test "a table that is too wide breaks long words before it cuts labels" {
+    let w = settle([300.0, 60.0, 400.0], [false, true, false], [0.0, 60.0, 0.0], [250.0, 60.0, 280.0], 400.0)
+    assert w[1] == 60.0 && std.f32.abs(w[0] + w[1] + w[2] - 400.0) < 1.0 && w[0] >= 110.0 && w[2] >= 110.0
+}
+

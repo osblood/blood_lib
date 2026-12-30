@@ -13,7 +13,10 @@ The libraries that Blood programs share. One place, and no copies in other repos
 | `pdf_writer` | makes PDF files, and reads the fonts for that |
 | `webrpc` | web pages over binary RPC |
 | `ui_debug`, `ui_debug_api` | see and use a window from a test or an agent |
+| `happ` | runs a happ, an app written in hview: its states, its calls and the tree that is drawn. No window in it |
+| `happ_draw` | draws a happ in a window. It is in `lib_window/`, not in `lib/`: it needs poraui, so the program that uses it checks and tests it |
 | `fonts` | 20 free fonts, inside the program |
+| `cel`, `flow_types` | expressions in CEL, as in hero_reflex: read, checked and computed over JSON, without a file, a clock or a network; and the types of a flow |
 | `zstd` | the C compressor, the same bytes as Rust |
 
 ## A new machine
