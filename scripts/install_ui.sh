@@ -97,7 +97,7 @@ tools() {
 P="$home"; L="$lib"
 export LD_LIBRARY_PATH="\$P/root/usr/lib/llvm-19/lib:\$L\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 export PATH="\$P/root/usr/lib/llvm-19/bin:/usr/lib/llvm-19/bin:\$PATH"
-# When Blood probes `ui-clang -v [--target=...]` or `--version`, skip linker flags so ld is not invoked and caches stay enabled.
+# When Blood probes this with -v or --version, skip linker flags so ld is not invoked and caches stay enabled.
 case " \$* " in *" -v "*|*" --version "*) exec clang "\$@" ;; esac
 # Old style tags, so that the libraries of these libraries are found too, and a program runs by itself.
 exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "\$P/wgpu/include" -isystem "\$P/root/usr/include" -isystem "\$P/root/usr/include/harfbuzz" -isystem "\$P/root/usr/include/freetype2" -isystem /usr/include/harfbuzz -isystem /usr/include/freetype2 -L"\$P/wgpu/lib" -L"\$L" -Wl,-rpath,"\$P/wgpu/lib" -Wl,-rpath,"\$L" -Wl,--disable-new-dtags "\$@"
@@ -106,6 +106,7 @@ S
 #!/bin/sh
 # Runs a program with a window with the graphics card in software: ui-run PROGRAM ARGS...
 export VK_DRIVER_FILES="$home/lvp_icd.json" LD_LIBRARY_PATH="$lib"
+[ -d /usr/share/X11/xkb ] || export XKB_CONFIG_ROOT="$home/root/usr/share/X11/xkb"
 exec "\$@"
 S
     local icd=$new/root/usr/share/vulkan/icd.d/lvp_icd.json
@@ -122,12 +123,15 @@ exec "\$R/bin/weston" --backend=headless --renderer=pixman --shell=kiosk --socke
 S
 }
 
+# The keyboard files: of the system, or those that came with the libraries, on a machine without a desktop.
+keyboards() { if [ -d /usr/share/X11/xkb ]; then echo /usr/share/X11/xkb; else echo "$home/root/usr/share/X11/xkb"; fi; }
+
 # The new one really compiles, links and finds a graphics card.
 works() {
     printf '%s\n' '#include <webgpu/webgpu.h>' '#include <hb-ft.h>' '#include <wayland-client.h>' '#include <xkbcommon/xkbcommon.h>' '#include <xcb/randr.h>' '#include <fontconfig/fontconfig.h>' \
         'int main(void) { WGPUInstance i = wgpuCreateInstance(0); FT_Library f; return !(i && !FT_Init_FreeType(&f) && hb_buffer_create() && FcInit() && xkb_context_new(0) && wl_display_connect != 0 && xcb_randr_query_version != 0); }' |
         "$home/bin/ui-clang" -w -x c - -o "$home/works" -lwgpu_native -lharfbuzz -lfreetype -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lfontconfig &&
-        "$home/works" && rm -f "$home/works"
+        XKB_CONFIG_ROOT=$(keyboards) "$home/works" && rm -f "$home/works"
 }
 
 chosen=(libraries wgpu ui_source)
