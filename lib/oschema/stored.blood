@@ -4,7 +4,7 @@ namespace oschema
 pub const BASE_FIELDS: Vec<str> = ["sid", "created_at", "updated_at"]
 
 /// How a field is filtered, or `.None` when it cannot be.
-priv fn filter_kind(s: Schema, d: Domain, ty: u64) -> Option<str> {
+pub fn filter_kind(s: Schema, d: Domain, ty: u64) -> Option<str> {
     match s.nodes[ty] {
         Ty.List { of } => filter_kind(s, d, of),
         Ty.Prim { name } => match name {
@@ -20,7 +20,7 @@ priv fn filter_kind(s: Schema, d: Domain, ty: u64) -> Option<str> {
 
 priv fn is_text(s: Schema, ty: u64) -> bool { s.nodes[ty] is Ty.Prim { name } && name == "str" }
 
-priv fn is_translated(s: Schema, d: Def, f: Field) -> bool {
+pub fn is_translated(s: Schema, d: Def, f: Field) -> bool {
     let marked = f.translatable || (d.translatable && !f.source_lang && is_text(s, f.ty))
     marked && match s.nodes[f.ty] {
         Ty.Prim { .. } => is_text(s, f.ty),

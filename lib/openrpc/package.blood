@@ -1,0 +1,9 @@
+/// The OpenRPC document of an oschema, with what `intent.otoml` says of it.
+Package {
+    name: "openrpc"
+    deps: [
+        Dep { name: "oschema", source: .Path { path: "../oschema" } },
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } },
+        Dep { name: "toml", source: .Blood },
+    ]
+}
