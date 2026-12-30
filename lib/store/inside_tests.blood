@@ -1,0 +1,48 @@
+namespace store
+
+/// A stored type, two of whose names have one hash: `founder` and `default_copies`.
+@derive(Obin)
+priv struct Club {
+    priv name: str = "",
+    priv founder: str = "",
+    priv max_mbytes: u64 = 0,
+    priv default_copies: u8 = 0,
+    priv sid: Option<str> = .None,
+    priv created_at: Option<str> = .None,
+    priv updated_at: Option<str> = .None,
+}
+@derive(Obin) priv struct Step { priv seq: u64 = 0, priv club: Option<Club> = .None }
+@derive(Obin) priv struct Steps { priv steps: Vec<Step> = [] }
+
+priv fn same(a: Club, b: Club) -> bool {
+    a.name == b.name && a.founder == b.founder && a.max_mbytes == b.max_mbytes && a.default_copies == b.default_copies && a.sid == b.sid && a.created_at == b.created_at && a.updated_at == b.updated_at
+}
+
+test "a stored type goes by name inside another row, as Rust writes it, and has its own order in a row of its own" {
+    assert name_hash("founder") == name_hash("default_copies")
+    let c = Club { name: "ab", founder: "key", max_mbytes: 5, default_copies: 1 }
+    let inside = row_bytes(Step { seq: 3, club: .Some(c.clone()) })
+    // step: 2 fields, club first; club: 4 fields: default_copies, founder, max_mbytes, name.
+    let h = name_hash("founder").to_u8()
+    let want: Vec<u8> = [0xb2, 0xd2, name_hash("club").to_u8(), 0xd4, h, 1, h, 0x83, 'k', 'e', 'y', name_hash("max_mbytes").to_u8(), 5, name_hash("name").to_u8(), 0x82, 'a', 'b', name_hash("seq").to_u8(), 3]
+    assert inside == want
+    let .Some(back) = row_of<Step>(inside)?.club else { fail rpcbin.Malformed { what: "the club is gone" } }
+    assert same(back, c)
+    // In a list, and with everything filled in.
+    let full = Club { sid: .Some("0001"), created_at: .Some("1"), updated_at: .Some("2"), ..c.clone() }
+    let list = row_of<Steps>(row_bytes(Steps { steps: [Step { club: .Some(full.clone()) }, Step { club: .Some(c.clone()) }] }))?
+    assert (list.steps[0].club ?? c).sid == Option.Some("0001") && same(list.steps[0].club ?? c, full) && same(list.steps[1].club ?? full, c)
+    let own = row_bytes(full)
+    assert own[2] == name_hash("sid").to_u8() && same(row_of<Club>(own)?, full)
+}
+
+test "a row that this library wrote before, with the own order inside, is still read" {
+    let c = Club { name: "ab", founder: "key", max_mbytes: 5, default_copies: 1 }
+    let own = row_bytes(c)
+    let old: Vec<u8> = [0xb2, 0xd2, name_hash("club").to_u8()]
+    for i in 1..own.len() { old.push(own[i]) }
+    old.push(name_hash("seq").to_u8()); old.push(3)
+    let s = row_of<Step>(old)?
+    let .Some(back) = s.club else { fail rpcbin.Malformed { what: "the club is gone" } }
+    assert s.seq == 3 && same(back, c)
+}

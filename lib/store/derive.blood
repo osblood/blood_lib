@@ -63,7 +63,49 @@ priv fn derive_struct(s: std.meta.Schema, fields: Vec<std.meta.Field>) -> std.me
     let built = quote { $target { ..$inits } }
     fns.push(made_fn("get", std.meta.seq(mut b, steps, built)))
     fns.push(made_fn("none", quote { $target { ..$nones } }))
+    if stored { by_name(s, mut b, fields, mut fns)? }
     std.meta.emit(b, fns)
+}
+
+/// How a stored type stands inside another row: by name, and without what has no value. Two names may have one hash, so the
+/// order is part of what is said.
+priv fn by_name(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<std.meta.Field>, mut fns: Vec<std.meta.ImplFn>) fails { std.meta.Refused } {
+    let (p0, p1) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+    let places_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "store.Places")?)
+    let open = std.meta.declared_use(s, "store.open_struct")?
+    let put_struct = std.meta.declared_use(s, "store.put_struct")?
+    let inner_put = std.meta.declared_use(s, "store.inner_put")?
+    let inner_count = std.meta.declared_use(s, "store.inner_count")?
+    let field_get = std.meta.declared_use(s, "store.field_get")?
+    let field_none = std.meta.declared_use(s, "store.field_none")?
+    let field_own = std.meta.declared_use(s, "store.field_own")?
+    let own_order = std.meta.declared_use(s, "store.own_order")?
+    let places = std.meta.local(mut b, "i_places")
+    let order = row_order(fields, false)
+    let hashes = ""
+    for i in order { hashes.push(hex_of(name_hash(fields[i].name))) }
+    let count = std.meta.u64_lit(mut b, 0)
+    for i in order { let f = fields[i].clone(); count = quote { $count + $inner_count::<$(f.ty)>($p0.$(f.name)) } }
+    let puts: Vec<std.meta.Expr> = [quote { $put_struct(mut $p1, $count) }]
+    let steps: Vec<std.meta.Step> = [std.meta.Step.Let { name: "i_places", ty: places_ty, value: quote { $open(mut $p0, $hashes)? } }]
+    let inits: Vec<std.meta.FieldInit> = []
+    for n in 0..order.len() {
+        let f = fields[order[n]].clone()
+        let hash = std.meta.u64_lit(mut b, name_hash(f.name))
+        let place = std.meta.u64_lit(mut b, n)
+        puts.push(quote { $inner_put::<$(f.ty)>($p0.$(f.name), mut $p1, $hash) })
+        let local = "i_".concat(f.name)
+        steps.push(std.meta.Step.Let { name: local.clone(), ty: f.ty, value: quote { $field_get::<$(f.ty)>(mut $p0, $places, $place)? } })
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, local) })
+    }
+    for f in fields { if f.name == "translated_fields" { inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $field_none::<$(f.ty)>() } }) } }
+    let target = s.target
+    let self_ty = std.meta.named_ty(mut b, target)
+    let all = std.meta.u64_lit(mut b, order.len())
+    fns.push(made_fn("put_inside", quote { ..$puts; }))
+    let built = quote { $target { ..$inits } }
+    let read = std.meta.seq(mut b, steps, built)
+    fns.push(made_fn("get_inside", quote { if $own_order(mut $p0, $all)? { $field_own::<$self_ty>(mut $p0)? } else { $read } }))
 }
 
 priv fn derive_list(s: std.meta.Schema, variants: Vec<std.meta.Variant>) -> std.meta.DerivePlan fails { std.meta.Refused } {
