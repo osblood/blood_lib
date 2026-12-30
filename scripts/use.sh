@@ -3,9 +3,10 @@
 # links, so lib/ there is a mirror: git-ignored, read-only, made again at each `make`.
 #   use.sh REPO          fills REPO/lib with the libraries that its workspace.blood names as "lib/..."
 #   use.sh REPO check    fails when lib/ is not what blood_lib has committed
-#   use.sh REPO pin      writes in REPO/lib.rev which commit of blood_lib this is; it must be pushed
-# It first brings blood_lib up to date (newest.sh), then takes what lies there, on any branch, also when that is not committed. LIB_REV=<commit>
-# takes that commit, and LIB_REV=pinned the one in lib.rev.
+#   use.sh REPO pushed   fails when that is not on the Forge too: nobody else could build the repo
+# Nothing is pinned: it first brings blood_lib up to date (newest.sh), then takes what lies there, also when that is not committed.
+# A repo on development, integration or main gets the libraries of that same branch. Is blood_lib on another branch, then they come
+# out of git, from the newest commit of the Forge, and the checkout stays as it is. LIB_BRANCH=<name> takes what lies there.
 # A repo can have libraries of its own in lib/ too: it names them in REPO/lib.own, one on a line, and has
 # them in Git. Those are never taken from here, never compared, and never removed.
 set -euo pipefail
@@ -13,8 +14,6 @@ from=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$1" && pwd)
 [ "$repo" != "$from" ] || { echo "this is blood_lib itself" >&2; exit 2; }
 lib=$repo/lib
-rev=${LIB_REV:-}
-[ "$rev" != pinned ] || rev=$(cat "$repo/lib.rev")
 own=$(grep -oE '^[A-Za-z0-9_.-]+' "$repo/lib.own" 2>/dev/null || true)
 is_own() { [ -n "$own" ] && grep -qxF -- "$1" <<< "$own"; }
 names=$(grep -o '"lib/[A-Za-z0-9_.-]*"' "$repo/workspace.blood" | tr -d '"' | sed 's|^lib/||' | sort -u | while read -r n; do is_own "$n" || echo "$n"; done)
@@ -23,6 +22,17 @@ if [ -d "$lib" ] && [ ! -e "$lib/.from" ] && [ -n "$(ls -A "$lib" | while read -
     echo "$lib has files that are not from blood_lib: move them first" >&2; exit 1
 fi
 here() { git -C "$from" "$@"; }
+# The commit to take the libraries from, or nothing for what lies there.
+rev=
+level() {
+    local want
+    [ -z "${LIB_BRANCH:-}" ] || return 0
+    want=$(git -C "$repo" branch --show-current 2>/dev/null) || return 0
+    case $want in development|integration|main) ;; *) return 0 ;; esac
+    [ "$want" != "$(here branch --show-current)" ] || return 0
+    if here rev-parse -q --verify "origin/$want" > /dev/null; then rev=origin/$want
+    else echo "note: blood_lib has no branch $want yet; building with its $(here branch --show-current)" >&2; fi
+}
 poraui_dir=${PORAUI_DIR:-$(cd "$from/.." && pwd)/poraui}
 poraui_git() { git -C "$poraui_dir" "$@"; }
 # Map lib/<name> -> "<ref>:<path>" in ../poraui, or empty if this is a blood_lib package.
@@ -84,20 +94,20 @@ take() {
 }
 case ${2:-fill} in
 fill)
-    if [ -z "$rev" ]; then
-        "$from/scripts/newest.sh" "$from"
-        if grep -qE "^(poraui|hero)(_|$)" <<< "$names"; then "$from/scripts/newest.sh" "$poraui_dir"; fi
-    fi
+    "$from/scripts/newest.sh" "$from"
+    if grep -qE "^(poraui|hero)(_|$)" <<< "$names"; then "$from/scripts/newest.sh" "$poraui_dir"; fi
+    level
     mkdir -p "$lib"
     touch "$lib/.from"
     mirrors=()
     for n in $names; do take "$n" "$lib/$n" "$rev"; done
     [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only "${mirrors[@]}"
     for d in "$lib"/*/; do n=$(basename "$d"); is_own "$n" || grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
-    if [ -n "$rev" ]; then here rev-parse "$rev"
+    if [ -n "$rev" ]; then echo "$(here rev-parse "$rev") ${rev#origin/}"
     else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib)" ] || echo ' and changes')"; fi > "$lib/.from"
     ;;
 check)
+    level; at=${rev:-HEAD}
     for n in $names; do
         pspec=$(poraui_spec "$n")
         if [ -n "$pspec" ]; then
@@ -109,21 +119,20 @@ check)
             [ "$there" = "$ours" ] || { echo "lib/$n has other files than poraui ($pref) has committed" >&2; exit 1; }
             continue
         fi
-        here cat-file -e "HEAD:lib/$n" 2>/dev/null || { echo "lib/$n is not committed in blood_lib" >&2; exit 1; }
-        there=$(here ls-tree -r --name-only "HEAD:lib/$n" | sort)
+        here cat-file -e "$at:lib/$n" 2>/dev/null || { echo "lib/$n is not committed in blood_lib" >&2; exit 1; }
+        there=$(here ls-tree -r --name-only "$at:lib/$n" | sort)
         ours=$(cd "$lib/$n" 2>/dev/null && find . -type f | sed 's|^\./||' | sort) || true
         [ "$there" = "$ours" ] || { echo "lib/$n has other files than blood_lib has committed:" >&2; diff <(echo "$there") <(echo "$ours") >&2 || true; exit 1; }
         while read -r f; do
-            here show "HEAD:lib/$n/$f" | cmp -s - "$lib/$n/$f" || { echo "lib/$n/$f is not what blood_lib has committed" >&2; exit 1; }
+            here show "$at:lib/$n/$f" | cmp -s - "$lib/$n/$f" || { echo "lib/$n/$f is not what blood_lib has committed" >&2; exit 1; }
         done <<< "$there"
     done
-    echo "lib/ is blood_lib $(here rev-parse --short HEAD) ($(here branch --show-current))"
+    echo "lib/ is blood_lib $(here rev-parse --short "$at") ($([ -n "$rev" ] && echo "${rev#origin/}" || here branch --show-current))"
     ;;
-pin)
+pushed)
     [ -z "$(here status --porcelain -- lib)" ] || { echo "blood_lib has changes that are not committed: push it first" >&2; exit 1; }
     [ -n "$(here branch -r --contains HEAD)" ] || { echo "the commit of blood_lib is not pushed: push it first" >&2; exit 1; }
     "$0" "$repo" check
-    here rev-parse HEAD > "$repo/lib.rev"
     ;;
-*) sed -n '2,11p' "$0" >&2; exit 2 ;;
+*) sed -n '2,12p' "$0" >&2; exit 2 ;;
 esac

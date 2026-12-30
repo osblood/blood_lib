@@ -27,7 +27,7 @@ build: libs ## The program
 check: libs ## Types, style and tests
 	@blood check && blood lint $name && blood test $name
 
-push: check libs-pin ## make push M='why'
+push: check libs-pushed ## make push M='why'
 	@lab repo push . -m "\$(M)"
 M
 echo "made $name in $to. Now: cd $to && make"

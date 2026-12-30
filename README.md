@@ -28,12 +28,11 @@ Call it again to bring everything up to date. What you have not committed stays 
 
 ## Use it
 
-Copy `scripts/lib.mk` to your repo, name the libraries in `workspace.blood` as `lib/<name>`, and `include lib.mk`. `make` then takes them from `../blood_lib`, which `lab` clones when it is not there.
+Copy `scripts/lib.mk` to your repo, name the libraries in `workspace.blood` as `lib/<name>`, and `include lib.mk`. `make` then takes the newest of the branch from `../blood_lib`, which `lab` clones when it is not there.
 
 ```bash
 make build                             # with blood_lib as it lies there
 make build LIB_BRANCH=development      # lab puts it on that branch first
-make build LIB_REV=pinned              # the commit this repo was pushed with
 scripts/new_window.sh FOLDER NAME      # a new program with a window
 ```
 
