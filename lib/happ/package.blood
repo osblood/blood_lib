@@ -1,0 +1,10 @@
+/// `happ`: reads and runs a happ, an app written in hview: its states, what it asks of services, and the tree that is drawn.
+/// It has no window in it. `happ_draw` draws what comes out. How: README.md.
+Package {
+    name: "happ"
+    caps: [.Fs]
+    test_caps: [.Clock, .Fs]
+    deps: [
+        Dep { name: "regex", source: .Blood }
+    ]
+}
