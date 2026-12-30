@@ -21,7 +21,7 @@ This gets every repo of `blood_code`, installs what is missing, and says what yo
 
 | Part | Where | On |
 |---|---|---|
-| Blood 0.0.26 | `~/.blood`, with a link in `~/.local/blood` | Linux, Mac |
+| Blood 0.0.28, or 0.0.26 for a repo that still names that | `~/.blood`, with a link in `~/.local/blood` | Linux, Mac |
 | `blood_lib` | next to your repo, by `lab repo pull` | Linux, Mac |
 | **Blood UI** | `~/.local/blood-ui`, 500 MB | Linux |
 | `blood-ui-mcp`, the tools for Claude and for tests | `~/hero/bin` | Linux, Mac |
@@ -48,7 +48,7 @@ There is no Blood UI to install: macOS has all of it. The fonts are in the progr
 
 A program with a window has wgpu-native in itself, and finds the other libraries on any desktop. A program with a window needs more than a server: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries, and the source of `ui`. `scripts/install_ui.sh` puts all of it in one folder, and nothing in the system.
 
-The file `VERSION` in that folder says what it is, for example `1 blood-0.0.26 Linux-x86_64`.
+The file `VERSION` in that folder says what it is, for example `2 blood-0.0.28 Linux-x86_64`.
 
 - **The right version is there:** nothing happens.
 - **Another version, or none:** it is built anew, once, in about 10 seconds on a fast line.
@@ -60,7 +60,9 @@ The file `VERSION` in that folder says what it is, for example `1 blood-0.0.26 L
 | `scripts/install_ui.sh again` | build it anew, whatever is there |
 | `scripts/install_ui.sh extra` | also a display without a screen, a PDF reader and Asian fonts, for the tests of `blood_office` |
 
-**You change what goes in it?** Raise `UI_VERSION` in `scripts/versions.sh`, and every machine builds the new one at its next `make`. For a newer Blood, change `BLOOD_VERSION`, `BLOOD_COMMIT` and `BLOOD_INSTALLER` there, and `toolchain` in the repos.
+**You change what goes in it?** Raise `UI_VERSION` in `scripts/versions.sh`, and every machine builds the new one at its next `make`. 
+
+**A newer Blood?** Put the values of now in `BLOOD_BEFORE`, and the new ones in `BLOOD_VERSION`, `BLOOD_COMMIT` and `BLOOD_INSTALLER`. Then the repos move one by one: each builds with the version its `workspace.blood` names, and `blood` picks that one itself. Each version has its own Blood UI: when `~/.local/blood-ui` is for the other one, it is in `~/.local/blood-ui-<version>`. Make `BLOOD_BEFORE` empty when the last repo has moved. Meanwhile the libraries here have to work with both.
 
 It knows Ubuntu and Debian. It was tested on Ubuntu 24.04 with an Intel or AMD processor; ARM is in it, but was not tried. Older versions of Ubuntu do not have Clang 19.
 

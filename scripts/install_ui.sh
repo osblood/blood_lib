@@ -7,10 +7,12 @@
 # It holds Clang 19, wgpu-native, a graphics card in software, the UI libraries and the source of `ui`.
 # Only for Linux: a Mac has all of it in the Command Line Tools of Xcode, and setup.sh looks at those.
 # The old one stays until the new one works. BLOOD_UI_HOME puts it somewhere else.
+# BLOOD_FOR=<version> makes it for the Blood before this one, while repos move.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 . "$here/scripts/versions.sh"
-home=${BLOOD_UI_HOME:-$HOME/.local/blood-ui}
+blood_for "${BLOOD_FOR:-$BLOOD_VERSION}" || { echo "we do not know Blood $BLOOD_FOR" >&2; exit 2; }
+home=$(ui_home)
 cpu=$(uname -m)
 [ "$(uname -s)" = Linux ] || exit 0
 want="$UI_VERSION blood-$BLOOD_VERSION Linux-$cpu"

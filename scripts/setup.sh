@@ -9,7 +9,9 @@ set -euo pipefail
 from=$(cd "$(dirname "$0")/.." && pwd) repo=$(cd "$1" && pwd) how=${2:-install}
 . "$from/scripts/versions.sh"
 os=$(uname -s) bad=
-ui=$HOME/.local/blood-ui; ui=${BLOOD_UI_HOME:-$ui}
+want=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$repo/workspace.blood")
+newest=$BLOOD_VERSION known=1; blood_for "$want" || known=
+ui=$(ui_home); export BLOOD_FOR=$BLOOD_VERSION BLOOD_UI_HOME=$ui
 bin=${PATH_BIN:-$HOME/hero/bin}
 blood=${BLOOD_LINK:-$HOME/.local/blood}
 has() { command -v "$1" > /dev/null 2>&1; }
@@ -35,7 +37,8 @@ Take it away:  claude mcp remove --scope user blood_ui
 T
 }
 
-blood_version() { "$blood/blood" --version 2>/dev/null | awk 'NR == 1 {print $2}'; }
+# In a repo `blood` runs the version that its workspace.blood names, whichever the link points to.
+blood_version() { (cd "$repo" && "$blood/blood" --version) 2>/dev/null | awk 'NR == 1 {print $2}'; }
 install_blood() {
     local root=${BLOOD_HOME:-$HOME/.blood} script
     script=${XDG_CACHE_HOME:-$HOME/.cache}/blood-install-$BLOOD_VERSION.sh
@@ -43,6 +46,8 @@ install_blood() {
     curl -fsSL -o "$script" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
     [ "$( (sha256sum "$script" 2>/dev/null || shasum -a 256 "$script") | cut -d' ' -f1)" = "$BLOOD_INSTALLER" ] || { echo "the installer of Blood is not the one we know" >&2; rm -f "$script"; return 1; }
     sh "$script" --version "$BLOOD_VERSION" --root "$root" > "$script.log" 2>&1 || { tail -5 "$script.log" >&2; return 1; }
+    # The link goes to the newest: an older one that comes beside it does not take it back.
+    if [ -x "$blood/blood" ] && [ "$BLOOD_VERSION" != "$newest" ] && [ "$(blood_version)" = "$BLOOD_VERSION" ]; then return 0; fi
     # An older one that is not a link is kept beside it.
     if [ -L "$blood" ]; then rm "$blood"; elif [ -e "$blood" ]; then mv "$blood" "$blood-$(blood_version)-$(date +%s)"; fi
     ln -s "$root/toolchains/v$BLOOD_VERSION" "$blood"
@@ -52,9 +57,8 @@ install_blood() {
 case $how in install|check|quiet) ;; *) sed -n '2,8p' "$0" >&2; exit 2 ;; esac
 [ "$how" = quiet ] || echo "What $(basename "$repo") needs on this machine ($os $(uname -m)):"
 
-want=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$repo/workspace.blood")
 if [ -z "$want" ]; then lacks toolchain "add this to workspace.blood: toolchain: \"$BLOOD_VERSION\""
-elif [ "$want" != "$BLOOD_VERSION" ]; then lacks versions "this repo is for Blood $want and blood_lib is for $BLOOD_VERSION: bring both up to date"; fi
+elif [ -z "$known" ]; then lacks versions "this repo is for Blood $want and blood_lib is for $BLOOD_VERSION: bring both up to date"; fi
 for t in git curl python3; do if has $t; then good $t "$(command -v $t)"; else lacks $t "$(system $t)"; fi; done
 if has lab; then good lab "$(command -v lab)"; else note lab "gets and pushes repos; see the skill lab"; fi
 

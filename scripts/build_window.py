@@ -75,9 +75,12 @@ def main(entry, out):
     blood = shutil.which("blood") or home / ".local/blood/blood"
     (repo / out).parent.mkdir(parents=True, exist_ok=True)
     if platform.system() == "Darwin": sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out]).returncode)
-    libraries = Path(os.environ.get("BLOOD_UI_HOME", home / ".local/blood-ui"))
-    if not (libraries / "VERSION").exists(): sys.exit(f"{libraries} is not there: run `make setup`")
     all_, version = packages(repo)
+    # Each Blood has its own: the same rule as ui_home in versions.sh.
+    plain = home / ".local/blood-ui"
+    here = (plain / "VERSION").exists() and f" blood-{version} " in (plain / "VERSION").read_text()
+    libraries = Path(os.environ.get("BLOOD_UI_HOME") or (plain if here or not plain.exists() else f"{plain}-{version}"))
+    if not (libraries / "VERSION").exists(): sys.exit(f"{libraries} is not there: run `make setup`")
     stage = repo / f"target/window-{version}"
     if not (stage / "ready").exists():
         stage.mkdir(parents=True, exist_ok=True)

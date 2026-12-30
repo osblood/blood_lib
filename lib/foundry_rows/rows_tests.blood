@@ -72,9 +72,9 @@ test "a row goes to its file and comes back, also when SQLite is thrown away" {
     let all = std.sync.Mutex.new(Repos {})
     let names = std.sync.Mutex.new(Names {})
     defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_1(all, names)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_1(all, names)? }
     // Another SQLite, with nothing in it.
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_again(all, names)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_again(all, names)? }
 }
 
 /// A layer may hold a param, and no local.
@@ -120,7 +120,7 @@ test "what others change comes in, and what was changed here stays" {
     let all = std.sync.Mutex.new(Repos {})
     let names = std.sync.Mutex.new(Names {})
     defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_2(all, names)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_2(all, names)? }
 }
 
 /// A layer may hold a param, and no local.
@@ -163,7 +163,7 @@ test "a vault has its own rows, and is what the router says" {
     let all = std.sync.Mutex.new(Repos {})
     let names = std.sync.Mutex.new(Names {})
     defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_3(all, names)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_3(all, names)? }
 }
 
 /// A layer may hold a param, and no local.
@@ -203,7 +203,7 @@ test "two rows with one sid at the first look: that of Foundry counts, and ours 
     let all = std.sync.Mutex.new(Repos { there: ["default"] })
     let names = std.sync.Mutex.new(Names {})
     defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_4(all, names)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_4(all, names)? }
 }
 
 /// A layer may hold a param, and no local.
