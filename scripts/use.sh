@@ -53,13 +53,24 @@ poraui_spec() {
         *)              echo "" ;;
     esac
 }
+# A library that lives with its program, in the lib/ of another repo beside this one. As it lies there; with its own branch.
+home_of() { case "$1" in mycelium_node) echo "$(cd "$from/.." && pwd)/blood_mycelium" ;; esac; }
+ensure_home() {
+    [ -d "$1/.git" ] || lab repo pull "blood_code/$(basename "$1")"
+    [ -d "$1/.git" ] || { echo "$(basename "$1") is not in $1: run lab repo pull blood_code/$(basename "$1")" >&2; exit 1; }
+}
 ensure_poraui() {
     [ -d "$poraui_dir/.git" ] || lab repo pull blood_code/poraui
     [ -d "$poraui_dir/.git" ] || { echo "poraui is not in $poraui_dir: run lab repo pull blood_code/poraui" >&2; exit 1; }
 }
 # take NAME FOLDER [REV]: one library as it lies there, or of a commit
 take() {
-    local pspec
+    local pspec home
+    home=$(home_of "$1")
+    if [ -n "$home" ]; then
+        [ -f "$home/lib/$1/package.blood" ] || { echo "$(basename "$home") has no lib/$1" >&2; exit 1; }
+        mkdir -p "$2"; mirrors+=("$home/lib/$1" "$2"); return
+    fi
     pspec=$(poraui_spec "$1")
     if [ -n "$pspec" ]; then
         ensure_poraui
@@ -96,6 +107,7 @@ case ${2:-fill} in
 fill)
     "$from/scripts/newest.sh" "$from"
     if grep -qE "^(poraui|hero)(_|$)" <<< "$names"; then "$from/scripts/newest.sh" "$poraui_dir"; fi
+    for n in $names; do home=$(home_of "$n"); [ -z "$home" ] || { ensure_home "$home"; "$from/scripts/newest.sh" "$home"; }; done
     level
     mkdir -p "$lib"
     touch "$lib/.from"
@@ -109,6 +121,14 @@ fill)
 check)
     level; at=${rev:-HEAD}
     for n in $names; do
+        home=$(home_of "$n")
+        if [ -n "$home" ]; then
+            ensure_home "$home"
+            there=$(git -C "$home" ls-tree -r "HEAD:lib/$n" 2>/dev/null | awk '{print $3, $4}' | sort)
+            ours=$(cd "$lib/$n" 2>/dev/null && find . -type f | sed 's|^\./||' | while read -r f; do echo "$(git hash-object --no-filters "$f") $f"; done | sort) || true
+            [ -n "$there" ] && [ "$there" = "$ours" ] || { echo "lib/$n is not what $(basename "$home") has committed" >&2; exit 1; }
+            continue
+        fi
         pspec=$(poraui_spec "$n")
         if [ -n "$pspec" ]; then
             ensure_poraui
@@ -132,6 +152,10 @@ check)
 pushed)
     [ -z "$(here status --porcelain -- lib)" ] || { echo "blood_lib has changes that are not committed: push it first" >&2; exit 1; }
     [ -n "$(here branch -r --contains HEAD)" ] || { echo "the commit of blood_lib is not pushed: push it first" >&2; exit 1; }
+    for n in $names; do
+        home=$(home_of "$n"); [ -n "$home" ] || continue
+        [ -z "$(git -C "$home" status --porcelain -- "lib/$n")" ] && [ -n "$(git -C "$home" branch -r --contains HEAD)" ] || { echo "lib/$n of $(basename "$home") is not pushed: push it first" >&2; exit 1; }
+    done
     "$0" "$repo" check
     ;;
 *) sed -n '2,12p' "$0" >&2; exit 2 ;;

@@ -80,4 +80,13 @@ newer two; echo "// open" >> ../blood_lib/README.md
 out=$(m libs LIB_NEWEST=1 2>&1); [[ $out == *"1 commits behind"* ]] && ! has two || bad "over open work: $out"
 g checkout -q -- README.md; g remote set-url origin "$at/nowhere.git"
 out=$(m libs LIB_NEWEST=1 2>&1) || bad "it does not build without the Forge"; [[ $out == *"cannot ask"* ]] || bad "it said: $out"
+# A library that lives with its program comes from the repo of that one, beside blood_lib.
+mkdir -p ../blood_mycelium/lib/mycelium_node; n() { git -C ../blood_mycelium -c user.name=test -c user.email=test@localhost "$@"; }
+echo "// node" > ../blood_mycelium/lib/mycelium_node/package.blood; n init -q; n add -A; n commit -qm node
+edit 's/"lib\/rpcbin"/"lib\/rpcbin", "lib\/mycelium_node"/'; m libs > /dev/null
+grep -q '// node' lib/mycelium_node/package.blood || bad "mycelium_node does not come from its repo"
+m libs-check > /dev/null || bad "libs-check does not take mycelium_node"
+m libs-pushed > /dev/null 2>&1 && bad "libs-pushed takes a mycelium_node that is not pushed"
+echo "// more" >> ../blood_mycelium/lib/mycelium_node/package.blood; m libs > /dev/null
+m libs-check > /dev/null 2>&1 && bad "libs-check takes a mycelium_node that is not committed"
 echo "ok: a repo gets its libraries"
