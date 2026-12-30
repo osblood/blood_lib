@@ -1,0 +1,91 @@
+/// The vaults of hero_router: only what is called here. Taken from what `oschema` makes of its schemas.
+namespace foundry_rows
+
+/// hero_router.vault — the vault registry: named sets of Git and Foundry repositories
+/// Book: docs/hero_router_specs/03_vaults. vid 0 = "system" (This Hero), always present.
+@derive(rpcbin.Wire, std.Copy, std.Eq, std.Show)
+pub enum VaultState {
+    Active,
+    Archived,
+}
+
+/// withdrawn=followed, owner stopped sharing
+@derive(rpcbin.Wire, std.Copy, std.Eq, std.Show)
+pub enum VaultOrigin {
+    Own,
+    Followed,
+    Withdrawn,
+}
+
+/// branch ""=default branch
+@derive(rpcbin.Wire)
+pub struct GitRepo {
+    pub url: str,
+    pub branch: str = "",
+}
+
+/// introducer=router key (""=this Hero on write); branch ""=trunk
+@derive(rpcbin.Wire)
+pub struct FoundryRepo {
+    pub introducer: str = "",
+    pub name: str = "",
+    pub branch: str = "",
+}
+
+/// exactly one of git / foundry; patterns = regex on whole addresses (osis:<category>/<instance>, collection:<type>/<name>), anchored; "*"=everything
+@derive(rpcbin.Wire)
+pub struct VaultRepo {
+    pub git: Option<GitRepo> = .None,
+    pub foundry: Option<FoundryRepo> = .None,
+    pub include: Vec<str> = [],
+    pub exclude: Vec<str> = [],
+}
+
+@derive(rpcbin.Wire)
+pub struct Vault {
+    /// 0=system
+    pub vid: u16 = 0,
+    /// [a-z0-9_], unique
+    pub name: str = "",
+    pub label: str = "",
+    pub about: str = "",
+    pub state: VaultState,
+    pub repos: Vec<VaultRepo> = [],
+    pub origin: VaultOrigin,
+    /// followed: owner's router key
+    pub owner: Option<str> = .None,
+    /// followed: the vault's name on the owner's Hero
+    pub owner_name: Option<str> = .None,
+    /// bumps on every change
+    pub version: u32 = 0,
+    pub created_at: rpcbin.Time,
+    pub updated_at: rpcbin.Time,
+}
+
+@derive(rpcbin.Wire)
+pub struct VaultOsisReq {
+    pub vid: u16 = 0,
+    pub category: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct OsisInstance {
+    pub vid: u16 = 0,
+    pub category: str = "",
+    pub instance: str = "",
+    /// the vault's entry that holds it
+    pub repo: VaultRepo,
+    /// _osis/<category>/<instance>
+    pub path: str,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "vault")
+pub shareable service VaultList {
+    @rpcbin.Op(errors: "error -32007 #0{\"error\"?:#1{\"message\":str,},}\nerror -32006 #0{\"error\"?:#1{\"message\":str,},}\nerror -32005 #0{\"error\"?:#1{\"message\":str,},}\nerror -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn vault_list() -> Vec<Vault> fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32007 #0{\"error\"?:#1{\"message\":str,},}\nerror -32006 #0{\"error\"?:#1{\"message\":str,},}\nerror -32005 #0{\"error\"?:#1{\"message\":str,},}\nerror -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn vault_get(key: str) -> Vault fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32007 #0{\"error\"?:#1{\"message\":str,},}\nerror -32006 #0{\"error\"?:#1{\"message\":str,},}\nerror -32005 #0{\"error\"?:#1{\"message\":str,},}\nerror -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn vault_osis(req: VaultOsisReq) -> OsisInstance fails { rpcbin.Fault }
+}

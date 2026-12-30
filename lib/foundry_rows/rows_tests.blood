@@ -1,0 +1,219 @@
+namespace foundry_rows
+
+@derive(store.Obin, std.Json)
+struct Card { pub title: str = "", pub tags: Vec<str> = [], pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None }
+
+impl store.Row for Card {
+    fn domain() -> str { "board" }
+    fn kind() -> str { "card" }
+    fn title() -> str { "Card" }
+    fn sid(x: Self) -> str { (x.sid ?? "").clone() }
+    fn made_at(x: Self) -> str { (x.created_at ?? "").clone() }
+    fn stamp(mut x: Self, sid: str, made_at: str, now: str) { x.sid = .Some(sid.clone()); x.created_at = .Some(made_at.clone()); x.updated_at = .Some(now.clone()) }
+    fn index_fields() -> Vec<(str, str)> { [("title", "str")] }
+    fn cells(x: Self) -> Vec<store.Cell> { [store.word_cell("title", x.title)] }
+}
+impl store.Rules for Card {}
+
+layer Cards: store.Forms {
+    fn domains() -> Vec<store.Domain> { [store.Domain { name: "board", oschema: 1, shape: "x", kinds: ["card"], fields: [("title", "str")] }] }
+    fn text(domain: str, kind: str, value: Vec<u8>) -> Option<str> { store.text_form<Card>(value) }
+    fn from_text(domain: str, kind: str, text: str) -> Option<store.Form> { store.form_of_text<Card>(text) }
+    fn from_bytes(domain: str, kind: str, value: Vec<u8>) -> Option<store.Form> { store.form_of_bytes<Card>(value) }
+}
+
+struct Repos { pub files: Map<str, Vec<u8>> = Map.new(), pub there: Vec<str> = [], pub n: u64 = 0, pub down: bool = false, pub reads: u64 = 0 }
+
+/// A Foundry in memory. The name of a file in it is `<repo>|<path>`.
+layer Shelf.Fake(all: std.sync.Mutex<Repos>): Shelf {
+    fn mark(repo: str) -> Option<str> fails { rpcbin.Fault } {
+        if all.with({ mut r => r.down }) { fail late("test") }
+        all.with({ mut r => if r.there.contains(repo) { Option.Some("${r.n}") } else { Option<str>.None } })
+    }
+    fn create(repo: str, about: str) fails { rpcbin.Fault } { all.with({ mut r => r.there.push(repo.clone()) }) }
+    fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault } {
+        all.with({ mut r => [(k[repo.len() + 1..k.len()].clone(), rpcbin.hex(std.hash.blake3(v)[..].to_vec())) for (k, v) in r.files.entries() if k.starts_with("$repo|$folder/")] })
+    }
+    fn read(repo: str, path: str) -> Vec<u8> fails { rpcbin.Fault } { all.with({ mut r => r.reads += 1; r.files.get_cloned("$repo|$path") ?? [] }) }
+    fn stage(repo: str, texts: Vec<(str, str)>, bytes: Vec<(str, Vec<u8>)>, gone: Vec<str>) fails { rpcbin.Fault } {
+        if all.with({ mut r => r.down }) { fail late("test") }
+        all.with({ mut r =>
+        r.n += 1
+        for p in gone { let _ = r.files.remove("$repo|$p") }
+        for (p, t) in texts { let _ = r.files.insert("$repo|$p", std.bytes.of_str(t)) }
+        for (p, b) in bytes { let _ = r.files.insert("$repo|$p", b.clone()) }
+        })
+    }
+}
+
+struct Names { pub lumen: Option<Found> = .None }
+layer Vaults.Fake(all: std.sync.Mutex<Names>): Vaults {
+    fn find(vid: u64) -> Found fails { rpcbin.Fault } { if all.with({ n => if vid == 3 { n.lumen.clone() } else { Option<Found>.None } }) is .Some(f) { f.clone() } else { fail rpcbin.Fault { status: 1, code: -32005, text: "there is no vault $vid" } } }
+}
+
+fn lumen(repo: str, archived: bool) -> Found { Found { name: "lumen", label: "Lumen", repo: repo.clone(), path: "_osis/planner/lumen", archived } }
+
+fn begin() needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault, sql.Error } {
+    store.make_tables()?
+    for d in provide { Cards } { store.Forms.domains() } { let _ = store.open(d)? }
+    prepare()?
+}
+
+fn add(title: str) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } { store.set<Card>(Card { title: title.clone(), tags: ["a", "é"] })? }
+fn titles() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } { std.text.join([c.title.clone() for c in store.all<Card>()?], ",") }
+fn text_at(all: std.sync.Mutex<Repos>, path: str) -> str { all.with({ mut r => std.text.from_utf8(r.files.get_cloned(path) ?? []) ?? "" }) }
+fn put_file(all: std.sync.Mutex<Repos>, path: str, text: str) { all.with({ mut r => r.n += 1; let _ = r.files.insert(path.clone(), std.bytes.of_str(text)) }) }
+fn names_of(all: std.sync.Mutex<Repos>) -> Vec<str> { all.with({ mut r => let out = [k.clone() for (k, _) in r.files.entries()]; out.sort(); out }) }
+fn code_of(r: Result<(), rpcbin.Fault>) -> i64 { match r { .Ok(_) => 0, .Err(rpcbin.Fault { code, .. }) => code } }
+
+const MAIN: str = "default|_osis/planner/system"
+
+test "a row goes to its file and comes back, also when SQLite is thrown away" {
+    let all = std.sync.Mutex.new(Repos {})
+    let names = std.sync.Mutex.new(Names {})
+    defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_1(all, names)? }
+    // Another SQLite, with nothing in it.
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_again(all, names)? }
+}
+
+/// A layer may hold a param, and no local.
+fn go_1(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error } {
+    provide { std.sys.Stdio.Null, Cards, Shelf.Fake(all), Vaults.Fake(names), store.Place.Is("hero_planner", 0), Main.At("default", "_osis/planner/system"), Turn.On(std.sync.Atomic.new<bool>(false)) } {
+        begin()?
+        // From before Foundry.
+        let first = add("one")?
+        enter(0, true)?
+        assert left()? == 0
+        assert names_of(all) == ["$MAIN/.osis_instance", "$MAIN/board/card/$first.otoml", "$MAIN/board/card/_seq/01.json"]
+        assert text_at(all, "$MAIN/board/card/$first.otoml").starts_with("O:\ncreated_at = ")
+        let second = add("two")?
+        assert left()? == 2
+        assert round(0)? == []
+        assert left()? == 0 && names_of(all).contains("$MAIN/board/card/$second.otoml")
+        // Our own files are read once, and then left alone.
+        assert round(0)? == []
+        let reads = all.with({ mut r => r.reads })
+        assert round(0)? == []
+        assert all.with({ mut r => r.reads }) == reads
+        // Written, and removed before anybody looked.
+        let third = add("three")?
+        let _ = round(0)?
+        assert store.delete<Card>(third)?
+        let _ = round(0)?
+        assert !names_of(all).contains("$MAIN/board/card/$third.otoml") && titles()? == "one,two"
+    }
+}
+
+fn go_again(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error } {
+    provide { std.sys.Stdio.Null, Cards, Shelf.Fake(all), Vaults.Fake(names), store.Place.Is("hero_planner", 0), Main.At("default", "_osis/planner/system"), Turn.On(std.sync.Atomic.new<bool>(false)) } {
+        begin()?
+        enter(0, true)?
+        assert titles()? == "one,two" && left()? == 0
+        assert store.having<Card>([store.word_cell("title", "two")])?.len() == 1
+        // No sid is given again, not even that of the row that is gone.
+        assert rpcbin.number_of(add("four")?) == .Some(1 + 3 * 1296)
+    }
+}
+
+test "what others change comes in, and what was changed here stays" {
+    let all = std.sync.Mutex.new(Repos {})
+    let names = std.sync.Mutex.new(Names {})
+    defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_2(all, names)? }
+}
+
+/// A layer may hold a param, and no local.
+fn go_2(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error } {
+    provide { std.sys.Stdio.Null, Cards, Shelf.Fake(all), Vaults.Fake(names), store.Place.Is("hero_planner", 0), Main.At("default", "_osis/planner/system"), Turn.On(std.sync.Atomic.new<bool>(false)) } {
+        begin()?
+        enter(0, true)?
+        let (a, b) = (add("one")?, add("two")?)
+        let _ = round(0)?
+        let _ = round(0)?
+        let file = "$MAIN/board/card/$a.otoml"
+        put_file(all, file, text_at(all, file).replace("one", "uno"))
+        put_file(all, "$MAIN/board/card/0zz1.conflict-abc.otoml", "O:\n")
+        put_file(all, "$MAIN/board/card/0zz2.otoml", "no row")
+        assert round(0)? == ["board"] && titles()? == "uno,two"
+        assert store.having<Card>([store.word_cell("title", "uno")])?.len() == 1
+        assert round(0)? == []
+        // At both ends: ours stays.
+        put_file(all, file, text_at(all, file).replace("uno", "theirs"))
+        let mine = store.get<Card>(a)?
+        mine.title = "ours"
+        let _ = store.set<Card>(mine)?
+        assert round(0)? == [] && titles()? == "ours,two" && text_at(all, file).contains("ours")
+        // Removed there.
+        all.with({ mut r => r.n += 1; let _ = r.files.remove("$MAIN/board/card/$b.otoml") })
+        assert round(0)? == ["board"] && titles()? == "ours"
+        // Away: what is written waits.
+        all.with({ mut r => r.down = true })
+        let _ = add("later")?
+        assert code_of(try { let _ = round(0)? }) == -32603 && left()? == 2
+        assert code_of(try { enter(0, false)? }) == 0
+        // The repository was made again, and is empty: that removes nothing here.
+        all.with({ mut r => r.down = false; r.files.clear(); r.there = [] })
+        let _ = round(0)?
+        assert titles()? == "ours,later" && names_of(all).contains(file) && left()? == 0
+    }
+}
+
+test "a vault has its own rows, and is what the router says" {
+    let all = std.sync.Mutex.new(Repos {})
+    let names = std.sync.Mutex.new(Names {})
+    defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_3(all, names)? }
+}
+
+/// A layer may hold a param, and no local.
+fn go_3(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error } {
+    provide { std.sys.Stdio.Null, Cards, Shelf.Fake(all), Vaults.Fake(names), store.Place.Is("hero_planner", 0), Main.At("default", "_osis/planner/system"), Turn.On(std.sync.Atomic.new<bool>(false)) } {
+        begin()?
+        enter(0, true)?
+        let _ = add("main")?
+        assert code_of(try { enter(3, true)? }) == -32005
+        names.with({ mut n => n.lumen = .Some(lumen("lumen_data", false)) })
+        // An empty vault while Foundry is away: no rows is not what it says.
+        all.with({ mut r => r.down = true })
+        assert code_of(try { enter(3, true)? }) == -32603
+        all.with({ mut r => r.down = false })
+        enter(3, false)?
+        provide { store.Place.Is("hero_planner", 3) } { assert titles()? == ""; let _ = add("in the vault")? }
+        for v in used()? { let _ = round(v)? }
+        assert titles()? == "main" && left()? == 0
+        assert names_of(all).contains("lumen_data|_osis/planner/lumen/board/card/0001.otoml") && names_of(all).contains("$MAIN/board/card/0001.otoml")
+        // Archived: it can be read.
+        names.with({ mut n => n.lumen = .Some(lumen("lumen_data", true)) })
+        look()?
+        assert code_of(try { enter(3, true)? }) == 0 && code_of(try { enter(3, false)? }) == -32006
+        // Another repository: the rows of the first one are not shown for it.
+        names.with({ mut n => n.lumen = .Some(lumen("other_data", false)) })
+        look()?
+        enter(3, true)?
+        provide { store.Place.Is("hero_planner", 3) } { assert titles()? == "" }
+        assert text_at(all, "lumen_data|_osis/planner/lumen/board/card/0001.otoml").contains("in the vault")
+        names.with({ mut n => n.lumen = .None })
+        look()?
+        assert used()? == [0u64] && code_of(try { enter(3, true)? }) == -32005 && titles()? == "main"
+    }
+}
+
+test "two rows with one sid at the first look: that of Foundry counts, and ours stays beside it" {
+    let all = std.sync.Mutex.new(Repos { there: ["default"] })
+    let names = std.sync.Mutex.new(Names {})
+    defer { let _ = std.sync.Mutex.into_inner(move all); let _ = std.sync.Mutex.into_inner(move names); }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } { go_4(all, names)? }
+}
+
+/// A layer may hold a param, and no local.
+fn go_4(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, sql.Error } {
+    provide { std.sys.Stdio.Null, Cards, Shelf.Fake(all), Vaults.Fake(names), store.Place.Is("hero_planner", 0), Main.At("default", "_osis/planner/system"), Turn.On(std.sync.Atomic.new<bool>(false)) } {
+        begin()?
+        let _ = add("here")?
+        put_file(all, "$MAIN/board/card/0001.otoml", "O:\nsid = \"0001\"\ntitle = \"there\"\n")
+        enter(0, true)?
+        assert titles()? == "there"
+        assert [n.clone() for n in names_of(all) if n.contains("0001.conflict-") && n.ends_with(".obin")].len() == 1
+    }
+}

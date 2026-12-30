@@ -1,0 +1,150 @@
+/// Hero Foundry: only what is called here. Taken from what `oschema` makes of its schemas; the id of a method has the whole
+/// shape of its params and its result in it, so take a changed one over whole.
+namespace foundry_rows
+
+@derive(rpcbin.Wire)
+pub struct ReadFileB64Input {
+    /// repository name (required)
+    pub repo_name: str = "",
+    /// ?=trunk; a branch name
+    pub revision: Option<str> = .None,
+    /// rel: repo root
+    pub path: str,
+}
+
+@derive(rpcbin.Wire)
+pub struct FileContentB64 {
+    /// standard base64 of the raw bytes, binary-safe
+    pub content: str = "",
+    /// bytes, before encoding
+    pub size: u64 = 0,
+    /// lower-case hex SHA-256 of the raw bytes
+    pub sha256: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct FindFilesInput {
+    /// repository name (required)
+    pub repo_name: str = "",
+    pub branch: str = "",
+    /// glob
+    pub pattern: str = "",
+    pub max_depth: u32 = 0,
+    /// ""=root
+    pub directory: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct FoundFile {
+    pub path: str,
+    pub hash: str = "",
+    /// bytes
+    pub size: u64 = 0,
+    /// debug tag, e.g. "Regular"
+    pub file_type: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct FindFilesResult {
+    pub pattern: str = "",
+    pub count: u64 = 0,
+    pub files: Vec<FoundFile> = [],
+}
+
+/// hero_foundry.repo — staged writes: batch now, commit by policy or on flush
+/// repo_stage puts writes and deletes into the repository's durable staging
+/// area without committing. Staged work is committed when any of these holds:
+/// no new staged change for policy.idle_ms, the oldest staged change is
+/// policy.max_ms old, policy.max_files paths are staged, policy.max_bytes
+/// logical bytes are pending, on clean shutdown, or on repo_flush. Reads of the
+/// trunk (repo_read_file, repo_read_file_b64, repo_stat_file, repo_list_files,
+/// repo_find_files) see staged content at once; history (repo_list_commits,
+/// repo_get_info.trunk_tip) moves only when it is committed. Staging is trunk
+/// only. repo_staged_paths lists the staged paths, the total and the trunk tip.
+/// A stage that creates names its new paths in `absent`: checked and staged
+/// under one lock, so of two callers creating the same path one is staged and
+/// the other gets the path back in `present`, with nothing of its batch staged.
+@derive(rpcbin.Wire)
+pub struct StageInput {
+    /// repository name (required)
+    pub repo_name: str = "",
+    /// ""="trunk"; any other branch is refused
+    pub branch: str = "",
+    /// deprecated, ignored: the author is the verified caller
+    pub author: Option<str> = .None,
+    /// path → UTF-8 text
+    pub writes: Map<str, str> = Map.new(),
+    /// path → standard base64 of the raw bytes
+    pub writes_b64: Map<str, str> = Map.new(),
+    /// applied before the writes: a path in both ends written
+    pub deletes: Vec<str> = [],
+    /// paths that must not exist (staged or committed): when one does, nothing is staged and StageResult.present names it
+    pub absent: Vec<str> = [],
+}
+
+@derive(rpcbin.Wire)
+pub struct StageResult {
+    /// paths this call staged (writes + deletes)
+    pub staged: u32 = 0,
+    /// staged paths now waiting for a commit
+    pub pending_files: u32 = 0,
+    /// logical bytes now waiting for a commit
+    pub pending_bytes: u64 = 0,
+    /// paths of StageInput.absent that exist; when not empty, nothing was staged
+    pub present: Vec<str> = [],
+}
+
+/// hero_foundry.repo — repo status, drain/sync health, block completeness, raw open/init/reset
+@derive(rpcbin.Wire)
+pub struct RepoInfo {
+    /// legacy, always ""
+    pub path: str,
+    pub name: str = "",
+    /// Fossil project-code hash
+    pub code: str = "",
+    pub read_write: bool = false,
+    /// monotonic; 0=unknown; resets on restart
+    pub staged_seq: u64 = 0,
+    /// ""=no commits or unknown
+    pub trunk_tip: str = "",
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "repo")
+pub shareable service Repo {
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn repo_read_file_b64(req: ReadFileB64Input) -> FileContentB64 fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn repo_find_files(req: FindFilesInput) -> FindFilesResult fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn repo_stage(req: StageInput) -> StageResult fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn repo_get_info(repo_name: str) -> RepoInfo fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Wire)
+pub struct CreateRepositoryInput {
+    /// normalized; non-empty after normalization
+    pub name: str = "",
+    /// ""=none
+    pub description: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct RepoCreateResult {
+    pub name: str = "",
+    /// db.foundry path
+    pub path: str,
+    pub description: str = "",
+    /// always true
+    pub read_write: bool = false,
+    /// server_join_repository only: true = joined, the first pull still runs in the background
+    pub pulling: Option<bool> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "server")
+pub shareable service Server {
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_create_repository(req: CreateRepositoryInput) -> RepoCreateResult fails { rpcbin.Fault }
+}

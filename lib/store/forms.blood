@@ -1,6 +1,6 @@
-/// A stored row as JSON, and back. A row in the store has only a byte for the name of each field, so what
-/// must be read elsewhere (`foundry_rows` makes files of rows) goes through the type. `oschema` writes for
-/// each domain which type a kind is, and `Forms.All` for the whole service.
+/// Stored rows as text without knowing their type: for what brings rows elsewhere, as `foundry_rows` does. In the store
+/// a row has only a byte for the name of each field, so it must go through its type. `oschema` writes for each domain
+/// which type a kind is, and `Forms.All` for the whole service.
 namespace store
 
 /// A row that came from elsewhere, ready to be put in the store.
@@ -9,15 +9,27 @@ pub struct Form { pub value: Vec<u8>, pub cells: Vec<Cell> }
 /// Every stored type of a service.
 pub shareable service Forms {
     fn domains() -> Vec<Domain>
-    /// `.None`: there is no such type, or the row cannot be read.
-    fn json(domain: str, kind: str, value: Vec<u8>) -> Option<str>
-    fn read(domain: str, kind: str, json: str) -> Option<Form>
+    /// A row as OTOML. `.None`: there is no such type, or this text would not give the same row back.
+    fn text(domain: str, kind: str, value: Vec<u8>) -> Option<str>
+    /// A row from its OTOML, or from the bytes of a stored one.
+    fn from_text(domain: str, kind: str, text: str) -> Option<Form>
+    fn from_bytes(domain: str, kind: str, value: Vec<u8>) -> Option<Form>
 }
 
-pub fn json_of<T: Obin + std.Json>(value: Vec<u8>) -> Option<str> {
-    try { let x: T = row_of<T>(value)?; .Some(std.json.encode(x)) } catch { rpcbin.Malformed { .. } => .None }
+pub fn text_form<T: Row + Obin + std.Json>(value: Vec<u8>) -> Option<str> {
+    try {
+        let x: T = row_of<T>(value)?
+        let text = row_text<T>(x)
+        let (y, _) = row_from<T>(text)?
+        let back: T = y
+        if row_bytes(back) == row_bytes(x) { .Some(text) } else { .None }
+    } catch { rpcbin.Malformed { .. } => .None, NoRecord { .. } => .None }
 }
 
-pub fn form_of<T: Row + Obin + std.Json>(json: str) -> Option<Form> {
-    try { let x: T = std.json.decode<T>(json)?; .Some(Form { value: row_bytes(x), cells: Row.cells(x) }) } catch { std.json.Bad => .None }
+pub fn form_of_text<T: Row + Obin + std.Json>(text: str) -> Option<Form> {
+    try { let (y, _) = row_from<T>(text)?; let x: T = y; .Some(Form { value: row_bytes(x), cells: Row.cells(x) }) } catch { NoRecord { .. } => .None }
+}
+
+pub fn form_of_bytes<T: Row + Obin>(value: Vec<u8>) -> Option<Form> {
+    try { let x: T = row_of<T>(value)?; .Some(Form { value: row_bytes(x), cells: Row.cells(x) }) } catch { rpcbin.Malformed { .. } => .None }
 }

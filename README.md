@@ -7,6 +7,7 @@ The libraries that Blood programs share. One place, and no copies in other repos
 | `rpcbin` | binary RPC: packing, server, client, sessions, live streams |
 | `command_line` | `--start`, `--stop`, `--list`, `--debug` and the others |
 | `store` | rows in SQLite, in the form of the Rust library; and as a folder of OTOML files (`export`, `seed`, `apply`, `plan`), the same text as from Rust |
+| `foundry_rows` | those rows as files in a Foundry repository, another one for each vault |
 | `oschema` | reads the `.oschema` files of a service |
 | `openrpc` | the OpenRPC document of an `.oschema`, with its intents, word for word as Rust makes it |
 | `pdf_writer` | makes PDF files, and reads the fonts for that |

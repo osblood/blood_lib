@@ -1,0 +1,425 @@
+/// The rows of a service as files in a Foundry repository, one repository and folder for each vault, laid out as the Rust
+/// library does:
+///
+/// | In the folder of the instance | |
+/// |---|---|
+/// | `.osis_instance` | this folder has been taken in use |
+/// | `<domain>/<type>/<sid>.otoml` | a row, to be read by people and by Rust; `.obin` when its text would not give the same row |
+/// | `<domain>/<type>/_seq/<writer>.json` | the last sid this writer gave |
+///
+/// The service works in SQLite. A write there also notes, in the same transaction, which row changed ([[prepare]] sets
+/// triggers for that), and [[round]] brings those rows to Foundry about a second later. So a call never waits for
+/// Foundry, and what was written while Foundry was away goes later. The other way, a round takes what others changed in
+/// the repository. A row that was changed at both ends keeps what this Hero wrote; the other text is in the history.
+///
+/// The SQLite file can be thrown away when nothing waits: the first round makes the rows again.
+namespace foundry_rows
+
+priv const TABLES: str = "
+CREATE TABLE IF NOT EXISTS foundry_place (
+    vid      INTEGER PRIMARY KEY,
+    name     TEXT    NOT NULL,
+    label    TEXT    NOT NULL,
+    repo     TEXT    NOT NULL,
+    path     TEXT    NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    linked   INTEGER NOT NULL DEFAULT 0,
+    mark     TEXT    NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS foundry_out (n INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS foundry_out_key ON foundry_out (key);
+CREATE TABLE IF NOT EXISTS foundry_seen (vid INTEGER NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (vid, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS foundry_quiet (yes INTEGER PRIMARY KEY);
+"
+
+priv fn noted(row: str, mine: str) -> str { "substr($row.key, 1, ${mine.len()}) = '$mine' AND NOT EXISTS (SELECT 1 FROM foundry_quiet)" }
+
+/// Makes the tables, and the triggers that note each row that changes. `foundry_quiet` holds a row only inside the
+/// transaction that takes rows from Foundry: those need not go back.
+pub fn prepare() needs { sql.Db, store.Place } fails { sql.Error } {
+    let mine = "osis:${store.Place.service()}:"
+    let (new, old) = (noted("NEW", mine), noted("OLD", mine))
+    sql.exec_script(TABLES)?
+    sql.exec_script("
+CREATE TRIGGER IF NOT EXISTS foundry_new  AFTER INSERT ON osis_kv WHEN $new BEGIN INSERT INTO foundry_out (key) VALUES (NEW.key); END;
+CREATE TRIGGER IF NOT EXISTS foundry_set  AFTER UPDATE ON osis_kv WHEN $new BEGIN INSERT INTO foundry_out (key) VALUES (NEW.key); END;
+CREATE TRIGGER IF NOT EXISTS foundry_gone AFTER DELETE ON osis_kv WHEN $old BEGIN INSERT INTO foundry_out (key) VALUES (OLD.key); END;
+")?
+}
+
+@derive(sql.Row) priv struct At { priv vid: i64, priv name: str, priv label: str, priv repo: str, priv path: str, priv archived: i64, priv linked: i64, priv mark: str }
+@derive(sql.Row) priv struct Seen { priv path: str, priv hash: str }
+@derive(sql.Row) priv struct Key { priv key: str }
+
+/// What a key in the store, or a file, is about.
+priv struct Thing { priv domain: str, priv kind: str, priv sid: str, priv counter: bool }
+
+priv fn kinds() -> Map<str, str> needs { store.Forms } {
+    let out: Map<str, str> = Map.new()
+    for d in store.Forms.domains() { for k in d.kinds { let _ = out.insert(k.clone(), d.name.clone()) } }
+    out
+}
+
+priv fn is_vault(s: str) -> bool { s.len() > 1 && s.starts_with("c") && (std.text.parse_u64(s[1..s.len()]) ?? 0) > 0 }
+
+/// `osis:<service>:[c<vid>:]<type>:<sid>`, and `..:<type>:_seq:<writer>`.
+priv fn head(vid: i64) -> str needs { store.Place } { if vid == 0 { "osis:${store.Place.service()}:" } else { "osis:${store.Place.service()}:c$vid:" } }
+
+priv fn vid_of(key: str) -> i64 needs { store.Place } {
+    let rest = key[head(0).len()..key.len()].clone()
+    let parts = rest.split(":")
+    if parts.len() > 2 && is_vault(parts[0]) { std.text.parse_i64(parts[0][1..parts[0].len()]) ?? 0 } else { 0 }
+}
+
+priv fn of_key(key: str, vid: i64, all: Map<str, str>) -> Option<Thing> needs { store.Place } {
+    let rest = key[head(vid).len()..key.len()].clone()
+    let parts = rest.split(":")
+    let .Some(domain) = all.get_cloned(parts[0]) else { return .None }
+    if parts.len() == 2 && rpcbin.number_of(parts[1]) is .Some(_) { return .Some(Thing { domain, kind: parts[0].clone(), sid: parts[1].clone(), counter: false }) }
+    if parts.len() == 3 && parts[1] == "_seq" { return .Some(Thing { domain, kind: parts[0].clone(), sid: parts[2].clone(), counter: true }) }
+    .None
+}
+
+priv fn key_of(t: Thing, vid: i64) -> str needs { store.Place } { "${head(vid)}${t.kind}:${if t.counter { "_seq:" } else { "" }}${t.sid}" }
+
+/// The file without what is behind its dot.
+priv fn stem(t: Thing, at: At) -> str { "${at.path}/${t.domain}/${t.kind}/${if t.counter { "_seq/" } else { "" }}${t.sid}" }
+
+/// `.None`: a file that is no row, such as one a merge kept beside another.
+priv fn of_file(path: str, at: At, all: Map<str, str>) -> Option<Thing> {
+    if !path.starts_with("${at.path}/") { return .None }
+    let rest = path[at.path.len() + 1..path.len()].clone()
+    let parts = rest.split("/")
+    if parts.len() < 3 { return .None }
+    let name = parts[parts.len() - 1].clone()
+    let dot = name.rfind(".") ?? { return .None }
+    let (sid, end) = (name[0..dot].clone(), name[dot..name.len()].clone())
+    let .Some(domain) = all.get_cloned(parts[1]) else { return .None }
+    if domain != parts[0] { return .None }
+    if parts.len() == 4 && parts[2] == "_seq" && end == ".json" && !sid.contains(".") { return .Some(Thing { domain, kind: parts[1].clone(), sid, counter: true }) }
+    if parts.len() == 3 && (end == ".otoml" || end == ".obin") && rpcbin.number_of(sid) is .Some(_) { return .Some(Thing { domain, kind: parts[1].clone(), sid, counter: false }) }
+    .None
+}
+
+// What waits, and what was seen.
+
+priv fn waits(key: str) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT 1 FROM foundry_out WHERE key = $key LIMIT 1".scalar_opt<i64>()? is .Some(_) }
+
+priv fn waiting(vid: i64) -> Vec<str> needs { sql.Db, store.Place } fails { sql.Error } {
+    [k.key.clone() for k in sql"SELECT key FROM foundry_out GROUP BY key ORDER BY min(n)".query_as<Key>()? if vid_of(k.key) == vid]
+}
+
+/// How many rows are not in Foundry yet, over all vaults.
+pub fn left() -> i64 needs { sql.Db } fails { rpcbin.Fault } { sql"SELECT count(DISTINCT key) FROM foundry_out".scalar<i64>() catch { e => fail store.broken(e) } }
+
+priv fn see(vid: i64, path: str, hash: str) needs { sql.Db } fails { sql.Error } { let _ = sql"INSERT INTO foundry_seen (vid, path, hash) VALUES ($vid, $path, $hash) ON CONFLICT (vid, path) DO UPDATE SET hash = excluded.hash".exec()? }
+
+priv fn seen(vid: i64) -> Map<str, str> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, str> = Map.new()
+    for s in sql"SELECT path, hash FROM foundry_seen WHERE vid = $vid".query_as<Seen>()? { let _ = out.insert(s.path.clone(), s.hash.clone()) }
+    out
+}
+
+priv fn known(vid: i64) -> Option<At> needs { sql.Db } fails { sql.Error } { sql"SELECT vid, name, label, repo, path, archived, linked, mark FROM foundry_place WHERE vid = $vid".query_opt<At>()? }
+
+/// The vaults that were used here, the main one first.
+pub fn used() -> Vec<u64> needs { sql.Db } fails { rpcbin.Fault } { [a.vid.to_u64() for a in sql"SELECT vid, name, label, repo, path, archived, linked, mark FROM foundry_place ORDER BY vid".query_as<At>() catch { e => fail store.broken(e) }] }
+
+/// Every key of a vault in the store.
+priv fn keys_of(vid: i64) -> Vec<str> needs { sql.Db, store.Place } fails { sql.Error } {
+    let from = head(vid)
+    let upto = "${from[0..from.len() - 1]};"
+    [k.key.clone() for k in sql"SELECT key FROM osis_kv WHERE db = 0 AND key >= $from AND key < $upto ORDER BY key".query_as<Key>()? if vid_of(k.key) == vid]
+}
+
+/// Without the packing that Rust may have put around it.
+priv fn bare(b: Vec<u8>) -> Vec<u8> { store.unpacked(b) ?? b.clone() }
+
+// A round.
+
+priv struct News { priv path: str, priv hash: str, priv thing: Thing, priv bytes: Vec<u8> }
+
+priv fn number_in(bytes: Vec<u8>) -> u64 { std.text.parse_u64(std.text.trim_matches((std.text.from_utf8(bytes) ?? "").trim(), "\"")) ?? 0 }
+
+priv fn form_in(n: News) -> Option<store.Form> needs { store.Forms } {
+    if n.path.ends_with(".obin") { return store.Forms.from_bytes(n.thing.domain, n.thing.kind, n.bytes) }
+    store.Forms.from_text(n.thing.domain, n.thing.kind, std.text.from_utf8(n.bytes) ?? "")
+}
+
+/// Takes what is new in the repository. Gives the domains in which a row changed.
+priv fn take(at: At, all: Map<str, str>) -> Vec<str> needs { sql.Db, store.Place, store.Forms, Shelf, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    let made = Shelf.mark(at.repo)? is .None
+    if made { Shelf.create(at.repo, "Rows of the services of this Hero")? }
+    let mark = Shelf.mark(at.repo)? ?? ""
+    if at.linked == 1 && !made && mark == at.mark { return [] }
+    let files: Map<str, str> = Map.new()
+    for (p, h) in Shelf.files(at.repo, at.path)? { let _ = files.insert(p.clone(), h.clone()) }
+    let sign = "${at.path}/.osis_instance"
+    let linked = at.linked == 1 && files.contains(sign)
+    if !linked {
+        // First this, and then the sign: a repository that was made again, and is empty, must never look as if every
+        // row was removed there.
+        let _ = sql"DELETE FROM foundry_seen WHERE vid = ${at.vid}".exec()?
+        let _ = sql"UPDATE foundry_place SET linked = 0 WHERE vid = ${at.vid}".exec()?
+        if !files.contains(sign) { Shelf.stage(at.repo, [(sign, "")], [], [])? }
+    }
+    let before = seen(at.vid)?
+    let news: Vec<News> = []
+    let kept: Vec<(str, Vec<u8>)> = []
+    for (p, h) in files.entries() {
+        if before.get_cloned(p) is .Some(was) && was == h { continue }
+        let .Some(thing) = of_file(p, at, all) else { continue }
+        let n = News { path: p.clone(), hash: h.clone(), thing, bytes: Shelf.read(at.repo, p)? }
+        // The first time both ends can have a row of one sid. That of Foundry counts, and ours stays beside it.
+        if !linked && !n.thing.counter && store.read_key(key_of(n.thing, at.vid))? is .Some(b) && form_in(n) is .Some(f) && bare(b) != bare(f.value) {
+            let sum = rpcbin.hex(std.hash.blake3(bare(b))[..].to_vec())
+            kept.push(("${stem(n.thing, at)}.conflict-${sum[0..12]}.obin", b.clone()))
+        }
+        news.push(n)
+    }
+    if kept.len() > 0 { Shelf.stage(at.repo, [], kept, [])? }
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()), store.Place.Is(store.Place.service(), at.vid.to_u64()) } { put_down(at, all, files, before, news, linked, mark)? } }?
+}
+
+priv fn put_down(at: At, all: Map<str, str>, files: Map<str, str>, before: Map<str, str>, news: Vec<News>, linked: bool, mark: str) -> Vec<str>
+    needs { sql.Db, store.Place, store.Forms, std.sys.Stdio } fails { sql.Error }
+{
+    let changed: Vec<str> = []
+    let fields: Map<str, Vec<(str, str)>> = Map.new()
+    for d in store.Forms.domains() { let _ = fields.insert(d.name.clone(), d.fields.clone()) }
+    let _ = sql"INSERT OR REPLACE INTO foundry_quiet (yes) VALUES (1)".exec()?
+    for n in news {
+        let t = n.thing.clone()
+        let key = key_of(t, at.vid)
+        // What was written here since goes there in a moment. Its file must be known, for when the row is removed.
+        if linked && waits(key)? { see(at.vid, n.path, "")?; continue }
+        if !linked && !t.counter { let _ = sql"DELETE FROM foundry_out WHERE key = $key".exec()? }
+        see(at.vid, n.path, n.hash)?
+        let was = store.read_key(key)?
+        if t.counter {
+            if number_in(n.bytes) > number_in(was ?? []) { store.write_key(key, std.bytes.of_str("${number_in(n.bytes)}"))? }
+            continue
+        }
+        let .Some(form) = form_in(n) else { std.sys.Stdio.eprintln("${at.repo}/${n.path} cannot be read, and is left out"); continue }
+        if was is .Some(b) && bare(b) == bare(form.value) { continue }
+        store.put_row(t.domain, fields.get_cloned(t.domain) ?? [], t.kind, t.sid, form.value, form.cells)?
+        if !changed.contains(t.domain) { changed.push(t.domain.clone()) }
+    }
+    if linked {
+        for (p, _) in before.entries() {
+            if files.contains(p) { continue }
+            let .Some(t) = of_file(p, at, all) else { continue }
+            if waits(key_of(t, at.vid))? { continue }
+            let _ = sql"DELETE FROM foundry_seen WHERE vid = ${at.vid} AND path = $p".exec()?
+            if t.counter || files.contains("${stem(t, at)}.otoml") || files.contains("${stem(t, at)}.obin") || !store.is_there(t.kind, t.sid)? { continue }
+            store.drop_row(t.domain, t.kind, t.sid)?
+            if !changed.contains(t.domain) { changed.push(t.domain.clone()) }
+        }
+    } else {
+        // All that Foundry does not have yet.
+        for key in keys_of(at.vid)? {
+            let .Some(t) = of_key(key, at.vid, all) else { continue }
+            let there = if t.counter { files.contains("${stem(t, at)}.json") } else { files.contains("${stem(t, at)}.otoml") || files.contains("${stem(t, at)}.obin") }
+            if !there { let _ = sql"INSERT INTO foundry_out (key) VALUES ($key)".exec()? }
+        }
+    }
+    let _ = sql"UPDATE foundry_place SET linked = 1, mark = $mark WHERE vid = ${at.vid}".exec()?
+    let _ = sql"DELETE FROM foundry_quiet".exec()?
+    changed
+}
+
+/// One call to Foundry holds at most this.
+priv const MOST_ROWS: u64 = 500
+priv const MOST_BYTES: u64 = 4000000
+
+/// Brings what waits to Foundry.
+priv fn send(at: At, all: Map<str, str>) needs { sql.Db, store.Place, store.Forms, Shelf } fails { rpcbin.Fault, sql.Error } {
+    let keys = waiting(at.vid)?
+    if keys.len() == 0 { return () }
+    let last = sql"SELECT max(n) FROM foundry_out".scalar<i64>()?
+    let before = seen(at.vid)?
+    let from: u64 = 0
+    while from < keys.len() {
+        let texts: Vec<(str, str)> = []
+        let raws: Vec<(str, Vec<u8>)> = []
+        let gone: Vec<str> = []
+        let size: u64 = 0
+        let i = from
+        while i < keys.len() && i - from < MOST_ROWS && size < MOST_BYTES {
+            let key = keys[i].clone()
+            i += 1
+            let .Some(t) = of_key(key, at.vid, all) else { continue }
+            let file = stem(t, at)
+            let row = store.read_key(key)?
+            if t.counter { if row is .Some(b) { texts.push(("$file.json", "${number_in(b)}")) }; continue }
+            let is = ""
+            if row is .Some(b) {
+                size += b.len()
+                if store.Forms.text(t.domain, t.kind, b) is .Some(text) { is = "$file.otoml"; texts.push((is.clone(), text)) } else { is = "$file.obin"; raws.push((is.clone(), b.clone())) }
+            }
+            for end in [".otoml", ".obin"] { if before.contains("$file$end") && "$file$end" != is { gone.push("$file$end") } }
+        }
+        if texts.len() + raws.len() + gone.len() > 0 { Shelf.stage(at.repo, texts, raws, gone)? }
+        sql.tx_write() { tx =>
+            provide { sql.InTx(tx.id()) } {
+                for (p, _) in texts { see(at.vid, p, "")? }
+                for (p, _) in raws { see(at.vid, p, "")? }
+                for p in gone { let _ = sql"DELETE FROM foundry_seen WHERE vid = ${at.vid} AND path = $p".exec()? }
+                // What changed since `last` was read waits for the next round.
+                for k in from..i { let _ = sql"DELETE FROM foundry_out WHERE key = ${keys[k]} AND n <= $last".exec()? }
+            }
+        }?
+        from = i
+    }
+}
+
+// Vaults.
+
+/// The copy here of a vault that is gone, or has its rows elsewhere now. Only when nothing waits: all is in Foundry.
+priv fn forget(vid: i64) needs { sql.Db, store.Place, store.Forms } fails { sql.Error } {
+    let all = kinds()
+    sql.tx_write() { tx =>
+        provide { sql.InTx(tx.id()), store.Place.Is(store.Place.service(), vid.to_u64()) } {
+            let _ = sql"INSERT OR REPLACE INTO foundry_quiet (yes) VALUES (1)".exec()?
+            for key in keys_of(vid)? {
+                let .Some(t) = of_key(key, vid, all) else { continue }
+                if t.counter { let _ = sql"DELETE FROM osis_kv WHERE db = 0 AND key = $key".exec()? } else { store.drop_row(t.domain, t.kind, t.sid)? }
+            }
+            let _ = sql"DELETE FROM foundry_seen WHERE vid = $vid".exec()?
+            let _ = sql"DELETE FROM foundry_place WHERE vid = $vid".exec()?
+            let _ = sql"DELETE FROM foundry_quiet".exec()?
+        }
+    }?
+}
+
+priv fn note(vid: i64, f: Found) needs { sql.Db } fails { sql.Error } {
+    let archived: i64 = if f.archived { 1 } else { 0 }
+    let _ = sql"INSERT INTO foundry_place (vid, name, label, repo, path, archived) VALUES ($vid, ${f.name}, ${f.label}, ${f.repo}, ${f.path}, $archived) ON CONFLICT (vid) DO UPDATE SET label = excluded.label, archived = excluded.archived".exec()?
+}
+
+/// Asks the router again about a vault that was used here. A vault can be removed, and its number given to another one.
+priv fn look_again(at: At) needs { sql.Db, store.Place, store.Forms, Vaults, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    let f: Option<Found> = try { .Some(Vaults.find(at.vid.to_u64())?) } catch { rpcbin.Fault { status, code, text, data } => if code == -32005 || code == -32004 { .None } else { fail rpcbin.Fault { status, code, text, data } } }
+    if f is .Some(x) && x.name == at.name && x.repo == at.repo && x.path == at.path { return note(at.vid, x)? }
+    if waiting(at.vid)?.len() > 0 { std.sys.Stdio.eprintln("vault ${at.name} is gone or moved, and rows of it still wait for ${at.repo}"); return () }
+    forget(at.vid)?
+}
+
+priv fn look_at_all() needs { sql.Db, store.Place, store.Forms, Vaults, std.sys.Stdio } fails { rpcbin.Fault } {
+    try {
+        for vid in used()? { if vid > 0 && known(vid.to_i64())? is .Some(at) { look_again(at)? } }
+    } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+priv fn one_round(vid: u64) -> Vec<str> needs { sql.Db, store.Place, store.Forms, Shelf, std.sys.Stdio } fails { rpcbin.Fault } {
+    try {
+        let .Some(at) = known(vid.to_i64())? else { return [] }
+        let all = kinds()
+        let changed = take(at, all)?
+        // A vault that is archived is not written; what waited, waits until it is active again.
+        if at.archived == 0 { send(at, all)? }
+        changed
+    } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+/// A vault that is used for the first time: its place is asked, and its rows are taken.
+priv fn admit(vid: u64, repo: str, path: str) needs { sql.Db, store.Place, store.Forms, Shelf, Vaults, std.sys.Stdio } fails { rpcbin.Fault } {
+    let now = known(vid.to_i64()) catch { e => fail store.broken(e) }
+    if now is .None {
+        let f = if vid == 0 { Found { name: "system", label: "This Hero", repo: repo.clone(), path: path.clone() } } else { Vaults.find(vid)? }
+        note(vid.to_i64(), f) catch { e => fail store.broken(e) }
+    }
+    try { let _ = one_round(vid)? } catch { rpcbin.Fault { text, .. } => {
+        // Rows from before Foundry are here already. A store that is empty must wait, or it would give sids that Foundry has.
+        let some = keys_of(vid.to_i64()) catch { e => fail store.broken(e) }
+        if some.len() == 0 { fail rpcbin.Fault { status: 8, code: -32603, text: "the rows cannot be read from Foundry now, ask again: $text" } }
+    } }
+}
+
+/// Where the main vault has these rows. The router is not asked about that one: it is always the same. `repo` is empty for
+/// a server that keeps nothing in Foundry and has only the main vault: one under another name, in a test.
+pub shareable service Main {
+    fn repo() -> str
+    fn path() -> str
+}
+pub layer Main.At(name: str, folder: str): Main {
+    fn repo() -> str { name.clone() }
+    fn path() -> str { folder.clone() }
+}
+
+/// One round at a time: they share the queue.
+pub shareable service Turn {
+    fn take() -> bool
+    fn give()
+}
+pub layer Turn.On(busy: std.sync.Atomic<bool>): Turn {
+    fn take() -> bool { !busy.swap(true, .AcqRel) }
+    fn give() { busy.store(false, .Release) }
+}
+
+priv fn my_turn() needs { Turn, std.tasks.Tasks } fails { rpcbin.Fault } {
+    while !Turn.take() { try { std.tasks.sleep(std.time.millis(10))? } catch { _ => fail rpcbin.Fault { status: 1, code: -32603, text: "this server stops" } } }
+}
+
+/// Before each call: whether its vault can be used, and its rows are here.
+pub fn enter(vid: u64, reads: bool) needs { sql.Db, store.Place, store.Forms, Shelf, Vaults, Main, Turn, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault } {
+    if Main.repo() == "" { if vid == 0 { return () }; fail rpcbin.Fault { status: 1, code: -32004, text: "vault $vid: this server has only the main vault" } }
+    let at = known(vid.to_i64()) catch { e => fail store.broken(e) }
+    if at is .Some(a) && a.linked == 1 {
+        if a.archived == 1 && !reads { fail rpcbin.Fault { status: 1, code: -32006, text: "${a.label} is archived: it can only be read" } }
+        return ()
+    }
+    my_turn()?
+    defer { Turn.give() }
+    admit(vid, Main.repo(), Main.path())?
+}
+
+/// Takes and brings what is new of one vault. Gives the domains in which a row changed.
+pub fn round(vid: u64) -> Vec<str> needs { sql.Db, store.Place, store.Forms, Shelf, Turn, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault } {
+    my_turn()?
+    defer { Turn.give() }
+    one_round(vid)?
+}
+
+/// Asks the router whether the vaults that were used here are still what they were.
+pub fn look() needs { sql.Db, store.Place, store.Forms, Vaults, Turn, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault } {
+    my_turn()?
+    defer { Turn.give() }
+    look_at_all()?
+}
+
+/// Who wants to know that rows changed that no call here wrote: a screen that is open.
+pub service Told { fn changed(vid: u64, domains: Vec<str>) }
+pub layer Told.Nobody: Told { fn changed(vid: u64, domains: Vec<str>) { () } }
+
+priv const LOOK_EVERY: u64 = 10
+priv const TAKE_EVERY: u64 = 5
+
+/// Keeps the rows and the repositories the same, until its task is cancelled. What was written here goes within a second.
+pub fn keep() needs { sql.Db, store.Place, store.Forms, Shelf, Vaults, Main, Turn, Told, std.sys.Stdio, std.tasks.Tasks } {
+    if Main.repo() == "" { return () }
+    scope {
+        let until = std.tasks.scope_token()
+        let said: Map<u64, str> = Map.new()
+        let n: u64 = 0
+        while !until.wait_timeout(1000000000) {
+            n += 1
+            if n == 1 { complain(mut said, 0, try { enter(0, true)? }) }
+            if n % LOOK_EVERY == 0 { complain(mut said, ROUTER, try { look()? }) }
+            if n % TAKE_EVERY != 1 && (left() ?? 0) == 0 { continue }
+            // One vault that cannot be reached does not hold up the others.
+            for vid in used() ?? [] { complain(mut said, vid, try { let c = round(vid)?; if c.len() > 0 { Told.changed(vid, c) } }) }
+        }
+    }
+}
+
+/// A place in the list of complaints that is no vault.
+priv const ROUTER: u64 = 1000000
+
+/// The same complaint is told once.
+priv fn complain(mut said: Map<u64, str>, about: u64, r: Result<(), rpcbin.Fault>) needs { std.sys.Stdio } {
+    match r {
+        .Ok(_) => { let _ = said.remove(about) },
+        .Err(rpcbin.Fault { text, .. }) => if (said.get_cloned(about) ?? "") != text { std.sys.Stdio.eprintln("foundry, vault $about: $text"); let _ = said.insert(about, text.clone()) },
+    }
+}

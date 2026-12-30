@@ -7,6 +7,7 @@
 | `rpcbin` | binary RPC, the way Hero programs talk: packing, ids, server, client, sessions, live streams | |
 | `command_line` | `--start`, `--stop`, `--list`, `--status`, `--debug` and the others, the same in every program | `rpcbin` |
 | `store` | the rows of a service in SQLite, in the same file as the Rust library | `rpcbin` |
+| `foundry_rows` | those rows as files in a Foundry repository, another one for each vault | `rpcbin`, `store` |
 | `oschema` | reads the `.oschema` files of a service, for a program that shows or checks a contract | |
 | `pdf_writer` | makes PDF files: text in embedded fonts, forms, pictures, links, an outline. Also reads TrueType and OpenType fonts | |
 | `webrpc` | a web server without a port of its own: pages and files over binary RPC, behind hero_proxy | `rpcbin` |

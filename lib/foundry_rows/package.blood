@@ -1,0 +1,10 @@
+/// The rows of a service as files in a Foundry repository, with SQLite as the copy that is worked in.
+Package {
+    name: "foundry_rows"
+    deps: [
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } },
+        Dep { name: "store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+    ]
+}

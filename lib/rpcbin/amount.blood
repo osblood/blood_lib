@@ -1,0 +1,52 @@
+/// An amount, `ocur` in a schema, where a row becomes text. In a program it is the pair `(code, amount)`, and a pair
+/// cannot have a form in JSON; so the types that `oschema` makes go through this one.
+namespace rpcbin
+
+/// `["usd", 1250000]` in JSON and in the text of a row, as Rust writes it.
+pub struct Amount { pub code: str, pub amount: u64 }
+
+pub fn amount(x: (str, u64)) -> Amount { Amount { code: x.0.clone(), amount: x.1 } }
+pub fn Amount.pair(a: Amount) -> (str, u64) { (a.code.clone(), a.amount) }
+
+pub fn amount_map(m: Map<str, (str, u64)>) -> Map<str, Amount> { let out: Map<str, Amount> = Map.new(); for (k, v) in m.entries() { let _ = out.insert(k.clone(), amount(v)) }; out }
+pub fn pair_map(m: Map<str, Amount>) -> Map<str, (str, u64)> { let out: Map<str, (str, u64)> = Map.new(); for (k, v) in m.entries() { let _ = out.insert(k.clone(), v.pair()) }; out }
+
+impl std.Json for Amount {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(x.code, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(x.amount, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.json.check_depth_at(bytes, at, 0)?; std.Json.from_json_at<Amount>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        take_sign(bytes, mut at, "[")?
+        let code = std.Json.from_json_at<str>(bytes, mut at, depth + 1)?
+        take_sign(bytes, mut at, ",")?
+        let amount = std.Json.from_json_at<u64>(bytes, mut at, depth + 1)?
+        take_sign(bytes, mut at, "]")?
+        Amount { code, amount }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "an amount, [code, number]", found: std.json.Token.Missing } }
+}
+
+priv fn take_sign(bytes: [u8], mut at: u64, sign: str) fails { std.json.Bad } {
+    at = std.json.skip_ws(bytes, at)
+    if at < bytes.len && bytes[at] == sign.byte(0) { at += 1; return () }
+    let start = at
+    fail std.json.Bad { at: start, expected: "$sign in an amount, [code, number]", found: std.json.lex(bytes, mut at) }
+}
+
+@derive(std.Json) priv struct Paid { priv sum: Amount, priv more: Vec<Amount> = [], priv maybe: Option<Amount> = .None }
+
+test "an amount in JSON is as Rust writes it" {
+    let text = "{\"sum\":[\"usd\",1250000],\"more\":[[\"eur\",1],[\"\",0]],\"maybe\":[\"chf\",18446744073709551615]}"
+    assert std.json.encode(std.json.decode<Paid>(text)?) == text
+    assert std.json.decode<Paid>("{\"sum\": [ \"usd\" , 5 ] }")?.sum.pair() == ("usd", 5)
+    let shut: u64 = 0
+    for bad in ["{\"sum\":[\"usd\"]}", "{\"sum\":[\"usd\",1,2]}", "{\"sum\":\"usd\"}", "{}", "{\"sum\":[\"usd\",-1]}"] {
+        if (try { let _ = std.json.decode<Paid>(bad)?; false } catch { std.json.Bad { .. } => true }) { shut += 1 }
+    }
+    assert shut == 5
+}

@@ -44,3 +44,29 @@ grants: [
     Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
 ]
 ```
+
+## Rows in Foundry, and vaults
+
+`foundry_rows` keeps the rows of a service in a Foundry repository, laid out as the Rust library does: one file of readable text for each row. SQLite stays the copy that the service works in, so a call never waits for Foundry.
+
+| What happens | How soon |
+|---|---|
+| a row is written here | its file is in Foundry about a second later |
+| Foundry is away | the row waits in the same SQLite file, and goes later |
+| somebody changes, adds or removes a file in the repository | the row follows within about six seconds |
+| a row was changed at both ends | what this Hero wrote stays; the other text is in the history of the repository |
+| the SQLite file is lost | the first start fills it from Foundry, with the same rows and the same numbers |
+| the repository is lost, or new and empty | it is made, and all rows go there again. Nothing is removed here |
+
+**Where.** The rows of the Hero itself, vault 0, are in the repository `default`, in `_osis/<category>/system`. The communicator has `hero_communicator`. For another vault the router says it: `vault_osis`. The router itself keeps its vaults in its own SQLite, because it runs before Foundry does.
+
+**Not in Foundry:** keys outside `osis:<service>:`, such as the secret of the communicator. Those are only in SQLite, so keep a backup of that file.
+
+In `server/main.blood` of a service:
+
+1. After `open_all()`: `foundry_rows.prepare()?`.
+2. In `App.run`, before the transaction: `foundry_rows.enter(who.vid, method.reads)?`, and then the call inside `provide { store.Place.Is(CONTRACT, who.vid) }`.
+3. Beside the server: `fork { foundry_rows.keep() }`, with a layer for `foundry_rows.Told` that tells open screens to read again.
+4. The layers: `Forms.All` (made by `oschema`), `foundry_rows.Main.At(repo, path)`, `Turn.On`, `Shelf.Live`, `Vaults.Live`. An empty `repo` turns all of it off: what a server in a test does.
+
+Two Heroes that write in one repository could give the same number to two rows. Do not share such a repository for writing yet.

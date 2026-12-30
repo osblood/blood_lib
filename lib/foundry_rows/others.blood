@@ -1,0 +1,91 @@
+/// Who is asked: Foundry for the files, and hero_router for where a vault has them.
+namespace foundry_rows
+
+/// The Foundry in Blood. It answers to the ids of `hero_foundry`, whose contract it has.
+priv const FOUNDRY: str = "blood_foundry"
+priv const MILLIS: i64 = 20000
+
+/// Where a vault keeps the rows of this service.
+pub struct Found { pub name: str, pub label: str, pub repo: str, pub path: str, pub archived: bool = false }
+
+pub shareable service Vaults { fn find(vid: u64) -> Found fails { rpcbin.Fault } }
+
+/// The files of the repositories of this Hero.
+pub shareable service Shelf {
+    /// A number that changes with each staged write, and the last commit. `.None`: there is no such repository.
+    fn mark(repo: str) -> Option<str> fails { rpcbin.Fault }
+    fn create(repo: str, about: str) fails { rpcbin.Fault }
+    /// Every file below a folder, with its hash.
+    fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault }
+    fn read(repo: str, path: str) -> Vec<u8> fails { rpcbin.Fault }
+    /// All of it, or nothing.
+    fn stage(repo: str, texts: Vec<(str, str)>, bytes: Vec<(str, Vec<u8>)>, gone: Vec<str>) fails { rpcbin.Fault }
+}
+
+priv fn open_at(router: rpcbin.Peer, me: str, name: str) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    let ask = rpcbin.LocalSession { r#service: me.clone(), clients: [rpcbin.ClientVersion { r#service: name.clone(), commit: rpcbin.Bin { bytes: [] } }] }
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(ask)? }
+    rpcbin.Peer { r#service: name.clone(), path: router.path.replace("/hero_router/", "/$name/"), session: opened.rpc_session.bytes }
+}
+
+priv fn close_at(router: rpcbin.Peer, peer: rpcbin.Peer) needs { std.sys.Net } { let _ = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() }) ?? false } }
+
+priv fn late(name: str) -> rpcbin.Fault { rpcbin.Fault { status: 8, code: -32603, text: "$name did not answer in time: ask again" } }
+
+priv const NOT_FOUND: i64 = -32002
+
+pub layer Shelf.Live(router: rpcbin.Peer, me: str): Shelf needs { std.sys.Net, std.tasks.Tasks } {
+    fn mark(repo: str) -> Option<str> fails { rpcbin.Fault } {
+        let f = open_at(router, me, FOUNDRY)?
+        defer { close_at(router, f) }
+        try { let i = with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(f) } { Repo.repo_get_info(repo)? } }; .Some("${i.staged_seq} ${i.trunk_tip}") } catch {
+            std.tasks.Timeout => fail late(FOUNDRY),
+            rpcbin.Fault { status, code, text, data } => if code == NOT_FOUND { .None } else { fail rpcbin.Fault { status, code, text, data } },
+        }
+    }
+    fn create(repo: str, about: str) fails { rpcbin.Fault } {
+        let f = open_at(router, me, FOUNDRY)?
+        defer { close_at(router, f) }
+        try { let _ = with_timeout(std.time.millis(MILLIS)) { provide { Server.Remote(f) } { Server.server_create_repository(CreateRepositoryInput { name: repo.clone(), description: about.clone() })? } } } catch { std.tasks.Timeout => fail late(FOUNDRY), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault } {
+        let f = open_at(router, me, FOUNDRY)?
+        defer { close_at(router, f) }
+        let req = FindFilesInput { repo_name: repo.clone(), pattern: "$folder/*", directory: folder.clone() }
+        let all = try { with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(f) } { Repo.repo_find_files(req)? } } } catch { std.tasks.Timeout => fail late(FOUNDRY), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+        [(x.path.clone(), x.hash.clone()) for x in all.files]
+    }
+    fn read(repo: str, path: str) -> Vec<u8> fails { rpcbin.Fault } {
+        let f = open_at(router, me, FOUNDRY)?
+        defer { close_at(router, f) }
+        let got = try { with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(f) } { Repo.repo_read_file_b64(ReadFileB64Input { repo_name: repo.clone(), path: path.clone() })? } } } catch { std.tasks.Timeout => fail late(FOUNDRY), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+        std.enc.base64_decode_vec(std.bytes.of_str(got.content), .Standard) catch { _ => fail rpcbin.Fault { status: 1, code: -32603, text: "$repo/$path came broken" } }
+    }
+    fn stage(repo: str, texts: Vec<(str, str)>, bytes: Vec<(str, Vec<u8>)>, gone: Vec<str>) fails { rpcbin.Fault } {
+        let req = StageInput { repo_name: repo.clone(), deletes: gone.clone() }
+        for (p, t) in texts { let _ = req.writes.insert(p.clone(), t.clone()) }
+        for (p, b) in bytes { let _ = req.writes_b64.insert(p.clone(), std.enc.base64_str(b, .Standard)) }
+        let f = open_at(router, me, FOUNDRY)?
+        defer { close_at(router, f) }
+        try { let _ = with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(f) } { Repo.repo_stage(req)? } } } catch { std.tasks.Timeout => fail late(FOUNDRY), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+}
+
+/// `category`: the name of these rows in every vault, `planner` for example.
+pub layer Vaults.Live(router: rpcbin.Peer, me: str, category: str): Vaults needs { std.sys.Net, std.tasks.Tasks } {
+    fn find(vid: u64) -> Found fails { rpcbin.Fault } {
+        if vid > 65535 { fail rpcbin.Fault { status: 1, code: -32005, text: "there is no vault $vid" } }
+        let r = open_at(router, me, "hero_router")?
+        defer { close_at(router, r) }
+        try {
+            with_timeout(std.time.millis(MILLIS)) {
+                provide { VaultList.Remote(r) } {
+                    let v = VaultList.vault_get("$vid")?
+                    let at = VaultList.vault_osis(VaultOsisReq { vid: vid.to_u16(), category: category.clone() })?
+                    let .Some(f) = at.repo.foundry else { fail rpcbin.Fault { status: 1, code: -32004, text: "${v.label} keeps its $category in Git, and only Foundry can hold it" } }
+                    Found { name: v.name.clone(), label: if v.label.len() > 0 { v.label.clone() } else { v.name.clone() }, repo: f.name.clone(), path: at.path.clone(), archived: v.state == .Archived }
+                }
+            }
+        } catch { std.tasks.Timeout => fail late("hero_router"), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+}
