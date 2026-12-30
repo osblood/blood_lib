@@ -33,6 +33,9 @@ pub struct Server {
     pub mark: Vec<u8> = [],
     /// Calls that run at the same time.
     pub workers: u64 = 32,
+    /// Of the workers, how many are kept free of methods that may wait ([[Handler.may_wait]]). For a program that others ask
+    /// something while they answer it: with every worker waiting for them, nobody would be there to say it.
+    pub reserve: u64 = 0,
     pub connections: u64 = 1024,
 }
 
@@ -44,6 +47,8 @@ pub service Handler {
     fn run(index: u64, who: SessionInfo, params: Vec<u8>) -> Vec<u8> fails { Fault, Malformed }
     /// The topic of stream method `index`.
     fn follow(index: u64, who: SessionInfo, query: Query) -> Follow fails { Fault, Malformed }
+    /// With a `reserve`: method `index` asks other programs. `false` only when it surely does not.
+    fn may_wait(index: u64) -> bool { true }
     /// Who is behind this session, for a program that knows that itself: the router. `.None`: the router is asked. A router
     /// that asked its own socket would take a second worker for each call, and stand still when all of them wait for one.
     fn own_session(session: Vec<u8>) -> Option<SessionInfo> fails { Fault } { .None }
@@ -112,11 +117,18 @@ priv struct Turn { priv conn: u64, priv raw: i32 }
 @derive(Copy)
 priv enum Done { Idle { conn: u64 }, Stream { conn: u64, sub: u64 }, Over { conn: u64 } }
 
+/// A call that waits for its turn, already read. It holds no worker.
+priv struct Held { priv t: Turn, priv message: Vec<u8> }
+
 /// What the tasks of a server share.
 priv shareable service Desk {
     fn turn() -> Turn fails { std.sync.ChannelClosed }
     fn give(t: Turn)
     fn who(session: Vec<u8>) -> SessionInfo fails { Fault }
+    /// Whether a call that may wait can start. If not, it is kept, and comes out of `after` later.
+    fn start(t: Turn, message: Vec<u8>) -> bool
+    /// One that may wait is done: the next, or its place is free.
+    fn after() -> Option<Held>
     /// Tells the loop what became of a connection.
     fn back(what: Done)
     fn done() -> Option<Done>
@@ -124,11 +136,17 @@ priv shareable service Desk {
 
 priv layer Desk.On(
     router: Peer, known: std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
-    finished: std.sync.Channel<Done>, waker: std.sys.Waker,
+    finished: std.sync.Channel<Done>, waker: std.sys.Waker, waiting: std.sync.Mutex<u64>, held: std.sync.Channel<Held>, most: u64,
 ): Desk needs { std.sys.Net, std.sys.Clock } {
     fn turn() -> Turn fails { std.sync.ChannelClosed } { turns.recv()? }
     fn give(t: Turn) { let _ = turns.try_send(t) }
     fn who(session: Vec<u8>) -> SessionInfo fails { Fault } { who_is(router, session, known)? }
+    fn start(t: Turn, message: Vec<u8>) -> bool {
+        waiting.with { mut n => if n < most { n += 1; true } else { let _ = held.try_send(Held { t, message: message.clone() }); false } }
+    }
+    fn after() -> Option<Held> {
+        waiting.with { mut n => if held.try_recv() is .Ok(h) { Option.Some(h) } else { n -= 1; Option.None } }
+    }
     fn back(what: Done) {
         let _ = finished.try_send(what)
         waker.wake()
@@ -191,13 +209,33 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
     }
 }
 
+/// Whether this message may keep a worker waiting. One that is no call never does.
+priv fn may_wait(s: Server, m: Vec<u8>) -> bool needs { Handler } {
+    if m.len() < 25 || (m[0] != KIND_CALL && m[0] != KIND_STREAM_OPEN) { return false }
+    let id = m.slice(17, 25)
+    for i in 0..s.methods.len() { if s.methods[i].id == id { return Handler.may_wait(i) } }
+    false
+}
+
 /// One message of one connection.
 priv fn turn(s: Server, t: Turn) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
     // Only lent: the loop closes it.
     let fd = std.os.from_raw(t.raw)
+    let m: Vec<u8> = try {
+        let read = read_message_within(fd, MAX_LOCAL_CALL + 64, STALL_MS)?
+        let _ = std.os.into_raw(move fd)
+        if read is .Some(m) { m } else { return Desk.back(.Over { conn: t.conn }) }
+    } catch { _ => { let _ = std.os.into_raw(move fd); return Desk.back(.Over { conn: t.conn }) } }
+    if s.reserve == 0 || !may_wait(s, m) { return say(s, t, m) }
+    if !Desk.start(t, m) { return () }
+    say(s, t, m)
+    while Desk.after() is .Some(h) { say(s, h.t, h.message) }
+}
+
+priv fn say(s: Server, t: Turn, m: Vec<u8>) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+    let fd = std.os.from_raw(t.raw)
     defer { let _ = std.os.into_raw(move fd) }
     let next: Done = try {
-        let .Some(m) = read_message_within(fd, MAX_LOCAL_CALL + 64, STALL_MS)? else { return Desk.back(.Over { conn: t.conn }) }
         match answer(s, t, m)? {
             .Say { message } => { send_message_within(fd, message, STALL_MS)?; Done.Idle { conn: t.conn } },
             .Open { message, sub } => {
@@ -388,17 +426,22 @@ priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Ch
     let finished = std.sync.Channel.unbounded<Done>()
     defer std.sync.Channel.release(move finished)
     let s = Server { mark: fingerprint([x.id.clone() for x in s.methods]), ..s.clone() }
-    run(s, mut p, listener, known, turns, finished, waker, state, due)?
+    let waiting: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    defer { let _ = std.sync.Mutex.into_inner(move waiting) }
+    let held = std.sync.Channel.unbounded<Held>()
+    defer std.sync.Channel.release(move held)
+    run(s, mut p, listener, known, turns, finished, waker, state, due, waiting, held)?
 }
 
 /// A layer can only lend what came in as a param.
 priv fn run(
     s: Server, mut p: std.sys.Poller, listener: std.os.Fd, known: view std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
     finished: std.sync.Channel<Done>, waker: std.sys.Waker, state: view std.sync.Mutex<BusState>, due: std.sync.Channel<u64>,
+    waiting: view std.sync.Mutex<u64>, held: std.sync.Channel<Held>,
 )
     needs { Handler, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
-    provide { Desk.On(s.router, known, turns, finished, waker), Streams.On(state, due) } {
+    provide { Desk.On(s.router, known, turns, finished, waker, waiting, held, if s.reserve < s.workers { s.workers - s.reserve } else { 1 }), Streams.On(state, due) } {
         crew(s, mut p, listener)?
     }
 }
