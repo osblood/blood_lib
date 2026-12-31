@@ -18,7 +18,8 @@ test "we ourselves" {
         assert status.contains("\nUid:\t") && status.contains("\nVmRSS:")
         assert std.sys.Fs.read_text("/proc/self/cmdline")?.ends_with("\0")
         let exe = std.sys.Fs.read_link("/proc/self/exe")?
-        assert std.sys.Fs.exists(exe)? && std.sys.Fs.stat("/proc/self/exe")?.len > 1000
+        // On Linux `stat` tells of the link itself, which has no length.
+        assert std.sys.Fs.exists(exe)? && std.sys.Fs.stat(if std.os.macos() { "/proc/self/exe" } else { exe })?.len > 1000
         assert std.sys.Fs.read_link("/proc/self/cwd")?.starts_with("/")
         assert std.sys.Fs.exists("/proc/$pid")? && std.sys.Fs.exists("/proc/self/exe")? && !std.sys.Fs.exists("/proc/$pid/nothing")? && !std.sys.Fs.exists("/proc/99999999")?
         let gone: Option<str> = try std.sys.Fs.read_text("/proc/99999999/stat")
