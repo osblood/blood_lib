@@ -365,7 +365,7 @@ pub fn Reader.image(r: Reader, n: u64) -> Option<ui.ImageId> {
 
 /// Slanted letters: `ui` has none of itself. macOS takes of a file only the first cut, of its own font a very thin
 /// one, so there the cut is named; no path of Linux exists there.
-priv fn slanted() -> Vec<ui_debug.Font> {
+pub fn slanted() -> Vec<ui_debug.Font> {
     let at = "/usr/share/fonts/truetype"
     [
         ui_debug.Font { face: SLANTED, sources: ["$at/dejavu/DejaVuSans-Oblique.ttf", "$at/liberation/LiberationSans-Italic.ttf", "HelveticaNeue-Italic", "Arial-ItalicMT", "sans-serif"] },
