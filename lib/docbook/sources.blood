@@ -4,13 +4,30 @@ namespace docbook
 /// A book that can be opened. `group` is its collection, or the folder in which its file is.
 pub struct Source { pub name: str, pub group: str, pub path: str, pub packed: bool = false }
 
-/// Every book of the collections below `code`, and every ebook that was made, in `made` and the folders in it.
-pub fn sources(code: str, made: Vec<str>) -> Vec<Source> needs { std.sys.Fs } {
-    let out: Vec<Source> = []
-    if !code.is_empty() {
-        for c in docgen.collections_below(code) {
-            for b in docgen.books_in(c.path) catch { _ => [] } { out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone() }) }
+priv fn add_collection(c: docgen.Collection, mut seen: Vec<str>, mut out: Vec<Source>) needs { std.sys.Fs } {
+    for b in docgen.books_in(c.path) catch { docgen.Trouble { .. } => [] } {
+        let key = "${std.text.lower(c.name)}/${std.text.lower(b.name)}"
+        if !seen.contains(key) {
+            seen.push(key)
+            out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone() })
         }
+    }
+}
+
+/// Every book of the collections below `code` (and any `bundled` collection roots, deduplicated by collection+book name),
+/// and every ebook that was made, in `made` and the folders in it.
+pub fn sources(code: str, made: Vec<str>, bundled: Vec<str> = []) -> Vec<Source> needs { std.sys.Fs } {
+    let out: Vec<Source> = []
+    let seen: Vec<str> = []
+    let roots: Vec<str> = []
+    if !code.is_empty() { roots.push(code.clone()) }
+    for r in bundled {
+        let clean = r.trim()
+        if !clean.is_empty() && !roots.contains(clean) { roots.push(clean.clone()) }
+    }
+    for root in roots {
+        if docgen.collection_at(root) is .Some(c) { add_collection(c, mut seen, mut out) }
+        for c in docgen.collections_below(root) { add_collection(c, mut seen, mut out) }
     }
     for m in made { ebooks_in(m, 0, mut out) }
     out

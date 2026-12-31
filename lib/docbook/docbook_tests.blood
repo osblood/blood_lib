@@ -133,3 +133,30 @@ test "HTML that is not tidy is still read" {
     assert lines_of_html("<head><style>x</style></head><h1>Big <i>word</i></h1><div>one<div>two</div></div>") == ["Big word", "one", "two"]
     assert (try read_packed("<p>no</p>")) is .Err(_)
 }
+
+test "sources discovers bundled collections and deduplicates against code root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/code/nav/docs/nav_manual")?
+        std.sys.write_text("/code/nav/docs/.collection_docs", "blood_navigator\n")?
+        std.sys.write_text("/code/nav/docs/nav_manual/01_intro.md", "# Navigator\n")?
+
+        std.sys.Fs.make_dir_all("/share/books/blood_navigator/nav_manual")?
+        std.sys.Fs.make_dir_all("/share/books/blood_office/office_manual")?
+        std.sys.write_text("/share/books/blood_navigator/.collection_docs", "blood_navigator\n")?
+        std.sys.write_text("/share/books/blood_navigator/nav_manual/01_intro.md", "# Bundled Nav\n")?
+        std.sys.write_text("/share/books/blood_office/.collection_docs", "blood_office\n")?
+        std.sys.write_text("/share/books/blood_office/office_manual/01_intro.md", "# Office\n")?
+
+        // Both code and bundled present: code takes precedence and duplicate is skipped
+        let both = sources("/code", [], ["/share/books", "/share/books"])
+        assert both.len() == 2
+        assert both[0].group == "blood_navigator" && both[0].path == "/code/nav/docs/nav_manual"
+        assert both[1].group == "blood_office" && both[1].path == "/share/books/blood_office/office_manual"
+
+        // Virgin user without /code: bundled books still appear cleanly
+        let virgin = sources("/missing_code", [], ["/share/books"])
+        assert virgin.len() == 2
+        assert virgin[0].group == "blood_navigator" && virgin[0].path == "/share/books/blood_navigator/nav_manual"
+        assert virgin[1].group == "blood_office" && virgin[1].path == "/share/books/blood_office/office_manual"
+    }
+}
