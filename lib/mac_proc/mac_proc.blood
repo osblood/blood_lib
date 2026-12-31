@@ -1,0 +1,74 @@
+/// A program that reads /proc works on macOS too: this layer answers for the files under it, and gives all else on.
+///
+/// ```
+/// provide { std.sys.Host, mac_proc.MacProcSys } { provide { mac_proc.Proc } { ... } }
+/// ```
+///
+/// `/etc/passwd` and `/etc/group` have everybody then, as on Linux: the files of macOS name only the accounts of the system.
+/// `/proc/net/ip.json` is ours: what `ip -j -s addr` says on Linux.
+///
+/// On Linux it does nothing. A part of what Linux has is here: what our programs ask, see `text_of` in mac_proc.c. What differs:
+/// of processes of another account the times, the memory and the files are 0 or not there, and /proc/net knows only the sockets
+/// of our own account.
+namespace mac_proc
+
+pub shareable extern service MacProcSys {
+    priv fn text(path: [u8], mut out: [u8]) -> i64 = "hero_mac_proc_read"
+    priv fn names(path: [u8], mut out: [u8]) -> i64 = "hero_mac_proc_list"
+    priv fn target(path: [u8], mut out: [u8]) -> i64 = "hero_mac_proc_link"
+}
+
+@derive(Copy) priv enum What { Text, Names, Target }
+
+/// Whether we answer for it.
+pub fn is_ours(path: str) -> bool { std.os.macos() && (path == "/proc" || path.starts_with("/proc/")) }
+
+priv fn is_text(path: str) -> bool { is_ours(path) || (std.os.macos() && (path == "/etc/passwd" || path == "/etc/group")) }
+
+/// The whole answer. It can grow between two calls, so there is always some room more.
+priv fn asked(path: str, what: What) -> Vec<u8> needs { MacProcSys } fails { std.sys.IoError } {
+    let room: u64 = 16384
+    loop {
+        let b = std.bytes.Bytes.zeroed(room)
+        let p = std.bytes.of_str(path)
+        let n = match what {
+            .Text => MacProcSys.text(p, mut b.slice_mut(0, room)),
+            .Names => MacProcSys.names(p, mut b.slice_mut(0, room)),
+            .Target => MacProcSys.target(p, mut b.slice_mut(0, room)),
+        }
+        if n < 0 { fail std.sys.io_of((0 - n).to_i32(), path) }
+        if n.to_u64() <= room { return b.view_range(0, n.to_u64()).to_vec() }
+        room = n.to_u64() + n.to_u64() / 4
+    }
+}
+
+priv fn text_at(path: str, what: What) -> str needs { MacProcSys } fails { std.sys.IoError } { std.text.from_utf8_lossy(asked(path, what)?.view_of()) }
+
+/// The program of a process is opened and looked at where it really is.
+priv fn real(path: str) -> str needs { MacProcSys } fails { std.sys.IoError } { if is_ours(path) { text_at(path, .Target)? } else { path.clone() } }
+
+priv fn is_number(s: str) -> bool { let n: Option<u32> = try std.num.parse_u32(s); n is .Some(_) }
+
+pub layer Proc: std.sys.Fs needs { std.sys.Fs, MacProcSys } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { if is_text(path) { asked(path, .Text)? } else { std.sys.Fs.read(path)? } }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { if is_text(path) { text_at(path, .Text)? } else { std.sys.Fs.read_text(path)? } }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        if !is_ours(dir) { return std.sys.Fs.list(dir)? }
+        [std.sys.DirEntry { name: n.clone(), kind: if dir.ends_with("fd") { .Symlink } else { .Dir } } for n in text_at(dir, .Names)?.split("\n") if n != ""]
+    }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { if is_ours(path) { text_at(path, .Target)? } else { std.sys.Fs.read_link(path)? } }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat(real(path)?)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.sys.Fs.open(real(path)?, how)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        if !is_ours(path) { return std.sys.Fs.exists(path)? }
+        // A process, one of its links, or a file of text.
+        let rest = path[5..path.len()].trim().clone()
+        let whose = if rest.starts_with("/") { rest[1..rest.len()].clone() } else { rest }
+        if whose == "" { return true }
+        let probe = if !whose.contains("/") && (whose == "self" || is_number(whose)) { "$path/stat" } else { path.clone() }
+        let text: Option<Vec<u8>> = try asked(probe, .Text)
+        let link: Option<Vec<u8>> = try asked(path, .Target)
+        text is .Some(_) || link is .Some(_)
+    }
+    ..
+}

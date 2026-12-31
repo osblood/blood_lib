@@ -1,0 +1,70 @@
+namespace mac_proc
+
+/// What must be there on either system: these run on Linux with the /proc of the kernel.
+fn words(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+
+test "we ourselves" {
+    provide { std.sys.Host, MacProcSys } { provide { Proc } {
+        let stat = std.sys.Fs.read_text("/proc/self/stat")?
+        let pid = words(stat)[0].clone()
+        assert stat.starts_with("$pid (") && std.sys.Fs.read_text("/proc/$pid/stat")?.starts_with("$pid (")
+        let f = words(stat[stat.rfind(")")? + 1..stat.len()].clone())
+        assert f.len() >= 22 && f[0] != "Z" && std.num.parse_u64(f[19])? > 0 && std.num.parse_u64(f[21])? > 0
+        // It began before now, and not long ago.
+        let up = std.num.parse_u64(words(std.sys.Fs.read_text("/proc/uptime")?)[0].split(".")[0])?
+        let began = std.num.parse_u64(f[19])? / 100
+        assert began <= up && up - began < 600
+        let status = std.sys.Fs.read_text("/proc/self/status")?
+        assert status.contains("\nUid:\t") && status.contains("\nVmRSS:")
+        assert std.sys.Fs.read_text("/proc/self/cmdline")?.ends_with("\0")
+        let exe = std.sys.Fs.read_link("/proc/self/exe")?
+        assert std.sys.Fs.exists(exe)? && std.sys.Fs.stat("/proc/self/exe")?.len > 1000
+        assert std.sys.Fs.read_link("/proc/self/cwd")?.starts_with("/")
+        assert std.sys.Fs.exists("/proc/$pid")? && std.sys.Fs.exists("/proc/self/exe")? && !std.sys.Fs.exists("/proc/$pid/nothing")? && !std.sys.Fs.exists("/proc/99999999")?
+        let gone: Option<str> = try std.sys.Fs.read_text("/proc/99999999/stat")
+        assert gone is .None
+        assert [e.name.clone() for e in std.sys.Fs.list("/proc")?].contains(pid) && std.sys.Fs.list("/proc/self/fd")?.len() >= 3
+    } }
+}
+
+test "the machine" {
+    provide { std.sys.Host, MacProcSys } { provide { Proc } {
+        let stat = std.sys.Fs.read_text("/proc/stat")?
+        assert stat.starts_with("cpu ") && stat.contains("\ncpu0 ") && stat.contains("\nbtime 1")
+        let mem = std.sys.Fs.read_text("/proc/meminfo")?
+        for name in ["MemTotal:", "MemAvailable:", "MemFree:", "SwapTotal:"] { assert mem.contains(name) }
+        assert std.sys.Fs.read_text("/proc/cpuinfo")?.contains("processor\t: 0\n")
+        assert std.sys.Fs.read_text("/proc/net/dev")?.contains("lo")
+        assert std.sys.Fs.read_text("/proc/mounts")?.contains(" / ")
+        // Who runs this has an account.
+        let status = std.sys.Fs.read_text("/proc/self/status")?
+        let uid = words(status[status.find("\nUid:")? + 5..status.len()].clone())[0].clone()
+        let known = false
+        for l in std.sys.Fs.read_text("/etc/passwd")?.split("\n") { let f = l.split(":"); if f.len() == 7 && f[2] == uid { known = true } }
+        assert known && std.sys.Fs.read_text("/etc/group")?.contains(":x:")
+        assert words(std.sys.Fs.read_text("/proc/loadavg")?).len() == 5
+        assert std.sys.Fs.read_text("/proc/net/route")?.starts_with("Iface\tDestination")
+        assert std.sys.Fs.read_text("/proc/sys/kernel/hostname")?.trim() != ""
+    } }
+}
+
+test "a socket that listens is found, with who has it" {
+    provide { std.sys.Host, MacProcSys } { provide { Proc } {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move fd)
+        let port = std.sys.Net.local_port(fd)?
+        let inode = ""
+        for l in std.sys.Fs.read_text("/proc/net/tcp")?.split("\n") {
+            let f = words(l)
+            if f.len() > 9 && f[3] == "0A" && f[1].starts_with("0100007F:") && std.num.parse_u64_radix(f[1].split(":")[1], 16)? == port.to_u64() { inode = f[9].clone() }
+        }
+        assert inode != ""
+        let mine = false
+        for e in std.sys.Fs.list("/proc/self/fd")? { if (std.sys.Fs.read_link("/proc/self/fd/${e.name}") ?? "") == "socket:[$inode]" { mine = true } }
+        assert mine
+    } }
+}
+
+test "all else goes to the files themselves" {
+    provide { std.sys.Host, MacProcSys } { provide { Proc } { assert std.sys.Fs.exists("/")? && !is_ours("/process") && !is_ours("/etc/proc") } }
+}

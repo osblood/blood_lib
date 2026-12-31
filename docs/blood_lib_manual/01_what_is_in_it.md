@@ -21,6 +21,7 @@
 | `docs_view` | shows such a book in a window, without a browser | `docbook`, `ui_debug` |
 | `flow_types` | the types of a flow: a graph of schemas, whether a value fits, and how a type is written. Pure | |
 | `cel` | expressions in CEL: read, checked against types, and computed over JSON values. Pure: it can reach no file, clock or network | `flow_types` |
+| `mac_proc` | the files of `/proc` on macOS: with its layer a program that reads them runs there unchanged. Does nothing on Linux | |
 | `zstd` | the C compressor, for output that is the same to the byte as in Rust | |
 
 The **macros** are in the library whose types they make: `rpcbin.Wire` and `rpcbin.Api` in `rpcbin`, `store.Obin` in `store`.

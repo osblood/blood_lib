@@ -1,0 +1,8 @@
+/// `mac_proc`: the files of /proc that our programs read, on macOS, which has none.
+Package {
+    name: "mac_proc"
+    ffi: .Some { value: Ffi {
+        symbols: ["hero_mac_proc_*"]
+        common: Link { c_sources: ["mac_proc.c"], include_dirs: ["."] }
+    } }
+}
