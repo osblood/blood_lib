@@ -85,7 +85,7 @@ pub fn server_of(name: str) -> rpcbin.Server needs { std.sys.Env } {
 
 /// Serves until the task it runs in is cancelled. When it cannot start, it says so and the window goes on.
 pub fn serve(asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, turn: std.sync.Mutex<u64>, server: rpcbin.Server)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)

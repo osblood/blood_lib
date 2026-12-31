@@ -1,0 +1,9 @@
+/// Tests of `webrpc` that open files: it keeps them as numbers, which only a package with `ffi` may take back.
+Package {
+    name: "webrpc_site"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "rpcbin", source: .Path { path: "../../lib/rpcbin" } },
+        Dep { name: "webrpc", source: .Path { path: "../../lib/webrpc" }, caps: [.Fs, .Net, .Clock, .Random] },
+    ]
+}

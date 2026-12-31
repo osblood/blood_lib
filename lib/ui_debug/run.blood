@@ -9,7 +9,7 @@ priv fn wants_fullscreen(args: Vec<str>) -> bool {
 /// The same as `ui.run`, and with `--debug NAME` on the command line the window can be seen and used
 /// over a socket. Without it nothing is different. 0: closed or told to stop. 2: no window.
 pub fn run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let args = std.os.args()
     match command_line.debug_of(args.clone(), std.text.replace(title.lower(), " ", "_")) {
@@ -30,7 +30,7 @@ priv struct Shaded<S> { state: S, shade: command_line.Shade, was: bool }
 /// `run` for a window that is light or dark as all windows of this person are. `now` says how
 /// the window is, and `go` makes it dark, or light. `shade`: `command_line.Shade.of(args)`, made before the state.
 pub fn run_shaded<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move shade: command_line.Shade, move state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, now: |S| -> bool from {}, go: |mut S, bool| -> () from {}) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
     defer { std.sys.Signals.close(move watch) ?? () }
@@ -47,7 +47,7 @@ pub fn run_shaded<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, 
 pub fn chrome(dark: bool) -> ui.tokens.Theme { if dark { .Dark } else { .Light } }
 
 priv fn run_seen<S, Msg: std.Clone + std.Storable>(a: command_line.Debug, title: str, w: f32, h: f32, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let theme = ui.tokens.Theme.Dark
     // Before the window, which starts threads: one that was made earlier is ended by these signals, and all with it.
@@ -137,7 +137,7 @@ priv fn take_turns<S>(mut sh: ui.Window, w: f32, h: f32, mut state: S, turn: |mu
 /// what is shown changed: there it takes in what those tasks found. `watch` comes from `rpcbin.stop_signals()`, called
 /// before the first `fork`. With or without `--debug`.
 pub fn run_with<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, theme: ui.tokens.Theme, watch: std.sys.SignalWatcher, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S| -> Turn from {}) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     run_with_window(title, w, h, theme, watch, mut state, draw, on, { mut s, move _news => turn(mut s) })
 }
@@ -145,7 +145,7 @@ pub fn run_with<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, th
 /// `run_with` for a program that lays out text or shows pictures by itself: `turn` hears the size of the window, and can ask
 /// it for `Wish`: how wide words are, room for a picture, the clipboard.
 pub fn run_with_window<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, theme: ui.tokens.Theme, watch: std.sys.SignalWatcher, mut state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }, turn: |mut S, move News| -> Turn from {}) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let args = std.os.args()
     let debug = command_line.debug_of(args.clone(), std.text.replace(title.lower(), " ", "_"))

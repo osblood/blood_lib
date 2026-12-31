@@ -32,7 +32,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 priv const NAME: str = "greeter"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         // The standard commands. With `--start --debug` it starts itself, for tests and agents.
         if command_line.standard(command_line.About { name: NAME, version: "0.1.0", line: "Greets who is named", serves: false, window: true }, std.os.args()) is .Some(code) { return code }
         ui_debug.run("Greeter", 360.0, 420.0, State {}, draw, on)

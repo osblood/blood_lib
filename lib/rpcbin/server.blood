@@ -238,7 +238,7 @@ priv fn may_wait(s: Server, m: Vec<u8>) -> (bool, bool) needs { Handler } {
 }
 
 /// One message of one connection.
-priv fn turn(s: Server, t: Turn) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+priv fn turn(s: Server, t: Turn) needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
     // Only lent: the loop closes it.
     let fd = std.os.from_raw(t.raw)
     let m: Vec<u8> = try {
@@ -254,7 +254,7 @@ priv fn turn(s: Server, t: Turn) needs { Handler, Desk, Streams, std.sys.Net, st
     while Desk.after(long) is .Some(h) { say(s, h.t, h.message) }
 }
 
-priv fn say(s: Server, t: Turn, m: Vec<u8>) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+priv fn say(s: Server, t: Turn, m: Vec<u8>) needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
     let fd = std.os.from_raw(t.raw)
     defer { let _ = std.os.into_raw(move fd) }
     let next: Done = try {
@@ -271,7 +271,7 @@ priv fn say(s: Server, t: Turn, m: Vec<u8>) needs { Handler, Desk, Streams, std.
     Desk.back(next)
 }
 
-priv fn work(s: Server) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+priv fn work(s: Server) needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
     while true {
         let t = Desk.turn() catch { _ => return }
         turn(s, t)
@@ -279,7 +279,7 @@ priv fn work(s: Server) needs { Handler, Desk, Streams, std.sys.Net, std.tasks.T
 }
 
 /// Sends what the streams have to say.
-priv fn push() needs { Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+priv fn push() needs { std.os.Libc, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
     while true {
         let id = Streams.next() catch { _ => return }
         while true {
@@ -307,7 +307,7 @@ priv fn watch(mut p: std.sys.Poller, id: u64, raw: i32) needs { std.sys.Poll } f
 
 /// The loop: who has something to say, who is done, and who said nothing for too long.
 priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.tasks.CancelToken)
-    needs { Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let conns: Map<u64, Conn> = Map.new()
     defer { for (_, c) in conns.entries() { std.sys.Net.close_quiet(std.os.from_raw(c.raw)) } }
@@ -362,7 +362,7 @@ priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.t
     }
 }
 
-priv fn drop_conn(mut p: std.sys.Poller, c: Conn) needs { std.sys.Net, std.sys.Poll } {
+priv fn drop_conn(mut p: std.sys.Poller, c: Conn) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     if c.watched { std.sys.Poll.deregister(mut p, c.raw) ?? () }
     std.sys.Net.close_quiet(std.os.from_raw(c.raw))
 }
@@ -375,14 +375,14 @@ pub fn stop_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails {
 
 /// Serves until SIGTERM or SIGINT, and then removes the socket. The exit code of the program.
 pub fn serve_until_told(s: Server, bus: Bus, watch: std.sys.SignalWatcher) -> u8
-    needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     // The parts of `bus`: a task cannot take what must be closed.
     until_told(s, bus.state, bus.due, watch)
 }
 
 priv fn until_told(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Channel<u64>, watch: std.sys.SignalWatcher) -> u8
-    needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     let over = std.sync.Atomic.new(false)
     let ready = std.sync.Atomic.new(false)
@@ -413,7 +413,7 @@ priv fn until_told(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Cha
 
 /// Serves until the scope it runs in is cancelled. Publish on `bus` with [[Live.On]].
 pub fn serve(s: Server, bus: Bus)
-    needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let ready = std.sync.Atomic.new(false)
     serve_parts(s, bus.state, bus.due, ready)?
@@ -421,7 +421,7 @@ pub fn serve(s: Server, bus: Bus)
 
 /// A task cannot be lent the bus itself.
 priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Channel<u64>, ready: std.sync.Atomic<bool>)
-    needs { Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let path = s.path.clone()
     std.sys.Fs.make_dir_all(path[0..path.len() - "/rpc_bin.sock".len()])?
@@ -463,7 +463,7 @@ priv fn run(
     finished: std.sync.Channel<Done>, waker: std.sys.Waker, state: view std.sync.Mutex<BusState>, due: std.sync.Channel<u64>,
     waiting: view std.sync.Mutex<Places>, held: std.sync.Channel<Held>, held_long: std.sync.Channel<Held>,
 )
-    needs { Handler, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Handler, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     provide { Desk.On(s.router, known, turns, finished, waker, waiting, held, held_long, if s.reserve + s.long < s.workers { s.workers - s.reserve - s.long } else { 1 }, s.long), Streams.On(state, due) } {
         crew(s, mut p, listener)?
@@ -471,7 +471,7 @@ priv fn run(
 }
 
 priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd)
-    needs { Handler, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+    needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let ended: Option<std.sys.IoError> = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -487,7 +487,7 @@ priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd)
 
 /// [[tend]], and why it ended: the workers must be stopped first.
 priv fn tend_to_end(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.tasks.CancelToken) -> Option<std.sys.IoError>
-    needs { Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks }
+    needs { std.os.Libc, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks }
 {
     try { tend(s, mut p, listener, token)?; .None } catch { e => .Some(e) }
 }

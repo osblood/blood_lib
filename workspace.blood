@@ -1,6 +1,6 @@
 Workspace {
-    toolchain: "0.0.28"
-    members: ["lib/*", "tools/ui_mcp", "examples/window", "integration_test/command_line"]
+    toolchain: "0.0.29"
+    members: ["lib/*", "tools/ui_mcp", "examples/window", "integration_test/command_line", "integration_test/webrpc_site"]
     grants: [
         Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] },
     ]

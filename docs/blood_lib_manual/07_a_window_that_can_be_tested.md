@@ -29,7 +29,7 @@ Most apps change one word, `ui.run` into `ui_debug.run`:
 
 ```blood
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         if command_line.standard(command_line.About { name: "greeter", version: "0.1.0", line: "Greets who is named", serves: false, window: true }, std.os.args()) is .Some(code) { return code }
         ui_debug.run("Greeter", 360.0, 420.0, State {}, draw, on)
     }

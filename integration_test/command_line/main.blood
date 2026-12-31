@@ -8,7 +8,7 @@ priv layer Nothing: rpcbin.Handler {
     fn follow(_index: u64, _who: rpcbin.SessionInfo, _query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
 }
 
-priv fn serve() -> u8 needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+priv fn serve() -> u8 needs { std.os.Libc, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
     let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
     let bus = rpcbin.Bus.new()
     command_line.say("it begins")
@@ -20,7 +20,7 @@ priv fn serve() -> u8 needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         if command_line.standard(command_line.About { name: NAME, version: "1", line: "Tests the standard command line" }, args) is .Some(code) { return code }
         if args == ["--server", "fail"] { std.sys.Stdio.eprintln("it cannot start"); return 1 }

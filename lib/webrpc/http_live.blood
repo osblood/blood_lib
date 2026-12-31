@@ -24,21 +24,21 @@ priv fn gone() -> rpcbin.Fault { rpcbin.declared(0, "this id is not known, or wa
 
 priv fn broken(why: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: why.clone() } }
 
-priv fn shut(e: Entry) needs { std.sys.Fs } {
+priv fn shut(e: Entry) needs { std.os.Libc, std.sys.Fs } {
     if e.kept is .File { raw, .. } { std.sys.Fs.close_quiet(std.os.from_raw(raw)) }
 }
 
-priv fn drop_one(mut h: Held, id: str) -> bool needs { std.sys.Fs } {
+priv fn drop_one(mut h: Held, id: str) -> bool needs { std.os.Libc, std.sys.Fs } {
     if h.all.remove(id) is .Some(e) { shut(e); true } else { false }
 }
 
 /// Closes everything: at the end of the program.
-pub fn Held.close(move h: Held) needs { std.sys.Fs } {
+pub fn Held.close(move h: Held) needs { std.os.Libc, std.sys.Fs } {
     for (_, e) in h.all.entries() { shut(e) }
 }
 
 /// Puts `kept` under a new id, after what is too old was thrown away.
-priv fn keep(held: view std.sync.Mutex<Held>, move kept: Kept) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+priv fn keep(held: view std.sync.Mutex<Held>, move kept: Kept) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     let id = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail broken("no random numbers") })
     let now = seconds()
     let e = Entry { until: now + KEEP_SECS, kept }
@@ -57,7 +57,7 @@ priv fn part_of(all: [u8], from: u64) -> BodyPart {
 }
 
 /// The part from `offset` of a body that is kept.
-priv fn read_part(e: Entry, offset: u64) -> BodyPart needs { std.sys.Fs } fails { rpcbin.Fault } {
+priv fn read_part(e: Entry, offset: u64) -> BodyPart needs { std.os.Libc, std.sys.Fs } fails { rpcbin.Fault } {
     match e.kept {
         .Bytes { all } => { if offset > all.len() { fail gone() }; part_of(all, offset) },
         .File { raw, len } => {
@@ -81,7 +81,7 @@ priv fn whole_body(held: view std.sync.Mutex<Held>, req: Request) -> Vec<u8> fai
 }
 
 pub layer HttpApi.Live(held: std.sync.Mutex<Held>): HttpApi
-    needs { webrpc.Site, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    needs { std.os.Libc, webrpc.Site, std.sys.Fs, std.sys.Clock, std.sys.Random }
 {
     fn http_request(req: Request) -> Response fails { rpcbin.Fault } {
         let ask = webrpc.Ask {

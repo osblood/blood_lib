@@ -27,7 +27,7 @@ for n in (provide { notes.NotesRows.Remote(peer) } { notes.NotesRows.note_list_f
 
 ## Serve
 
-`rpcbin.serve_until_told(server, bus, watch)` serves until SIGTERM, and then ends in good order. **Call `rpcbin.stop_signals()` before anything that starts a thread**, a window too. Otherwise the signal ends the app at once, and its socket stays behind.
+`rpcbin.serve_until_told(server, bus, watch)` serves until SIGTERM, and then ends in good order. **Call `rpcbin.stop_signals()` before anything that starts a thread**, a window too. Otherwise the signal ends the app at once, and its socket stays behind. It needs `std.os.Libc`: provide it in `main`, in a package with `ffi`.
 
 ## What a service carries
 

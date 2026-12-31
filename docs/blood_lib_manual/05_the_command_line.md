@@ -4,7 +4,7 @@ An app that uses this library can start itself, stop, and say whether it runs. E
 
 ```blood
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         if command_line.standard(command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN }, args) is .Some(code) { return code }
         if args == ["--server"] { provide { std.sys.Signals.Live } { serve() } } else { call(args) }
