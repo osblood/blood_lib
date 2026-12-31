@@ -8,15 +8,21 @@ pub fn is_in_place_of(rust: str) -> bool needs { std.sys.Process } { (std.sys.Pr
 /// Where `make take-over` notes that a service stands in the place of the Rust one. `own` is its own name, such as `blood_db`.
 priv fn note(own: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$own/in_place" }
 
+priv fn has_beside(rust: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let dir = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    std.sys.Fs.exists("$dir/$rust") ?? false
+}
+
 /// The name that the service has on this Hero: `rust` when this program, or a copy of it, stands in the place of that one.
 pub fn name_here(rust: str, own: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if is_in_place_of(rust) || (std.sys.Fs.exists(note(own)) ?? false) { rust.clone() } else { own.clone() }
 }
 
 /// True when these words would start a second server on the files of the one that stands in the place of `rust`. Then it says so.
+/// Without a program file `rust` beside this one there is no other: then this program itself serves under that name.
 pub fn is_second(rust: str, own: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let starts: Vec<str> = ["--server", "--start", "--restart", "--register"]
-    if args.is_empty() || !starts.contains(args[0]) || is_in_place_of(rust) || name_here(rust, own) == own { return false }
+    if args.is_empty() || !starts.contains(args[0]) || is_in_place_of(rust) || name_here(rust, own) == own || !has_beside(rust) { return false }
     wail("$own runs here as $rust, on the same files: use $rust ${args[0]}, or make take-over for a new version")
     true
 }
@@ -27,7 +33,12 @@ test "a service in the place of a Rust one has that name, and is started once" {
         assert name_here("hero_x", "blood_x") == "blood_x" && !is_second("hero_x", "blood_x", ["--server"])
         std.sys.Fs.make_dir_all("/v/blood_x")?
         std.sys.write_text("/v/blood_x/in_place", "")?
-        assert name_here("hero_x", "blood_x") == "hero_x" && is_second("hero_x", "blood_x", ["--start"])
+        // No program of the old name beside this one: it serves under that name itself.
+        assert name_here("hero_x", "blood_x") == "hero_x" && !is_second("hero_x", "blood_x", ["--start"])
+        let dir = std.path.parent(std.sys.Process.self_path()?)?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/hero_x", "")?
+        assert is_second("hero_x", "blood_x", ["--start"])
         assert !is_second("hero_x", "blood_x", ["--status"])
     }
 }
