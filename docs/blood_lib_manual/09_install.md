@@ -40,13 +40,13 @@ lab repo pull blood_code/blood_office
 cd ~/hero/code/blood_office && make ui
 ```
 
-There is no Blood UI to install: macOS has all of it. The fonts are in the program.
+There is no Blood UI to install: macOS has all of it. The fonts are in the app.
 
 **No Mac is part of our tests.** An earlier version of Blood Office did run on one. We do compile its code for macOS up to the last step, linking, which needs a Mac. So if `make build` stops there, send us what it says.
 
 ## Blood UI, and its version
 
-A program with a window has wgpu-native in itself. The other libraries it finds in the system, or in `~/.local/blood-ui`. Building one needs more than a server: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries, and the source of `ui`. `scripts/install_ui.sh` puts all of it in one folder, and nothing in the system.
+An app with a window has wgpu-native in itself. The other libraries it finds in the system, or in `~/.local/blood-ui`. Building one needs more than a server: Clang 19, wgpu-native 29, a graphics card in software, the UI libraries, and the source of `ui`. `scripts/install_ui.sh` puts all of it in one folder, and nothing in the system.
 
 The file `VERSION` in that folder says what it is, for example `2 blood-0.0.28 Linux-x86_64`.
 

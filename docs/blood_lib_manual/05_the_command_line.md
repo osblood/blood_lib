@@ -1,6 +1,6 @@
 # The Command Line
 
-A program that uses this library can start itself, stop, and say whether it runs. Every program has the same words and exit codes.
+An app that uses this library can start itself, stop, and say whether it runs. Every app has the same words and exit codes.
 
 ```blood
 pub fn main() -> u8 {
@@ -12,22 +12,22 @@ pub fn main() -> u8 {
 }
 ```
 
-`standard` does the standard words, and gives nothing back when the program has to do it: `--server`, a window, or a word of its own.
+`standard` does the standard words, and gives nothing back when the app has to do it: `--server`, a window, or a word of its own.
 
 | Word | What it does |
 |---|---|
 | `--start` `--stop` `--restart` | start waits until it answers, stop until it is gone |
-| `--status` `--list` `--logs` `--health` | does it run, what runs of this program, what it wrote, is it well |
+| `--status` `--list` `--logs` `--health` | does it run, what runs of this app, what it wrote, is it well |
 | `--register` `--delete` | in and out of hero_proc |
-| `--meta` | which schemas, happs, happs2 and flows are in the program, as JSON. `About { carried }` gives them; without it, it says that there are none and ends with 1 |
-| `--server` | the server in the foreground. The program does this itself |
+| `--meta` | which schemas, happs, happs2 and flows are in the app, as JSON. `About { carried }` gives them; without it, it says that there are none and ends with 1 |
+| `--server` | the server in the foreground. The app does this itself |
 | `--debug [NAME] [--visible]` | only with `window: true`: a window that tests and agents can see and use |
 
 Exit codes: 0 good, 1 failed, 2 wrong command, 3 for `--status` when it does not run.
 
 ## Where it runs
 
-A program is kept under **the name of its file**: `hboard` is `~/hero/bin/hboard`, and `hboard` in hero_proc. No `_server` behind it; the window is `hboard_ui`. The socket keeps the name of the service, `About { name }`: others know the service by that. Before December 2026 hero_proc had the name of the service. `--start`, `--restart`, `--stop` and `--delete` take such an entry away.
+An app is kept under **the name of its file**: `hboard` is `~/hero/bin/hboard`, and `hboard` in hero_proc. No `_server` behind it; the window is `hboard_ui`. The socket keeps the name of the service, `About { name }`: others know the service by that. Before December 2026 hero_proc had the name of the service. `--start`, `--restart`, `--stop` and `--delete` take such an entry away.
 
 **Under hero_proc. When that does not answer, in `screen`.** `--status` and `--list` say which. `--start --screen` takes screen in any case.
 
@@ -38,14 +38,14 @@ A program is kept under **the name of its file**: `hboard` is `~/hero/bin/hboard
 | log | `hproc service logs NAME` | `$PATH_VAR/command_line/NAME.log`, new at each start |
 | look at it | | `screen -r blood.NAME` |
 
-A program in screen stays there until it is restarted, also when hero_proc comes back.
+An app in screen stays there until it is restarted, also when hero_proc comes back.
 
 ## Windows
 
 This library knows the word `--debug` and starts such a window, under the name `ui_NAME`. What makes the window visible to tests is the library `ui_debug`. They are apart because `ui_debug` needs Blood's `ui`, and a service without a window should not. Such a service refuses `--debug`.
 
-## To start another program
+## To start another app
 
 `keeper.blood` is for that: `start_and_wait(Work { .. }, keeper())`, `find`, `stop`, `remove`, `log_of`.
 
-`make test-command-line` tests all of this with a real program.
+`make test-command-line` tests all of this with a real app.

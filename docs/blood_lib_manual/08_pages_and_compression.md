@@ -1,8 +1,8 @@
 # Pages, Fonts and Compression
 
-## webrpc: web pages from a Blood program
+## webrpc: web pages from a Blood app
 
-A program with `webrpc` answers web requests without opening a port. They come in over binary RPC, from hero_proxy or another caller. The program says which folders it shows, or answers itself:
+An app with `webrpc` answers web requests without opening a port. They come in over binary RPC, from hero_proxy or another caller. The app says which folders it shows, or answers itself:
 
 ```blood
 webrpc.files([webrpc.Mount { at: "/", folder: "/srv/site", listing: true }], ask)
@@ -16,13 +16,13 @@ The contract is in `lib/webrpc/oschemas/http`. A service that uses it joins thes
 
 ## fonts: the same text on every machine
 
-Carlito, Liberation Sans, Serif and Mono, and Caladea: 20 files with the letter widths of Calibri, Arial, Times New Roman, Courier New and Cambria. So lines and pages break where Word breaks them, and there is nothing to install. They make a program 2.6 MB bigger.
+Carlito, Liberation Sans, Serif and Mono, and Caladea: 20 files with the letter widths of Calibri, Arial, Times New Roman, Courier New and Cambria. So lines and pages break where Word breaks them, and there is nothing to install. They make an app 2.6 MB bigger.
 
 ```blood
 provide { fonts.Inside } { let folder = fonts.unpack()? }
 ```
 
-Blood cannot put a file in a program, and `ui` only takes fonts from files. So the pack goes in through a little C, and `unpack` writes the fonts to `~/hero/var/blood_fonts` at the first start.
+Blood cannot put a file in an app, and `ui` only takes fonts from files. So the pack goes in through a little C, and `unpack` writes the fonts to `~/hero/var/blood_fonts` at the first start.
 
 **Chinese, Japanese and Korean are not in it:** the system must have such a font. On Linux: `sudo apt-get install fonts-noto-cjk`. Without one you see boxes. They would add 12 MB.
 
@@ -38,4 +38,4 @@ provide { zstd.Zstd } { zstd.compress(data, 3) }
 
 **Many blocks after each other?** Call `zstd.keep()` before them and `zstd.let_go()` after. The working memory is then used again, which takes less processor time; the output is the same. Up to four contexts are kept: about 27 MB each after blocks of up to 256 KiB, about 90 MB each after larger ones. `let_go()` gives them back.
 
-Only `main` or a test can provide it. The symbols are called `foundry_zstd_*`, which keeps them apart from another libzstd in the same program.
+Only `main` or a test can provide it. The symbols are called `foundry_zstd_*`, which keeps them apart from another libzstd in the same app.

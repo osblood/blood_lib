@@ -2,7 +2,7 @@
 
 A new machine first needs `make setup`: see *Install*.
 
-## A new program
+## A new app
 
 With a window, one command makes a repo that builds and can be tested at once:
 

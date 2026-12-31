@@ -1,27 +1,27 @@
 # The Blood Libraries
 
-**Everything that more than one Blood program needs is in one repo, `blood_lib`.** A program names what it uses, and `make` brings it in.
+**Everything that more than one Blood app needs is in one repo, `blood_lib`.** An app names what it uses, and `make` brings it in.
 
 | Library | What it does | Needs |
 |---|---|---|
-| `rpcbin` | binary RPC, the way Hero programs talk: packing, ids, server, client, sessions, live streams | |
-| `command_line` | `--start`, `--stop`, `--list`, `--status`, `--debug` and the others, the same in every program | `rpcbin` |
+| `rpcbin` | binary RPC, the way Hero apps talk: packing, ids, server, client, sessions, live streams | |
+| `command_line` | `--start`, `--stop`, `--list`, `--status`, `--debug` and the others, the same in every app | `rpcbin` |
 | `store` | the rows of a service in SQLite, in the same file as the Rust library | `rpcbin` |
 | `foundry_rows` | those rows as files in a Foundry repository, another one for each vault | `rpcbin`, `store` |
-| `oschema` | reads the `.oschema` files of a service, for a program that shows or checks a contract | |
+| `oschema` | reads the `.oschema` files of a service, for an app that shows or checks a contract | |
 | `pdf_writer` | makes PDF files: text in embedded fonts, forms, pictures, links, an outline. Also reads TrueType and OpenType fonts | |
 | `webrpc` | a web server without a port of its own: pages and files over binary RPC, behind hero_proxy | `rpcbin` |
-| `ui_debug` | tests and agents can see and use the window of a program | `ui_debug_api`, `command_line`, `rpcbin` |
+| `ui_debug` | tests and agents can see and use the window of an app | `ui_debug_api`, `command_line`, `rpcbin` |
 | `ui_debug_api` | the calls behind that, for both sides | `rpcbin` |
-| `fonts` | 20 free fonts inside the program itself, so text looks the same everywhere | |
+| `fonts` | 20 free fonts inside the app itself, so text looks the same everywhere | |
 | `docgen` | makes books from folders of Markdown: HTML, ebook, EPUB, Markdown, Word and PDF, with all macros and drawings | `docgen_assets`, `oschema`, `pdf_writer` |
 | `docgen_assets` | the fonts, style sheets and scripts of those books | |
 | `docgen_live` | what macros ask of hero_reflex and hero_forge_api | `docgen`, `rpcbin` |
-| `docbook` | a book as pages that a program can show, from its source or from an ebook | `docgen` |
+| `docbook` | a book as pages that an app can show, from its source or from an ebook | `docgen` |
 | `docs_view` | shows such a book in a window, without a browser | `docbook`, `ui_debug` |
 | `flow_types` | the types of a flow: a graph of schemas, whether a value fits, and how a type is written. Pure | |
 | `cel` | expressions in CEL: read, checked against types, and computed over JSON values. Pure: it can reach no file, clock or network | `flow_types` |
-| `machine` | the machine itself, for a program that works on it: starting programs, files, archives, downloads, disks and a path policy. It knows nothing of a service: who listens gives a layer of `Report` | |
+| `machine` | the machine itself, for an app that works on it: starting programs, files, archives, downloads, disks and a path policy. It knows nothing of a service: who listens gives a layer of `Report` | |
 | `drive` | folders of this disk as a drive that others read and change: paths that cannot leave the folder, a version for each file, uploads in parts, locks. A service puts its domain `vfs` on it: see `server/vfs_live.blood` in `blood_voice` and `blood_code` | |
 | `mac_proc` | the files of `/proc` on macOS: with its layer a program that reads them runs there unchanged. Does nothing on Linux | |
 | `zstd` | the C compressor, for output that is the same to the byte as in Rust | |

@@ -4,7 +4,7 @@
 
 1. Change it in `blood_lib/lib/<name>`, never in the `lib/` of your repo.
 2. `make test` in your own repo uses it at once: nothing has to be committed first.
-3. In `blood_lib`: `make check`, and `make test-integration` for what it does with real programs (about a minute).
+3. In `blood_lib`: `make check`, and `make test-integration` for what it does with real apps (about a minute).
 4. Push `blood_lib` first, then your repo: `make push M="why"` in both.
 
 **Every Blood repo on this machine gets your change at its next `make`**, also before you commit. For something that can break others, work on a branch, and tell who works in the other repos.
@@ -29,7 +29,7 @@ A piece of code goes here when a **second** repo needs it. Until then it stays w
 
 ## Rules
 
-- **A library names no program that uses it.**
+- **A library names no app that uses it.**
 - **No `main` in a library.** A tool goes in `tools/`, an example in `examples/`.
 - **What needs `ui` is a library of its own**, so that a service does not get the whole toolkit with it.
 - Generated code, `gen/`, is in Git here, so a repo that uses a library does not need the generator. After a change of a schema: `make gen`, and `make gen-check` says whether that was forgotten.

@@ -1,6 +1,6 @@
 # A Window That Can Be Tested
 
-What a browser has for web pages, `ui_debug` has for programs of Blood's `ui` toolkit: pictures, what is on screen, clicks, keys, and a check of the layout. It works without a screen.
+What a browser has for web pages, `ui_debug` has for apps of Blood's `ui` toolkit: pictures, what is on screen, clicks, keys, and a check of the layout. It works without a screen.
 
 ## Give the tools to Claude Code
 
@@ -12,7 +12,7 @@ Then ask for it in words: *"Start ~/hero/code/blood_office/target/hoffice with a
 
 | Tool | What it does |
 |---|---|
-| `ui_start` `ui_stop` `ui_list` `ui_log` | run a program under hero_proc or in screen, and read what it wrote |
+| `ui_start` `ui_stop` `ui_list` `ui_log` | run an app under hero_proc or in screen, and read what it wrote |
 | `ui_screenshot` | a picture of the window, or of one element or part, up to 8 times as sharp |
 | `ui_elements` | everything on screen as text: id, role, label, value, state, place |
 | `ui_click` `ui_hover` `ui_drag` `ui_scroll` | by the label or id of an element, or by x and y |
@@ -23,9 +23,9 @@ Then ask for it in words: *"Start ~/hero/code/blood_office/target/hoffice with a
 
 An action answers when the window has drawn the result. With `picture: true` it gives a picture at once. Without the name of a window, a tool takes the one used last.
 
-## Make your program testable
+## Make your app testable
 
-Most programs change one word, `ui.run` into `ui_debug.run`:
+Most apps change one word, `ui.run` into `ui_debug.run`:
 
 ```blood
 pub fn main() -> u8 {
@@ -40,7 +40,7 @@ The first line gives it the standard commands, from the library `command_line`. 
 
 **A window that calls a server** should never wait for it. `ui_debug.run_with` is the same loop with a `turn` in it: other tasks make the calls, and `turn` takes in what they found and says whether to draw again. It can also hand back input for after the drawing, such as a wheel far down to show the newest message. Call `rpcbin.stop_signals()` before the first `fork`, and give the result to it. Example: `mail/main.blood` and `link/calls.blood` in `blood_communicator`.
 
-A program with a loop of its own makes a `Probe` and calls `probe.turn(...)` after drawing. If it paints by itself instead of with widgets, it also says what it painted, with `ui_debug.element(...)`. BloodOffice does both: `ui/debug.blood` and `ui/main.blood` in `blood_office`.
+An app with a loop of its own makes a `Probe` and calls `probe.turn(...)` after drawing. If it paints by itself instead of with widgets, it also says what it painted, with `ui_debug.element(...)`. BloodOffice does both: `ui/debug.blood` and `ui/main.blood` in `blood_office`.
 
 A new repo with all of this: `scripts/new_window.sh`, see *Use a Library*.
 
@@ -68,7 +68,7 @@ Packages that a `package.blood` takes with `source: .Git` work too, such as Bloo
 
 ## Light and dark
 
-All Blood windows share one setting, `~/.config/hero-blood/theme.env`. A program takes part with `ui_debug.run_shaded`, in the place of `ui_debug.run`. It asks for two short functions: how the window is now, and how to make it light or dark.
+All Blood windows share one setting, `~/.config/hero-blood/theme.env`. An app takes part with `ui_debug.run_shaded`, in the place of `ui_debug.run`. It asks for two short functions: how the window is now, and how to make it light or dark.
 
 ```blood
 let shade = command_line.Shade.of(std.os.args())
@@ -77,14 +77,14 @@ ui_debug.run_shaded("Greeter", 900.0, 600.0, move shade, move model, draw, on,
     { s => s.dark }, { mut s, dark => s.dark = dark })
 ```
 
-The switch in your window only changes the model. `run_shaded` sees that and writes the file, and it brings in what another window chose. A program with a loop of its own calls `shade.turn(s.dark)` once in each round, and takes over the value that comes back, if any.
+The switch in your window only changes the model. `run_shaded` sees that and writes the file, and it brings in what another window chose. An app with a loop of its own calls `shade.turn(s.dark)` once in each round, and takes over the value that comes back, if any.
 
 - Do not keep light or dark in a file of your own, and do not ask the system for it.
 - `--light` and `--dark` are read by `Shade.of`: they are for that window only.
 - A window with `--debug` follows the setting, but does not write it. A test that wants to see it written names a file of its own in `HERO_THEME_ENV`.
 - `testing/shade_test.py` opens the windows of all repos and looks whether they follow each other.
 
-## The options of the program
+## The options of the app
 
 | | |
 |---|---|
@@ -94,8 +94,8 @@ The switch in your window only changes the model. `run_shaded` sees that and wri
 
 ## Good to know
 
-- **Who may use it:** only programs on this Hero, with a session of hero_router. It can press any button, so do not leave it on.
-- Input goes the way of the system's own, through the loop of the program. So a test meets what a person meets.
+- **Who may use it:** only apps on this Hero, with a session of hero_router. It can press any button, so do not leave it on.
+- Input goes the way of the system's own, through the loop of the app. So a test meets what a person meets.
 - A window on a screen cannot be read back. Its picture is drawn once more in memory, and does not show what is only under the pointer.
 - `out_of_view` marks an element that is scrolled away. A click on it is refused, because it would hit something else.
 - `ui_check` gives hints. Some are as they should be; look at the picture too.
