@@ -48,6 +48,9 @@ priv struct Known { priv until: u64, priv who: SessionInfo }
 /// layers of its domains here, so what lasts one call, such as [[Caller]], is there too.
 pub service Handler {
     fn run(index: u64, who: SessionInfo, params: Vec<u8>) -> Vec<u8> fails { Fault, Malformed }
+    /// Just before [[run]], with the connection that the call came on. It is only lent. For a program that wants to know which
+    /// process asks: the kernel can tell that of a connection.
+    fn heard(index: u64, who: SessionInfo, params: Vec<u8>, conn: i32) { }
     /// The topic of stream method `index`.
     fn follow(index: u64, who: SessionInfo, query: Query) -> Follow fails { Fault, Malformed }
     /// With a `reserve`: method `index` asks other programs. `false` only when it surely does not.
@@ -214,6 +217,7 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
             }
             may(method, who)?
             if method.stream { fail Fault { status: 14, code: -32601, text: "${method.full} is a live stream: open it" } }
+            Handler.heard(i, who, params, t.raw)
             let result = Handler.run(i, who, params)?
             if result.len() > MAX_ANSWER { fail Fault { status: 1, code: -32603, text: "the answer is larger than an answer may be" } }
             return .Say { message: reply(0, result) }
