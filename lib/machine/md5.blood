@@ -42,6 +42,9 @@ priv fn Md5.block(mut m: Md5, x: [u8]) {
     m.d = m.d + d
 }
 
+/// A new sum, for a program outside this library.
+pub fn md5_start() -> Md5 { Md5 {} }
+
 pub fn Md5.update(mut m: Md5, data: [u8]) {
     m.len += data.len
     let at: u64 = 0
