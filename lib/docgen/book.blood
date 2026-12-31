@@ -32,6 +32,8 @@ pub struct Wishes {
     pub fetch: Fetch = .Never
     /// Another file than `booklet.toml` in the folder.
     pub config: str = ""
+    /// The folder of another book. This one then looks like that: its template, and the style sheet in its `title/`.
+    pub style_from: str = ""
 }
 
 /// Where the headings of a page are in the whole book.
@@ -57,8 +59,7 @@ pub fn places_of(b: Book, blocks: Vec<Block>) -> Vec<Place> {
 
 /// Reads a book: a folder with Markdown, or one file.
 pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewhere } fails { Trouble } {
-    let path = path.clone()
-    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let path = without_slash(path)
     let alone = is_file(path)
     if !alone && !is_folder(path) { fail Trouble { text: "there is no book at $path" } }
     let folder = if alone { folder_of(path) } else { path.clone() }
@@ -67,12 +68,19 @@ pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewher
     if !wishes.config.is_empty() && config is .None { fail Trouble { text: "cannot read ${wishes.config}" } }
     if config is .Some(source) { settings = Settings.parse(source)? }
     if !wishes.title.is_empty() { settings.title = wishes.title.clone() }
+    let look = ""
+    if !wishes.style_from.is_empty() {
+        look = without_slash(wishes.style_from)
+        let other: Option<str> = try std.sys.Fs.read_text("$look/booklet.toml")
+        let .Some(source) = other else { fail Trouble { text: "there is no book at $look to take the style from" } }
+        settings.template = Settings.parse(source)?.template
+    }
     if !wishes.template.is_empty() { settings.template = wishes.template.clone() }
     if wishes.without_title { settings.title_page = false }
     let name = base_name(if alone { path } else { folder })
     let stem = if !wishes.output_name.is_empty() { wishes.output_name.clone() } else if settings.has_title() { slug_of(settings.title) } else { std.text.lower(stem_of(name)).replace(" ", "-") }
     if !settings.has_title() { settings.title = clean_label(stem_of(name)) }
-    let template = template_named(settings.template, folder)?
+    let template = template_named(settings.template, or(look, folder))?
     if template.legal { settings.number_headings = settings.number_headings || settings.signatures }
     let files: Vec<str> = if alone { [path.clone()] } else { pages_of(folder)? }
     if files.len() == 0 { fail Trouble { text: "there is no Markdown in $folder" } }
@@ -114,8 +122,58 @@ pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewher
             parts.push(Part { path: p.path.clone(), folders: there, content: with_paths(content, at), had_heading: p.had_heading })
         }
     }
+    if !look.is_empty() { cover = in_the_style(cover, settings, style_sheets_of(look)?) }
     let whole = whole_book(parts, settings.number_headings, settings.number_depth, if settings.toc { settings.toc_depth } else { 0 })
     Book { folder, settings, template, parts, whole, cover, stem, warnings, now: wishes.now }
+}
+
+priv fn without_slash(path: str) -> str {
+    let out = path.clone()
+    while out.len() > 1 && out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// A text without its `<style>` blocks, and those blocks.
+pub fn split_style(text: str) -> (str, str) {
+    let rest = ""
+    let styles = ""
+    let i: u64 = 0
+    while true {
+        let at = text.find_from("<style", i) ?? text.len()
+        if at == text.len() { break }
+        let end = text.find_from("</style>", at) ?? text.len()
+        let to = std.num.min(end + 8, text.len())
+        rest.push(text[i..at])
+        styles.push("${text[at..to]}\n")
+        i = to
+    }
+    rest.push(text[i..])
+    (rest, styles)
+}
+
+/// The style sheets in the `title/` of a book.
+priv fn style_sheets_of(folder: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let out = ""
+    for file in pages_of(folder)? {
+        let folders = folders_below(file, folder)
+        if folders.len() == 0 || folders[0] != "title" { continue }
+        let text: Option<str> = try std.sys.Fs.read_text(file)
+        if text is .Some(t) { out.push(split_style(t).1) }
+    }
+    out
+}
+
+/// The cover with these style sheets instead of its own. A book without a cover gets a plain one: the style has to be somewhere.
+priv fn in_the_style(cover: str, s: Settings, styles: str) -> str {
+    if styles.is_empty() { return split_style(cover).0 }
+    let words = split_style(cover).0
+    if words.trim().is_empty() {
+        words = "# ${s.title}\n"
+        if !s.subtitle.is_empty() { words.push("\n## ${s.subtitle}\n") }
+        let who = [x.clone() for x in [s.author.clone(), s.date.clone()] if !x.is_empty()]
+        if who.len() > 0 { words.push("\n${std.text.join(who, ". ")}.\n") }
+    }
+    "$styles\n$words"
 }
 
 /// A page that stands for its folder.

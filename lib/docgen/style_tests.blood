@@ -1,0 +1,32 @@
+namespace docgen
+
+test "a book in the style of another one: its template and style sheet, and its own words" {
+    provide { std.sys.MemFs, Elsewhere.Nobody } {
+        for f in ["/red/title", "/red/templates", "/plain", "/own/title"] { std.sys.Fs.make_dir_all(f)? }
+        std.sys.write_text("/red/booklet.toml", "title = \"Red\"\ntemplate = \"red\"\n")?
+        std.sys.write_text("/red/templates/red.toml", "name = \"red\"\nmode = \"dark\"\n[colors]\nprimary = \"#ff0000\"\n")?
+        std.sys.write_text("/red/title/title.md", "<style>\nh1{color:red}\n</style>\n\n# Red\n")?
+        std.sys.write_text("/red/01_a.md", "# A\n")?
+        std.sys.write_text("/plain/booklet.toml", "title = \"Plain\"\nsubtitle = \"No cover\"\nauthor = \"Me\"\n")?
+        std.sys.write_text("/plain/01_b.md", "# B\n")?
+        std.sys.write_text("/own/booklet.toml", "title = \"Own\"\ntemplate = \"not_here\"\n")?
+        std.sys.write_text("/own/title/title.md", "<style>h1{color:blue}</style>\n\n# Own cover\n")?
+        std.sys.write_text("/own/01_c.md", "# C\n")?
+        let plain = open_book("/plain", Wishes { style_from: "/red/" })?
+        assert plain.template.name == "red" && plain.template.primary == "#ff0000" && plain.settings.title == "Plain"
+        assert plain.cover.contains("color:red") && plain.cover.contains("# Plain\n\n## No cover") && plain.cover.contains("\nMe.\n")
+        // Its own template is not even looked for, and its own style sheet is gone.
+        let own = open_book("/own", Wishes { style_from: "/red" })?
+        assert own.template.name == "red" && own.cover.contains("# Own cover") && own.cover.contains("color:red") && !own.cover.contains("blue") && !own.cover.contains("# Red")
+        assert open_book("/plain", Wishes { style_from: "/red", template: "graphite-dark" })?.template.name == "graphite-dark"
+        assert open_book("/plain", Wishes {})?.cover.is_empty()
+        let none: Result<Book, Trouble> = try open_book("/plain", Wishes { style_from: "/gone" })
+        assert none is .Err(e) && e.text.contains("/gone")
+    }
+}
+
+test "style sheets in a text" {
+    assert split_style("a<style>b</style>c<style x>d</style>") == ("ac", "<style>b</style>\n<style x>d</style>\n")
+    assert split_style("no style") == ("no style", "")
+    assert split_style("a<style>never ends") == ("a", "<style>never ends\n")
+}
