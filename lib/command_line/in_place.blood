@@ -1,0 +1,57 @@
+/// A program that stands in the place of the Rust one of the same service. Its file then has that name, such as
+/// `~/hero/bin/hero_db`, and the service, its socket and its commands have it too.
+namespace command_line
+
+/// True when the file of this program is called `rust`.
+pub fn is_in_place_of(rust: str) -> bool needs { std.sys.Process } { (std.sys.Process.self_path() ?? "").ends_with("/$rust") }
+
+/// Where `make take-over` notes that a service stands in the place of the Rust one. `own` is its own name, such as `blood_db`.
+priv fn note(own: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$own/in_place" }
+
+/// The name that the service has on this Hero: `rust` when this program, or a copy of it, stands in the place of that one.
+pub fn name_here(rust: str, own: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if is_in_place_of(rust) || (std.sys.Fs.exists(note(own)) ?? false) { rust.clone() } else { own.clone() }
+}
+
+/// True when these words would start a second server on the files of the one that stands in the place of `rust`. Then it says so.
+pub fn is_second(rust: str, own: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let starts: Vec<str> = ["--server", "--start", "--restart", "--register"]
+    if args.is_empty() || !starts.contains(args[0]) || is_in_place_of(rust) || name_here(rust, own) == own { return false }
+    wail("$own runs here as $rust, on the same files: use $rust ${args[0]}, or make take-over for a new version")
+    true
+}
+
+test "a service in the place of a Rust one has that name, and is started once" {
+    let env = std.sys.EnvMap.from([("PATH_VAR", "/v")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.SystemProcess, std.sys.SystemStdio } {
+        assert name_here("hero_x", "blood_x") == "blood_x" && !is_second("hero_x", "blood_x", ["--server"])
+        std.sys.Fs.make_dir_all("/v/blood_x")?
+        std.sys.write_text("/v/blood_x/in_place", "")?
+        assert name_here("hero_x", "blood_x") == "hero_x" && is_second("hero_x", "blood_x", ["--start"])
+        assert !is_second("hero_x", "blood_x", ["--status"])
+    }
+}
+
+priv fn q(t: str) -> str { std.json.encode(t) }
+
+/// What the `lab` in Rust asks of a service before it starts it: `--info` as JSON, version 4. `repo` is ours, such as `blood_db`.
+pub fn lab_info(rust: str, repo: str, line: str, version: str, commit: str) -> str {
+    let about = "\"display\":${q(repo)},\"description\":${q(line)}"
+    let binaries = "[{\"name\":${q(rust)},\"description\":${q(line)},\"macos_entitlements\":\"\",\"platforms\":[],\"server_args\":[\"--server\"]}]"
+    let sockets = "[{\"name\":\"rpc_bin\",\"icon\":\"\",\"display\":\"\",\"path\":\"\",\"protocol\":[\"raw\"],\"servers\":[]}]"
+    let s = "{\"name\":${q(rust)},\"path\":\"server\",$about,\"version\":${q(version)},\"status\":\"ok\",\"prefix\":\"\",\"purpose\":[\"rpc\",\"cli\"],\"tags\":[],\"implementation\":\"other\",\"image\":\"\",\"sockets\":$sockets,\"tcp\":[],\"binaries\":$binaries,\"dioxuswidgets\":[],\"bundle_files\":[],\"bundle_source\":\"\",\"dependencies\":[],\"env\":[],\"secrets\":[],\"root\":false,\"idle_sleep\":\"\",\"never_sleep\":false,\"base\":\"\"}"
+    let forge = "https://forge.ourworld.tf"
+    let release = "{\"forge_url\":\"$forge\",\"org\":\"blood_code\",\"repo\":${q(repo)},\"tag\":\"development\",\"asset_base_name\":${q(rust)},\"release_api_url\":\"$forge/api/v1/repos/blood_code/$repo/releases/tags/development\",\"release_web_url\":\"$forge/blood_code/$repo/releases/tag/development\"}"
+    "{\"info_version\":4,\"build\":{\"nr\":0,\"sha\":${q(commit)},\"branch\":\"development\"},\"service\":$s,\"repo\":{\"name\":${q(rust)},$about,\"status\":\"ok\",\"services\":[$s],\"content\":[],\"platforms\":[],\"build_requirements\":[],\"forge_org\":\"blood_code\",\"forge_repo\":${q(repo)},\"forge_repo_branch\":\"development\"},\"release\":$release}"
+}
+
+/// The same on the output: the exit code.
+pub fn say_lab_info(rust: str, repo: str, line: str, version: str, commit: str) -> u8 needs { std.sys.Stdio } { say(lab_info(rust, repo, line, version, commit)); 0 }
+
+test "lab can read who a service in the place of a Rust one is" {
+    let v = std.json.Value.parse(lab_info("hero_db", "blood_db", "a \"line\"", "0.1.0", "abc"))?
+    let build = v.get("build") ?? .Null
+    assert (build.get("sha") ?? .Null) == .Str("abc")
+    let s = v.get("service") ?? .Null
+    assert (s.get("name") ?? .Null) == .Str("hero_db") && (s.get("description") ?? .Null) == .Str("a \"line\"")
+}
