@@ -1,0 +1,123 @@
+namespace drive
+
+priv fn at(path: str) -> Spot { Spot { root: "/d", path: path.clone() } }
+
+priv fn put(path: str, text: str, check: Check) -> Item needs { std.sys.Fs } fails { Trouble } {
+    may_put(at(path), check)?
+    begin("/work/${OURS}1", at(path))?
+    write_part("/work/${OURS}1", 0, std.bytes.of_str(text))?
+    let done = try finish(at(path), "/work/${OURS}1", check)
+    std.sys.Fs.remove("/work/${OURS}1") ?? ()
+    done?
+}
+
+priv fn why<T>(r: Result<T, Trouble>) -> Option<Why> { match r { .Ok(_) => .None, .Err(t) => .Some(t.why) } }
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Trouble } { let i = item(at(path))?; std.text.from_utf8_lossy(read(at(path), i.etag, 0, MOST_BYTES)?.view_of()) }
+
+test "only clean paths below the folder" {
+    for ok in ["", "a", "a/b.txt", "..a/b..", "é/日本"] { assert (try check_path(ok)).is_ok() }
+    for bad in ["/a", "a/", "a//b", "..", "a/../b", "./a", "a\0b", "..\\a"] { assert (try check_path(bad)).is_err() }
+    assert is_in("a/b", "a") && is_in("a", "a") && is_in("a", "")
+    assert !is_in("ab", "a") && !is_in("a", "a/b")
+}
+
+test "a file is written, read in parts, and replaced only when it is the version that was seen" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/d/docs")?
+        std.sys.Fs.make_dir_all("/work")?
+        let one = put("docs/a.txt", "hello world", Check { absent: true })?
+        assert one.name == "a.txt" && one.size == 11 && !one.dir
+        assert read(at("docs/a.txt"), one.etag, 6, 100)? == std.bytes.of_str("world")
+        assert read(at("docs/a.txt"), one.etag, 50, 100)?.len() == 0
+        assert why(try put("docs/a.txt", "x", Check { absent: true })) == .Some(.Changed)
+        assert why(try put("docs/a.txt", "x", Check { etag: .Some("other") })) == .Some(.Changed)
+        let two = put("docs/a.txt", "more", Check { etag: .Some(one.etag.clone()) })?
+        assert two.etag != one.etag
+        assert why(try read(at("docs/a.txt"), one.etag, 0, 10)) == .Some(.Changed)
+        assert why(try put("no/a.txt", "x", Check {})) == .Some(.NotFound)
+        assert why(try put("docs", "x", Check {})) == .Some(.Changed)
+        assert why(try put("", "x", Check {})) == .Some(.Forbidden)
+        assert why(try put(".git/hooks", "x", Check {})) == .Some(.Forbidden)
+    }
+}
+
+test "what is in a folder, deeper and deeper, without links and without our own files" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/d/a/b/c")?
+        std.sys.Fs.make_dir_all("/secret")?
+        std.sys.Fs.write("/secret/key", std.bytes.of_str("k"))?
+        std.sys.Fs.write("/d/a/z.txt", std.bytes.of_str("z"))?
+        std.sys.Fs.write("/d/a/${OURS}9", std.bytes.of_str("half"))?
+        std.sys.Fs.symlink("/secret", "/d/a/out")?
+        let (l, next) = list(at("a"), "")?
+        assert [i.name.clone() for i in l] == ["b", "z.txt"] && next is .None
+        assert l[0].dir && l[0].etag == ""
+        assert list(at("a/b"), "")?.0[0].name == "c"
+        assert list(at("a"), "b")?.0.len() == 1
+        assert why(try list(at("a/out"), "")) == .Some(.NotFound)
+        assert why(try item(at("a/out/key"))) == .Some(.NotFound)
+        assert why(try put("a/out/new", "x", Check {})) == .Some(.NotFound)
+        assert why(try list(at("a/z.txt"), "")) == .Some(.NotFound)
+    }
+}
+
+test "a long folder comes in pages" {
+    let (l, next) = page(["n${10_000 + i}" for i in 0..2500], "")
+    assert l.len() == 1000 && next == .Some("n10999")
+    let (rest, end) = page(["n${10_000 + i}" for i in 0..2500], "n11999")
+    assert rest.len() == 500 && rest[0] == "n12000" && end is .None
+}
+
+test "moved, copied and deleted, and nothing is lost on the way" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/d/a/deep")?
+        std.sys.Fs.make_dir_all("/work")?
+        let _ = put("a/deep/one.txt", "1", Check {})?
+        let _ = put("two.txt", "2", Check {})?
+        let _ = carry(.Copy, at("a"), at("b"), false, Check {}, "x")?
+        assert text_of("b/deep/one.txt")? == "1" && text_of("a/deep/one.txt")? == "1"
+        assert why(try carry(.Move, at("two.txt"), at("b"), false, Check {}, "x")) == .Some(.Changed)
+        assert why(try carry(.Move, at("b"), at("b/deep/in"), false, Check {}, "x")) == .Some(.NotSupported)
+        assert why(try carry(.Move, at("none"), at("c"), false, Check {}, "x")) == .Some(.NotFound)
+        let _ = carry(.Move, at("two.txt"), at("b"), true, Check {}, "x")?
+        assert text_of("b")? == "2" && why(try item(at("two.txt"))) == .Some(.NotFound)
+        assert [i.name.clone() for i in list(at(""), "")?.0] == ["a", "b"]
+        assert std.sys.Fs.list("/d")?.len() == 2
+        let _ = make_dir(at("a/new"))?
+        assert why(try make_dir(at("a/new"))) == .Some(.Changed)
+        delete(at("a"), Check {})?
+        assert why(try item(at("a"))) == .Some(.NotFound)
+        assert why(try delete(at("a"), Check {})) == .Some(.NotFound)
+    }
+}
+
+test "a lock keeps others out until it ends" {
+    let d = Desk.new()
+    let l = d.lock("1", "v", "docs/a.txt", 60, "ana", 100)?
+    assert why(try d.lock("2", "v", "docs/a.txt", 60, "bob", 100)) == .Some(.Locked)
+    assert why(try d.free("v", "docs", .None, 100)) == .Some(.Locked)
+    assert (try d.free("v", "docs/a.txt", .Some(l.id.clone()), 100)).is_ok()
+    assert (try d.free("v", "docs/b.txt", .None, 100)).is_ok()
+    assert (try d.free("other", "docs/a.txt", .None, 100)).is_ok()
+    assert (try d.renew("1", 60, "bob", 100)).is_err()
+    assert d.renew("1", 90, "ana", 110)?.ends_at == 200
+    assert !d.unlock("1", "bob")
+    assert (try d.free("v", "docs/a.txt", .None, 201)).is_ok()
+    assert d.unlock("1", "ana") && !d.unlock("1", "ana")
+}
+
+test "an upload comes in any order, belongs to one, and is over after an hour" {
+    let d = Desk.new()
+    d.open("u", Upload { drive: "v", path: "a", owner: "ana", check: Check {}, temp: "/work/u" }, 100)
+    let _ = d.wrote("u", 10, 20, 100)?
+    let _ = d.wrote("u", 30, 40, 100)?
+    assert !d.upload("u", "ana", 100)?.whole(40)
+    let _ = d.wrote("u", 0, 10, 100)?
+    let u = d.wrote("u", 15, 30, 200)?
+    assert u.whole(40) && !u.whole(30) && u.received() == 40
+    assert (try d.upload("u", "bob", 200)).is_err()
+    assert d.tidy(300).len() == 0
+    assert d.tidy(200 + UPLOAD_SECS) == ["/work/u"]
+    assert (try d.upload("u", "ana", 300)).is_err()
+}

@@ -1,0 +1,268 @@
+/// Files below a folder. A path is relative to it: "a/b.txt"; "" is the folder itself. Links are not
+/// followed and not shown, because one could lead out of the folder.
+namespace drive
+
+/// What one call carries at most.
+pub const MOST_BYTES: u64 = 1_000_000
+pub const MOST_ITEMS: u64 = 1000
+/// Our own files while they are written. They are never shown.
+pub const OURS: str = ".hero_vfs_"
+
+@derive(Copy, Eq)
+pub enum Why { NotFound, Forbidden, Changed, Locked, NoSpace, NotSupported, Other }
+
+pub struct Trouble {
+    pub why: Why
+    pub text: str
+    /// With `.Changed`: the version that is there now.
+    pub etag: Option<str> = .None
+    /// With `.Locked`: who has it.
+    pub holder: str = ""
+}
+
+pub fn trouble(why: Why, text: str) -> Trouble { Trouble { why, text: text.clone() } }
+
+/// `root` is a real folder, `path` is in it.
+pub struct Spot { pub root: str, pub path: str }
+
+pub struct Item {
+    pub name: str
+    pub dir: bool
+    pub size: u64
+    /// Another one when the content is another one. Empty for a folder.
+    pub etag: str
+    pub secs: i64
+}
+
+/// What a change expects to find.
+pub struct Check { pub etag: Option<str> = .None, pub absent: bool = false, pub lock: Option<str> = .None }
+
+priv fn gone(path: str) -> Trouble { trouble(.NotFound, "'$path' is not there") }
+
+/// What the disk says, in our words.
+priv fn from_disk(e: std.sys.IoError, path: str) -> Trouble {
+    match e.kind {
+        .NotFound | .NotDir => gone(path),
+        .Denied | .NotPermitted => trouble(.Forbidden, "'$path' may not be changed: ${e.kind}"),
+        .Exists => trouble(.Changed, "'$path' is there already"),
+        // Full, over the quota, too large a file; then too long a name. The numbers of macOS and of Linux.
+        .Other { code } => if code == 28 || code == 27 || code == 69 || code == 122 { trouble(.NoSpace, "there is no room for '$path'") } else if code == 63 || code == 36 { trouble(.NotSupported, "the name '$path' is too long") } else { trouble(.Other, "'$path': ${e.kind}") },
+        _ => trouble(.Other, "'$path': ${e.kind}"),
+    }
+}
+
+/// Refuses what is no path: with `..`, with a `/` in front or behind, or with an empty name.
+pub fn check_path(path: str) fails { Trouble } {
+    if path == "" { return }
+    for i in 0..path.len() { if path.byte(i) == 0 || path.byte(i) == '\\' { fail trouble(.NotSupported, "a character that cannot be in a path: '$path'") } }
+    for part in path.split("/") {
+        if part == "" { fail trouble(.NotSupported, "an empty name in the path '$path'") }
+        if part == "." || part == ".." { fail trouble(.NotSupported, "no . or .. in the path '$path'") }
+    }
+}
+
+/// Is `path` the same as `of`, or in it?
+pub fn is_in(path: str, of: str) -> bool { of == "" || path == of || path.starts_with("$of/") }
+
+pub fn name_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { _ => return path.clone() }; path[at + 1..].clone() }
+
+/// The place on the disk. A path over a link is not there.
+priv fn place(at: Spot) -> str needs { std.sys.Fs } fails { Trouble } {
+    check_path(at.path)?
+    let full = at.root.clone()
+    if at.path == "" { return full }
+    for part in at.path.split("/") {
+        if part.starts_with(OURS) { fail gone(at.path) }
+        full = "$full/$part"
+        if (try std.sys.Fs.lstat(full)).ok() is .Some(s) { if s.kind is .Symlink { fail gone(at.path) } }
+    }
+    full
+}
+
+/// The same for a change: the folder itself stays as it is, and so does what git keeps. A program that git starts by
+/// itself could be put in there.
+priv fn place_to_change(at: Spot) -> str needs { std.sys.Fs } fails { Trouble } {
+    if at.path == "" { fail trouble(.Forbidden, "this folder itself stays as it is") }
+    if at.path.split("/").any({ p => p.lower() == ".git" }) { fail trouble(.Forbidden, "what git keeps is not changed from here") }
+    place(at)?
+}
+
+priv fn etag_of(s: std.sys.Stat) -> str { if s.kind is .Dir { "" } else { "${s.inode}-${s.len}-${s.modified.ns}-${s.changed.ns}" } }
+
+priv fn item_of(name: str, s: std.sys.Stat) -> Item {
+    let dir = s.kind is .Dir
+    Item { name: name.clone(), dir, size: if dir { 0 } else { s.len }, etag: etag_of(s), secs: s.modified.ns / 1_000_000_000 }
+}
+
+priv fn look(full: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { (try std.sys.Fs.lstat(full)).ok() }
+
+priv fn item_at(full: str, path: str) -> Item needs { std.sys.Fs } fails { Trouble } {
+    let .Some(s) = look(full) else { fail gone(path) }
+    item_of(name_of(path), s)
+}
+
+pub fn item(at: Spot) -> Item needs { std.sys.Fs } fails { Trouble } { item_at(place(at)?, at.path)? }
+
+/// The names after `after`, in order, and from which one to go on when there are more.
+pub fn page(move names: Vec<str>, after: str) -> (Vec<str>, Option<str>) {
+    names.retain { n => n > after }
+    names.sort()
+    if names.len() <= MOST_ITEMS { return (move names, .None) }
+    names.truncate(MOST_ITEMS)
+    let last = names[MOST_ITEMS - 1].clone()
+    (move names, .Some(last))
+}
+
+pub fn list(at: Spot, after: str) -> (Vec<Item>, Option<str>) needs { std.sys.Fs } fails { Trouble } {
+    let full = place(at)?
+    let there = std.sys.Fs.list(full) catch { e => fail from_disk(e, at.path) }
+    // Neither links nor devices.
+    let (names, next) = page([e.name.clone() for e in there if (e.kind is .File || e.kind is .Dir) && !e.name.starts_with(OURS)], after)
+    let out: Vec<Item> = []
+    for n in names { if look("$full/$n") is .Some(s) { out.push(item_of(n, s)) } }
+    (out, next)
+}
+
+/// A part of one version of a file. Shorter than asked only at the end.
+pub fn read(at: Spot, etag: str, offset: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { Trouble } {
+    let full = place(at)?
+    let .Some(before) = look(full) else { fail gone(at.path) }
+    if !(before.kind is .File) { fail gone(at.path) }
+    let fd = std.sys.Fs.open(full, .ReadNonBlockNoFollow) catch { e => fail from_disk(e, at.path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let s = std.sys.Fs.stat_fd(fd) catch { e => fail from_disk(e, at.path) }
+    let now = etag_of(s)
+    if now != etag { fail Trouble { why: .Changed, text: "'${at.path}' is another version now", etag: .Some(now) } }
+    let want = std.num.min(size, MOST_BYTES)
+    let out = std.bytes.Bytes.with_capacity(if offset < s.len { std.num.min(want, s.len - offset) } else { 0 })
+    while out.len() < want {
+        let n = std.sys.Fs.read_at(fd, offset + out.len(), want - out.len(), mut out) catch { e => fail from_disk(e, at.path) }
+        if n == 0 { break }
+    }
+    out.into_vec()
+}
+
+/// Is what is there what the caller expects?
+priv fn expect(there: Option<std.sys.Stat>, path: str, check: Check) fails { Trouble } {
+    let now: Option<str> = if there is .Some(s) { .Some(etag_of(s)) } else { .None }
+    if check.absent && now is .Some(_) { fail Trouble { why: .Changed, text: "'$path' is there already", etag: now } }
+    if check.etag is .Some(_) && check.etag != now { fail Trouble { why: .Changed, text: "'$path' is another version now", etag: now } }
+}
+
+priv fn folder_is_there(full: str, path: str) needs { std.sys.Fs } fails { Trouble } {
+    let up = std.path.parent(full) ?? "/"
+    if look(up) is .Some(s) { if s.kind is .Dir { return } }
+    fail trouble(.NotFound, "the folder of '$path' is not there")
+}
+
+/// Could a file come here now?
+pub fn may_put(at: Spot, check: Check) needs { std.sys.Fs } fails { Trouble } {
+    let full = place_to_change(at)?
+    let there = look(full)
+    expect(there, at.path, check)?
+    if there is .Some(s) { if s.kind is .Dir { fail trouble(.Changed, "'${at.path}' is a folder") } }
+    folder_is_there(full, at.path)?
+}
+
+/// A new empty file to write in. It may be run when the file that it replaces may be run.
+pub fn begin(temp: str, at: Spot) needs { std.sys.Fs } fails { Trouble } {
+    let mode: u32 = if look(place(at)?) is .Some(s) { s.mode.to_u32() & 511 } else { 420 }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, mode) catch { e => fail from_disk(e, at.path) }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+pub fn write_part(temp: str, offset: u64, data: Vec<u8>) needs { std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(temp, .WriteOnlyNoFollow) catch { _ => fail trouble(.NotFound, "this upload is over") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let done: u64 = 0
+    while done < data.len() {
+        let n = std.sys.Fs.write_at(fd, offset + done, data[done..]) catch { e => fail from_disk(e, "the upload") }
+        if n == 0 { fail trouble(.NoSpace, "there is no room for the upload") }
+        done += n
+    }
+}
+
+/// Puts the finished file `temp` at its place in one step, when the check still holds.
+pub fn finish(at: Spot, temp: str, check: Check) -> Item needs { std.sys.Fs } fails { Trouble } {
+    may_put(at, check)?
+    let full = place_to_change(at)?
+    let fd = std.sys.Fs.open(temp, .WriteOnlyNoFollow) catch { _ => fail trouble(.NotFound, "this upload is over") }
+    let synced = try std.sys.Fs.sync(fd, .Ordered)
+    std.sys.Fs.close_quiet(move fd)
+    if synced is .Err(e) { fail from_disk(e, at.path) }
+    if (try std.sys.Fs.rename(temp, full)).is_err() {
+        // It was written on another disk: first a copy beside the place.
+        let near = "${std.path.parent(full) ?? "/"}/$OURS${name_of(temp)}"
+        let moved = try { let _ = std.sys.Fs.copy_file(temp, near)?; std.sys.Fs.rename(near, full)? }
+        if moved is .Err(e) { std.sys.Fs.remove(near) ?? (); fail from_disk(e, at.path) }
+        std.sys.Fs.remove(temp) ?? ()
+    }
+    item_at(full, at.path)?
+}
+
+pub fn make_dir(at: Spot) -> Item needs { std.sys.Fs } fails { Trouble } {
+    let full = place_to_change(at)?
+    folder_is_there(full, at.path)?
+    std.sys.Fs.create_dir(full) catch { e => fail from_disk(e, at.path) }
+    item_at(full, at.path)?
+}
+
+pub fn delete(at: Spot, check: Check) needs { std.sys.Fs } fails { Trouble } {
+    let full = place_to_change(at)?
+    let there = look(full)
+    if there is .None { fail gone(at.path) }
+    expect(there, at.path, check)?
+    remove(full) catch { e => fail from_disk(e, at.path) }
+}
+
+priv fn remove(full: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(full)?.kind is .Dir { std.sys.Fs.remove_tree(full)? } else { std.sys.Fs.remove(full)? }
+}
+
+/// A file, or a folder with all in it. Links stay behind.
+priv fn copy_tree(from_: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.lstat(from_)?
+    if s.kind is .File { let _ = std.sys.Fs.copy_file(from_, to)?; return }
+    if !(s.kind is .Dir) { return }
+    std.sys.Fs.create_dir(to)?
+    for e in std.sys.Fs.list(from_)? { if e.kind is .File || e.kind is .Dir { copy_tree("$from_/${e.name}", "$to/${e.name}")? } }
+}
+
+@derive(Copy, Eq)
+pub enum How { Move, Copy }
+
+/// What is replaced goes last: until then it is beside its place, and it comes back when something fails.
+/// `id` makes the names for that.
+pub fn carry(how: How, from_: Spot, to: Spot, replace: bool, check: Check, id: str) -> Item needs { std.sys.Fs } fails { Trouble } {
+    let a = if how == .Move { place_to_change(from_)? } else { place(from_)? }
+    let b = place_to_change(to)?
+    let source = look(a)
+    let .Some(s) = source else { fail gone(from_.path) }
+    expect(source, from_.path, Check { absent: false, ..check.clone() })?
+    folder_is_there(b, to.path)?
+    // `Read.me` to `read.me` is the same file on a disk that does not look at capitals.
+    let only_capitals = a != b && a.lower() == b.lower()
+    if !only_capitals && (is_in(a, b) || is_in(b, a)) { fail trouble(.NotSupported, "one of the two is in the other") }
+    let there = look(b)
+    if there is .Some(o) { if only_capitals && o.inode == s.inode && how == .Move { there = .None } }
+    if there is .Some(o) { if !replace { fail Trouble { why: .Changed, text: "'${to.path}' is there already", etag: .Some(etag_of(o)) } } }
+    let up = std.path.parent(b) ?? "/"
+    let (fresh, old) = ("$up/$OURS$id-new", "$up/$OURS$id-old")
+    if how == .Copy { copy_tree(a, fresh) catch { e => { remove(fresh) ?? (); fail from_disk(e, to.path) } } }
+    if there is .Some(_) { std.sys.Fs.rename(b, old) catch { e => { remove(fresh) ?? (); fail from_disk(e, to.path) } } }
+    if (try std.sys.Fs.rename(if how == .Copy { fresh.clone() } else { a.clone() }, b)) is .Err(e) {
+        if there is .Some(_) { std.sys.Fs.rename(old, b) ?? () }
+        remove(fresh) ?? ()
+        fail from_disk(e, to.path)
+    }
+    if there is .Some(_) { remove(old) ?? () }
+    item_at(b, to.path)?
+}
+
+/// Removes what a stop of the program left in the folder of the uploads.
+pub fn sweep(dir: str, before: i64) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.starts_with(OURS) { continue }
+        if look("$dir/${e.name}") is .Some(s) { if s.kind is .File && s.modified.ns / 1_000_000_000 < before { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+    }
+}

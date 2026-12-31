@@ -22,6 +22,7 @@
 | `flow_types` | the types of a flow: a graph of schemas, whether a value fits, and how a type is written. Pure | |
 | `cel` | expressions in CEL: read, checked against types, and computed over JSON values. Pure: it can reach no file, clock or network | `flow_types` |
 | `machine` | the machine itself, for a program that works on it: starting programs, files, archives, downloads, disks and a path policy. It knows nothing of a service: who listens gives a layer of `Report` | |
+| `drive` | folders of this disk as a drive that others read and change: paths that cannot leave the folder, a version for each file, uploads in parts, locks. A service puts its domain `vfs` on it: see `server/vfs_live.blood` in `blood_voice` and `blood_code` | |
 | `mac_proc` | the files of `/proc` on macOS: with its layer a program that reads them runs there unchanged. Does nothing on Linux | |
 | `zstd` | the C compressor, for output that is the same to the byte as in Rust | |
 

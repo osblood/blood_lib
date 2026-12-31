@@ -1,0 +1,62 @@
+/// What the calls of a service share: `Desks.Of(desk, change)`.
+namespace drive
+
+/// The one `Desk` of a service, and one change at a time. All its calls share it. A layer can hold a lock, but not a
+/// struct of them, so `main` makes two: `Mutex.new(drive.Desk.new())` and `Mutex.new(0)`.
+pub shareable service Desks {
+    fn open(id: str, u: Upload, now: i64)
+    fn upload(id: str, owner: str, now: i64) -> Upload fails { Trouble }
+    fn wrote(id: str, from_: u64, to: u64, now: i64) -> Upload fails { Trouble }
+    fn close(id: str)
+    /// The files of uploads that are over.
+    fn tidy(now: i64) -> Vec<str>
+    fn free(id: str, path: str, mine: Option<str>, now: i64) fails { Trouble }
+    fn lock(lock: str, id: str, path: str, secs: u64, owner: str, now: i64) -> Held fails { Trouble }
+    fn renew(lock: str, secs: u64, owner: str, now: i64) -> Held fails { Trouble }
+    fn unlock(lock: str, owner: str) -> bool
+    /// One change at a time, so that a check and the change after it are one step.
+    fn put(at: Spot, id: str, path: str, temp: str, check: Check, now: i64) -> Item fails { Trouble }
+    fn make_dir(at: Spot) -> Item fails { Trouble }
+    fn delete(at: Spot, id: str, path: str, check: Check, now: i64) fails { Trouble }
+    fn carry(how: How, a: Spot, b: Spot, id: str, paths: (str, str), replace: bool, check: Check, temp: str, now: i64) -> Item fails { Trouble }
+}
+
+pub layer Desks.Of(desk: std.sync.Mutex<Desk>, change: std.sync.Mutex<u64>): Desks needs { std.sys.Fs } {
+    fn open(id: str, u: Upload, now: i64) { desk.with { mut d => d.open(id, u.clone(), now) } }
+    fn upload(id: str, owner: str, now: i64) -> Upload fails { Trouble } { let r = desk.with { mut d => try d.upload(id, owner, now) }; r? }
+    fn wrote(id: str, from_: u64, to: u64, now: i64) -> Upload fails { Trouble } { let r = desk.with { mut d => try d.wrote(id, from_, to, now) }; r? }
+    fn close(id: str) { desk.with { mut d => d.close(id) } }
+    fn tidy(now: i64) -> Vec<str> { desk.with { mut d => d.tidy(now) } }
+    fn free(id: str, path: str, mine: Option<str>, now: i64) fails { Trouble } { let r = desk.with { mut d => try d.free(id, path, mine, now) }; r? }
+    fn lock(lock: str, id: str, path: str, secs: u64, owner: str, now: i64) -> Held fails { Trouble } { let r = desk.with { mut d => try d.lock(lock, id, path, secs, owner, now) }; r? }
+    fn renew(lock: str, secs: u64, owner: str, now: i64) -> Held fails { Trouble } { let r = desk.with { mut d => try d.renew(lock, secs, owner, now) }; r? }
+    fn unlock(lock: str, owner: str) -> bool { desk.with { mut d => d.unlock(lock, owner) } }
+    fn put(at: Spot, id: str, path: str, temp: str, check: Check, now: i64) -> Item fails { Trouble } {
+        let r: Result<Item, Trouble> = change.with { mut n =>
+            n += 1
+            let free = desk.with { mut d => try d.free(id, path, check.lock, now) }
+            match free { .Err(e) => .Err(e), .Ok(_) => try finish(at, temp, check) }
+        }
+        r?
+    }
+    fn make_dir(at: Spot) -> Item fails { Trouble } { let r = change.with { mut n => n += 1; try make_dir(at) }; r? }
+    fn delete(at: Spot, id: str, path: str, check: Check, now: i64) fails { Trouble } {
+        let r: Result<(), Trouble> = change.with { mut n =>
+            n += 1
+            let free = desk.with { mut d => try d.free(id, path, check.lock, now) }
+            match free { .Err(e) => .Err(e), .Ok(_) => try delete(at, check) }
+        }
+        r?
+    }
+    fn carry(how: How, a: Spot, b: Spot, id: str, paths: (str, str), replace: bool, check: Check, temp: str, now: i64) -> Item fails { Trouble } {
+        let r: Result<Item, Trouble> = change.with { mut n =>
+            n += 1
+            let free = desk.with { mut d => try {
+                if how == .Move { d.free(id, paths.0, check.lock, now)? }
+                d.free(id, paths.1, check.lock, now)?
+            } }
+            match free { .Err(e) => .Err(e), .Ok(_) => try carry(how, a, b, replace, check, temp) }
+        }
+        r?
+    }
+}

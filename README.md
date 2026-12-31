@@ -16,6 +16,7 @@ The libraries that Blood programs share. One place, and no copies in other repos
 | `fonts` | 20 free fonts, inside the program |
 | `cel`, `flow_types` | expressions in CEL, as in hero_reflex: read, checked and computed over JSON, without a file, a clock or a network; and the types of a flow |
 | `machine` | the machine itself: programs, files, archives, downloads, disks and a path policy, for a program that works on it |
+| `drive` | folders of this disk as a drive: read, change, uploads in parts, locks. For the domain `vfs` of a service |
 | `mac_proc` | the files of /proc on macOS, for programs that read them |
 | `zstd` | the C compressor, the same bytes as Rust |
 

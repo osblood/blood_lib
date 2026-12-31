@@ -1,0 +1,109 @@
+/// What is going on: uploads that are not finished, and locks. Both are in memory and end by themselves.
+namespace drive
+
+/// An upload nobody writes to is over after so many seconds.
+pub const UPLOAD_SECS: i64 = 3600
+/// The longest that a lock is given for. It can be renewed.
+pub const LOCK_SECS: i64 = 3600
+
+priv struct Lock { priv drive: str, priv path: str, priv owner: str, priv holder: str, priv ends_at: i64 }
+
+/// A lock as its owner sees it.
+pub struct Held { pub id: str, pub path: str, pub holder: str, pub ends_at: i64 }
+
+pub struct Span { pub from_: u64, pub to: u64 }
+
+pub struct Upload {
+    pub drive: str
+    pub path: str
+    pub owner: str
+    pub check: Check
+    pub temp: str
+    /// What is written, in order; parts that touch are one.
+    pub parts: Vec<Span> = []
+    pub ends_at: i64 = 0
+}
+
+pub struct Desk { priv locks: Map<str, Lock>, priv uploads: Map<str, Upload> }
+
+pub fn Desk.new() -> Desk { Desk { locks: Map.new(), uploads: Map.new() } }
+
+/// Forgets what is over, and gives the files of uploads that can go.
+pub fn Desk.tidy(mut d: Desk, now: i64) -> Vec<str> {
+    d.locks.retain { _k, l => l.ends_at > now }
+    let old = [u.temp.clone() for (_k, u) in d.uploads.entries() if u.ends_at <= now]
+    d.uploads.retain { _k, u => u.ends_at > now }
+    old
+}
+
+/// Refuses a change of `path` under a lock other than `mine`: on it, on a folder it is in, or on something in it.
+pub fn Desk.free(d: Desk, drive: str, path: str, mine: Option<str>, now: i64) fails { Trouble } {
+    for (id, l) in d.locks.entries() {
+        if l.drive != drive || l.ends_at <= now || mine == .Some(id.clone()) { continue }
+        if is_in(path, l.path) || is_in(l.path, path) { fail Trouble { why: .Locked, text: "'${l.path}' is in use", holder: l.holder.clone() } }
+    }
+}
+
+priv fn until(secs: u64, now: i64) -> i64 { now + std.num.max(1, std.num.min(secs, LOCK_SECS.to_u64())).to_i64() }
+
+pub fn Desk.lock(mut d: Desk, id: str, drive: str, path: str, secs: u64, owner: str, now: i64) -> Held fails { Trouble } {
+    d.free(drive, path, .None, now)?
+    let ends_at = until(secs, now)
+    let _ = d.locks.insert(id.clone(), Lock { drive: drive.clone(), path: path.clone(), owner: owner.clone(), holder: owner.clone(), ends_at })
+    Held { id: id.clone(), path: path.clone(), holder: owner.clone(), ends_at }
+}
+
+pub fn Desk.renew(mut d: Desk, id: str, secs: u64, owner: str, now: i64) -> Held fails { Trouble } {
+    let over = trouble(.NotFound, "this lock is over")
+    let .Some(l) = d.locks.remove(id) else { fail over }
+    let theirs = l.owner == owner && l.ends_at > now
+    if theirs { l.ends_at = until(secs, now) }
+    let held = Held { id: id.clone(), path: l.path.clone(), holder: l.holder.clone(), ends_at: l.ends_at }
+    let _ = d.locks.insert(id.clone(), l)
+    if !theirs { fail over }
+    held
+}
+
+/// `false`: this owner has no such lock.
+pub fn Desk.unlock(mut d: Desk, id: str, owner: str) -> bool {
+    if d.locks.get_view(id) is .Some(l) { if l.owner != owner { return false } } else { return false }
+    d.locks.remove(id) is .Some(_)
+}
+
+pub fn Upload.received(u: Upload) -> u64 { let n: u64 = 0; for p in u.parts { n += p.to - p.from_ }; n }
+
+/// `from_` to `to` is written now.
+pub fn Upload.add(mut u: Upload, from_: u64, to: u64) {
+    if to <= from_ { return }
+    let one = Span { from_, to }
+    let (before, after): (Vec<Span>, Vec<Span>) = ([], [])
+    for p in u.parts {
+        if p.to < one.from_ { before.push(p.clone()) } else if p.from_ > one.to { after.push(p.clone()) } else { one = Span { from_: std.num.min(one.from_, p.from_), to: std.num.max(one.to, p.to) } }
+    }
+    before.push(one)
+    for p in after { before.push(p.clone()) }
+    u.parts = before
+}
+
+/// Is all of a file of `size` bytes there, and nothing more?
+pub fn Upload.whole(u: Upload, size: u64) -> bool { if size == 0 { u.parts.len() == 0 } else { u.parts.len() == 1 && u.parts[0].from_ == 0 && u.parts[0].to == size } }
+
+pub fn Desk.open(mut d: Desk, id: str, move u: Upload, now: i64) { u.ends_at = now + UPLOAD_SECS; let _ = d.uploads.insert(id.clone(), u) }
+
+/// The upload `id` of this owner.
+pub fn Desk.upload(d: Desk, id: str, owner: str, now: i64) -> Upload fails { Trouble } {
+    if d.uploads.get_view(id) is .Some(u) { if u.owner == owner && u.ends_at > now { return u.to_owned() } }
+    fail trouble(.NotFound, "this upload is over")
+}
+
+/// Notes what was written, and gives the upload as it is now.
+pub fn Desk.wrote(mut d: Desk, id: str, from_: u64, to: u64, now: i64) -> Upload fails { Trouble } {
+    let .Some(u) = d.uploads.remove(id) else { fail trouble(.NotFound, "this upload is over") }
+    u.add(from_, to)
+    u.ends_at = now + UPLOAD_SECS
+    let shown = u.clone()
+    let _ = d.uploads.insert(id.clone(), u)
+    shown
+}
+
+pub fn Desk.close(mut d: Desk, id: str) { let _ = d.uploads.remove(id) }
