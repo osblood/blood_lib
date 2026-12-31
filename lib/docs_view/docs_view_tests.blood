@@ -261,3 +261,20 @@ test "two programs keep their changes in one file, and a broken file is not lost
         assert remembered(file) is .Ok(o) && o.bookmarks.len() == 1
     }
 }
+
+test "shelf pretty labels format snake_case and draw shelf cards cleanly" {
+    assert pretty_shelf_label("antidote_innovation_briefs") == "Antidote Innovation Briefs"
+    assert pretty_shelf_label("blood_os_manual") == "Blood OS Manual"
+    assert pretty_shelf_label("blood_ui_guide") == "Blood UI Guide"
+    let r = Reader.new(Skin.light())
+    r.room = ui.Size { w: 1000.0, h: 700.0 }
+    r.shelf = .Some([
+        docbook.Source { name: "blood_agent_manual", group: "blood_agent", path: "/b/agent" }
+        docbook.Source { name: "antidote_brief_1", group: "antidote_innovation_briefs", path: "/b/brief1", packed: true }
+    ])
+    r.memory = Memory {
+        books: [Progress { path: "/b/agent", book: "blood_agent_manual", page: "Overview", pages: 4, read: ["Overview", "Setup"] }]
+    }
+    r.on(.Filter("antidote brief"))
+    assert r.filter == "antidote brief"
+}

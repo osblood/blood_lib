@@ -90,6 +90,65 @@ priv fn input<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, hint: st
     v.field(key, hint, value, ui.FieldSpec { w, h: .Fixed(30.0), style }, send)
 }
 
+priv fn shelf_input<M: std.Clone + std.Storable>(mut v: ui.View<M>, key: str, hint: str, value: str, k: Skin, w: ui.Sizing, send: |move str| -> M) {
+    let style = v.style(ui.Style { bg: .Some(k.side), border: .Some(k.line), border_w: 1.0, radius: 10.0, color: .Some(if value.is_empty() { k.muted } else { k.text }), font: ui.Font { size_pt: 13.5, face: ui.FACE_REGULAR, explicit_face: true }, pad: ui.Insets.xy(14.0, 0.0) })
+    v.field(key, hint, value, ui.FieldSpec { w, h: .Fixed(38.0), style }, send)
+}
+
+/// Turns raw identifiers like `antidote_innovation_briefs` or `blood_os_manual` into readable titles.
+pub fn pretty_shelf_label(raw: str) -> str {
+    let clean = raw.replace("_", " ").replace("-", " ")
+    let parts = std.text.split_whitespace(clean)
+    if parts.is_empty() { return raw.clone() }
+    let out: Vec<str> = []
+    for word in parts {
+        let low = std.text.lower(word)
+        let formatted = match low {
+            "os" => "OS"
+            "ai" => "AI"
+            "ui" => "UI"
+            "api" => "API"
+            "rpc" => "RPC"
+            "sdk" => "SDK"
+            "cli" => "CLI"
+            "db" => "DB"
+            _ => {
+                if word.len() > 0 {
+                    let b = word.byte(0)
+                    if b >= 97u8 && b <= 122u8 {
+                        let first = std.text.from_scalar((b - 32u8).to_u32())
+                        "$first${word[1..word.len()]}"
+                    } else {
+                        word.clone()
+                    }
+                } else {
+                    word.clone()
+                }
+            }
+        }
+        out.push(formatted)
+    }
+    std.text.join(out, " ")
+}
+
+priv fn book_icon<M>(mut v: ui.View<M>, key: str, k: Skin, active: bool) {
+    let cover = v.style(ui.Style { bg: .Some(if active { ui.Color { a: 0.14, ..k.accent } } else { k.soft }), border: .Some(if active { k.accent } else { k.line }), border_w: 1.0, radius: 3.0 })
+    let spine = v.style(ui.Style { bg: .Some(if active { k.accent } else { k.muted }), radius: 1.5 })
+    v.stack(key, ui.Box { w: .Fixed(16.0), h: .Fixed(18.0), style: cover }) { mut v =>
+        v.decorative()
+        v.row("spine_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 2.0, top: 2.0, bottom: 2.0 } }) { mut v =>
+            v.rect("spine", ui.Box { w: .Fixed(2.5), h: .Fill, style: spine })
+        }
+    }
+}
+
+priv fn pill<M>(mut v: ui.View<M>, key: str, text: str, k: Skin, active: bool) {
+    let st = v.style(ui.Style { bg: .Some(if active { ui.Color { a: 0.14, ..k.accent } } else { k.soft }), border: .Some(if active { k.accent } else { k.line }), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.text("lbl", text, text_style(mut v, 11.5, ui.FACE_MEDIUM, if active { k.accent } else { k.muted }))
+    }
+}
+
 /// The sidebar: a field to search in, and the pages, or what was found.
 priv fn beside<M: std.Clone + std.Storable>(r: Reader, b: docbook.Book, mut v: ui.View<M>, send: (move Event) -> M) {
     let k = r.skin
@@ -254,29 +313,83 @@ priv fn large<M: std.Clone + std.Storable>(r: Reader, n: u64, mut v: ui.View<M>,
 /// All books, by collection.
 priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (move Event) -> M) {
     let k = r.skin
-    let w = std.num.min(r.room.w - 48.0, 860.0)
+    let w = std.num.max(r.room.w - 48.0, 260.0)
     let small = text_style(mut v, 13.0, ui.FACE_REGULAR, k.muted)
-    v.scroll("shelf scroll", ui.Box { w: .Fill, h: .Fixed(r.sheet().h), pad: ui.Insets { left: std.num.max((r.room.w - w) / 2.0, 24.0), right: 24.0, top: 24.0, bottom: 24.0 } }) { mut v => v.col("shelf list", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
+    let card_st = v.style(ui.Style { bg: .Some(k.side), border: .Some(k.line), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(16.0) })
+    let tile_st = v.style(ui.Style { bg: .Some(k.paper), hover_bg: .Some(k.soft), border: .Some(k.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), clip_children: true })
+    let title_font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM, explicit_face: true }
+    v.scroll("shelf scroll", ui.Box { w: .Fill, h: .Fixed(r.sheet().h), pad: ui.Insets.all(24.0) }) { mut v => v.col("shelf list", ui.Box { w: .Fixed(w), gap: 14.0 }) { mut v =>
         if !r.trouble.is_empty() { v.text_box("trouble", r.trouble, .Fixed(w), .Hug, text_style(mut v, 13.5, ui.FACE_REGULAR, k.ink(.Kind(.Caution)))) }
-        input(mut v, "filter", "Find a book", r.filter, k, .Fixed(w)) { move t => send(.Filter(move t)) }
-        v.spacer("gap", .Hug, .Fixed(8.0))
+        shelf_input(mut v, "filter", "Find a book", r.filter, k, .Fixed(w)) { move t => send(.Filter(move t)) }
         if r.filter.trim().is_empty() { before(r, mut v, w, send) }
         let .Some(all) = r.shelf else { v.text("looking", "Looking for books…", small); return }
         let words = std.text.split_whitespace(std.text.lower(r.filter))
-        let (group, count) = ("", 0u64)
+        let groups: Vec<(str, Vec<(u64, docbook.Source)>)> = []
+        let count: u64 = 0
         for i in 0..all.len() {
             let s = all[i]
-            let low = std.text.lower("${s.name} ${s.group}")
+            let low = std.text.lower("${s.name} ${s.group} ${pretty_shelf_label(s.name)} ${pretty_shelf_label(s.group)}")
             if !(for t in words { if !low.contains(t) { break false } } else { true }) { continue }
-            if s.group != group {
-                group = s.group.clone()
-                v.spacer("above $i", .Hug, .Fixed(10.0))
-                v.text("group $i", group, text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
-            }
             count += 1
-            line(mut v, "book $i", if s.packed { "${s.name}   ·  ebook" } else { s.name.clone() }, k, false, 0.0, w, 14.0, false, send(.Open(s.path.clone())), if r.memory.of(s.path) is .Some(p) { "   ·  ${p.percent()}% read" } else { "" })
+            let placed = for gi in 0..groups.len() {
+                if groups[gi].0 == s.group {
+                    groups[gi].1.push((i, s.clone()))
+                    break true
+                }
+            } else { false }
+            if !placed {
+                groups.push((s.group.clone(), [(i, s.clone())]))
+            }
         }
-        if count == 0 { v.text("none", if all.len() == 0 { "There are no books here." } else { "No book has these words in its name." }, small) }
+        let inner_w = std.num.max(w - 32.0, 200.0)
+        let cols: u64 = if inner_w >= 640.0 { 2 } else { 1 }
+        let tile_w = if cols == 2 { (inner_w - 10.0) / 2.0 } else { inner_w }
+        for gi in 0..groups.len() {
+            let gname = groups[gi].0.clone()
+            let gitems = groups[gi].1.view_of()
+            let label = if gname.trim().is_empty() { "Books" } else { pretty_shelf_label(gname) }
+            let count_txt = if gitems.len() == 1 { "1 book" } else { "${gitems.len()} books" }
+            v.col("group card $gi", ui.Box { w: .Fixed(w), gap: 10.0, style: card_st }) { mut v =>
+                v.row("group hdr $gi", ui.Box { w: .Fixed(inner_w), align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                    v.text("group $gi", label, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, k.text))
+                    pill(mut v, "group count $gi", count_txt, k, false)
+                }
+                let rows = (gitems.len() + cols - 1) / cols
+                for row_i in 0..rows {
+                    v.row("group row ${gi}_$row_i", ui.Box { w: .Fixed(inner_w), gap: 10.0 }) { mut v =>
+                        for col_i in 0..cols {
+                            let idx = row_i * cols + col_i
+                            if idx < gitems.len() {
+                                let (orig_i, s) = gitems[idx]
+                                let prog = r.memory.of(s.path)
+                                let has_prog = prog is .Some(_)
+                                let pct_txt = if prog is .Some(p) { "${p.percent()}% read" } else { "" }
+                                let pct_w: f32 = if has_prog { 82.0 } else { 0.0 }
+                                let pack_w: f32 = if s.packed { 64.0 } else { 0.0 }
+                                let name_room = std.num.max(tile_w - 58.0 - pct_w - pack_w, 60.0)
+                                let shown_name = fitted(mut v, pretty_shelf_label(s.name), title_font, name_room)
+                                v.row("book $orig_i", ui.Box { w: .Fixed(tile_w), h: .Fixed(42.0), align: .Center, gap: 10.0, style: tile_st }) { mut v =>
+                                    book_icon(mut v, "ico", k, has_prog)
+                                    v.text("name", shown_name, text_style(mut v, 13.5, ui.FACE_MEDIUM, k.text))
+                                    v.spacer("sp", .Fill, .Hug)
+                                    if s.packed { pill(mut v, "ebook", "ebook", k, false) }
+                                    if has_prog { pill(mut v, "pct", pct_txt, k, true) }
+                                }
+                                v.on_click(send(.Open(s.path.clone())))
+                                v.describe_label(s.name)
+                            } else {
+                                v.spacer("pad ${gi}_${row_i}_$col_i", .Fixed(tile_w), .Fixed(42.0))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if count == 0 {
+            v.col("none card", ui.Box { w: .Fixed(w), style: card_st }) { mut v =>
+                v.text("none", if all.len() == 0 { "There are no books here." } else { "No book has these words in its name." }, small)
+            }
+        }
     } }
 }
 
@@ -284,21 +397,46 @@ priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (
 priv fn before<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, w: f32, send: (move Event) -> M) {
     let k = r.skin
     let m = r.memory
+    let card_st = v.style(ui.Style { bg: .Some(k.side), border: .Some(k.line), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(16.0) })
+    let row_st = v.style(ui.Style { bg: .Some(k.paper), hover_bg: .Some(k.soft), border: .Some(k.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), clip_children: true })
+    let inner_w = std.num.max(w - 32.0, 200.0)
+    let row_font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM, explicit_face: true }
     if m.books.len() > 0 {
-        v.text("last", "Continue reading", text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
-        for i in 0..std.num.min(m.books.len(), 5) {
-            let p = m.books[i]
-            v.row("last row $i", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
-                line(mut v, "last $i", "${p.book}: ${p.page}", k, false, 0.0, w - 28.0, 14.0, false, send(.Open(p.path.clone())), "   ·  ${p.percent()}% read")
-                cross(mut v, "forget $i", "Forget how far ${p.book} was read", k, send(.Forget(p.path.clone())))
+        let n_recent = std.num.min(m.books.len(), 5)
+        v.col("last card", ui.Box { w: .Fixed(w), gap: 8.0, style: card_st }) { mut v =>
+            v.row("last hdr", ui.Box { w: .Fixed(inner_w), align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                v.text("last", "Continue reading", text_style(mut v, 14.0, ui.FACE_SEMIBOLD, k.text))
+                pill(mut v, "last count", "$n_recent", k, false)
+            }
+            for i in 0..n_recent {
+                let p = m.books[i]
+                let pct = p.percent()
+                let btn_w = std.num.max(inner_w - 34.0, 140.0)
+                let title_str = "${pretty_shelf_label(p.book)}: ${p.page}"
+                let shown = fitted(mut v, title_str, row_font, std.num.max(btn_w - 140.0, 60.0))
+                v.row("last row $i", ui.Box { w: .Fixed(inner_w), align: .Center, gap: 8.0 }) { mut v =>
+                    v.row("last $i", ui.Box { w: .Fixed(btn_w), h: .Fixed(40.0), align: .Center, gap: 10.0, style: row_st }) { mut v =>
+                        book_icon(mut v, "ico", k, true)
+                        v.text("title", shown, text_style(mut v, 13.5, ui.FACE_MEDIUM, k.text))
+                        v.spacer("sp", .Fill, .Hug)
+                        pill(mut v, "pct", "$pct% read", k, pct > 0)
+                    }
+                    v.on_click(send(.Open(p.path.clone())))
+                    v.describe_label(title_str)
+                    cross(mut v, "forget $i", "Forget how far ${p.book} was read", k, send(.Forget(p.path.clone())))
+                }
             }
         }
-        v.spacer("under last", .Hug, .Fixed(10.0))
     }
     if m.bookmarks.len() > 0 {
-        v.text("marks", "Bookmarks", text_style(mut v, 12.5, ui.FACE_SEMIBOLD, k.muted))
-        for i in 0..std.num.min(m.bookmarks.len(), 12) { let b = m.bookmarks[i]; bookmark(mut v, "$i", b, "${b.book}: ${if b.heading.is_empty() { b.page } else { b.heading }}", k, w, 14.0, send) }
-        if m.bookmarks.len() > 12 { v.text("more marks", "${m.bookmarks.len() - 12} more, in their books", text_style(mut v, 12.5, ui.FACE_REGULAR, k.muted)) }
-        v.spacer("under marks", .Hug, .Fixed(10.0))
+        let n_marks = std.num.min(m.bookmarks.len(), 12)
+        v.col("marks card", ui.Box { w: .Fixed(w), gap: 6.0, style: card_st }) { mut v =>
+            v.row("marks hdr", ui.Box { w: .Fixed(inner_w), align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                v.text("marks", "Bookmarks", text_style(mut v, 14.0, ui.FACE_SEMIBOLD, k.text))
+                pill(mut v, "marks count", "${m.bookmarks.len()}", k, false)
+            }
+            for i in 0..n_marks { let b = m.bookmarks[i]; bookmark(mut v, "$i", b, "${pretty_shelf_label(b.book)}: ${if b.heading.is_empty() { b.page } else { b.heading }}", k, inner_w, 13.5, send) }
+            if m.bookmarks.len() > 12 { v.text("more marks", "${m.bookmarks.len() - 12} more, in their books", text_style(mut v, 12.5, ui.FACE_REGULAR, k.muted)) }
+        }
     }
 }
