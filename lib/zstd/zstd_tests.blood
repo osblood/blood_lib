@@ -107,3 +107,33 @@ fn wrong(sizes: Vec<u64>, known: Vec<str>, from: u64) -> u64 needs { zstd.Zstd }
     }
     bad
 }
+
+priv fn in_parts(data: Vec<u8>, part: u64, promised: u64) -> Option<Vec<u8>> needs { zstd.Zstd } {
+    let p = zstd.packer(promised, 6) ?? { return .None }
+    defer zstd.Packer.close(move p)
+    let (out, at): (Vec<u8>, u64) = ([], 0)
+    loop {
+        let end = std.num.min(at + part, data.len())
+        let last = end == data.len()
+        match p.pack(data[at..end], last) { .Some(x) => out.append_copy(x), .None => return .None }
+        if last { return .Some(out) }
+        at = end
+    }
+}
+
+test "a frame in parts holds its size and a checksum, and is the same however it is cut" {
+    provide { zstd.Zstd } {
+        let data: Vec<u8> = []
+        for i in 0..700_000 { data.push((i / 7 % 251).to_u8()) }
+        let whole = in_parts(data, data.len(), data.len()) ?? []
+        assert whole.len() > 0 && whole.len() < data.len()
+        assert in_parts(data, 100_000, data.len()) == .Some(whole.clone())
+        // The bit of the checksum, and the size.
+        assert whole[4] & 4 == 4 && std.compress.zstd.scan_frame(whole)?.1 == whole.len()
+        assert std.compress.zstd.decompress(whole, 1_000_000)? == data
+        // A file that changed while it was read is no good frame.
+        assert in_parts(data, 100_000, data.len() + 1) is .None && in_parts(data, 100_000, data.len() - 1) is .None
+        let none: Vec<u8> = []
+        assert std.compress.zstd.decompress(in_parts(none, 10, 0) ?? [1], 10)? == none
+    }
+}

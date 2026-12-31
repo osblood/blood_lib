@@ -7,6 +7,9 @@ pub shareable extern service Zstd {
     fn pack(input: [u8], mut out: [u8], level: i32) -> u64 = "foundry_zstd_compress"
     fn hold() = "foundry_zstd_keep"
     fn release() = "foundry_zstd_let_go"
+    fn part_open(size: u64, level: i32) -> u64 = "foundry_zstd_part_open"
+    fn part(h: u64, input: [u8], mut out: [u8], last: i32) -> u64 = "foundry_zstd_part"
+    fn part_close(h: u64) = "foundry_zstd_part_close"
 }
 
 /// To call before packing many, with `let_go` after them: the memory that zstd works in is then
@@ -25,3 +28,23 @@ pub fn compress(input: [u8], level: i32) -> Option<Vec<u8>> needs { Zstd } {
     out.truncate(n)
     .Some(out)
 }
+
+/// One frame in parts, for a file that should not be in memory as a whole. The frame holds the content size and a
+/// checksum: the form of the packed programs of the build farm.
+pub linear struct Packer { priv h: u64 }
+
+/// `size`: of all parts together. `.None` when there is no memory, or no such level.
+pub fn packer(size: u64, level: i32) -> Option<Packer> needs { Zstd } { let h = Zstd.part_open(size, level); if h == 0 { .None } else { .Some(Packer { h }) } }
+
+/// The next part of the file in, and what is ready of the frame out: often nothing. `last`: with this part the file ends.
+/// `.None`: it failed, and nothing that came out is of use.
+pub fn Packer.pack(p: Packer, input: [u8], last: bool) -> Option<Vec<u8>> needs { Zstd } {
+    // Besides this part, zstd can still hold one block of what came before.
+    let out: Vec<u8> = Vec.filled(Zstd.bound(input.len) + 262_144, 0u8)
+    let n = Zstd.part(p.h, input, mut out, if last { 1 } else { 0 })
+    if n > out.len() { return .None }
+    out.truncate(n)
+    .Some(out)
+}
+
+pub fn Packer.close(move p: Packer) needs { Zstd } { let Packer { h } = move p; Zstd.part_close(h) }

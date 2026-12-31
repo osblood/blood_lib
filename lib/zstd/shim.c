@@ -3,6 +3,7 @@
    versions of the crate never did that, and the size also steers how zstd packs. */
 #include <stdatomic.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "zstd.h"
 
 #define KNOWN (128u << 10)
@@ -69,4 +70,36 @@ size_t foundry_zstd_compress(const unsigned char *in, size_t n, unsigned char *o
     }
     give(ctx);
     return ok ? dst.pos : 0;
+}
+
+/* A frame made in parts, for files that do not fit in memory. It holds the content size and a
+   checksum, as the packed programs of the build farm do. The caller keeps the context as a number;
+   0 is none. */
+uint64_t foundry_zstd_part_open(uint64_t size, int level) {
+    ZSTD_CCtx *ctx = ZSTD_createCCtx();
+    if (!ctx) return 0;
+    if (ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level)) ||
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_checksumFlag, 1)) ||
+        ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(ctx, size))) {
+        ZSTD_freeCCtx(ctx);
+        return 0;
+    }
+    return (uint64_t)(uintptr_t)ctx;
+}
+
+void foundry_zstd_part_close(uint64_t h) { ZSTD_freeCCtx((ZSTD_CCtx *)(uintptr_t)h); }
+
+/* What is ready of the frame after `in`; with `last` its end. All ones when it failed, also when
+   `out` is too small or the parts together are not the size that was promised. */
+size_t foundry_zstd_part(uint64_t h, const unsigned char *in, size_t n, unsigned char *out, size_t cap, int last) {
+    ZSTD_inBuffer src = { in, n, 0 };
+    ZSTD_outBuffer dst = { out, cap, 0 };
+    if (!h) return (size_t)-1;
+    for (;;) {
+        size_t before = src.pos + dst.pos;
+        size_t left = ZSTD_compressStream2((ZSTD_CCtx *)(uintptr_t)h, &dst, &src, last ? ZSTD_e_end : ZSTD_e_continue);
+        if (ZSTD_isError(left)) return (size_t)-1;
+        if (src.pos == src.size && (!last || left == 0)) return dst.pos;
+        if (src.pos + dst.pos == before) return (size_t)-1;
+    }
 }
