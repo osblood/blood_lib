@@ -9,6 +9,8 @@ pub struct Book {
     pub whole: Whole
     /// The cover from the folder `title/`, as Markdown.
     pub cover: str = ""
+    /// `<style>` blocks for the ebook, of the book whose look this one takes. They are there also when `[ebook] embeds` is off.
+    pub style: str = ""
     /// The name of the files that are made.
     pub stem: str
     pub warnings: Vec<str> = []
@@ -122,9 +124,14 @@ pub fn open_book(path: str, wishes: Wishes) -> Book needs { std.sys.Fs, Elsewher
             parts.push(Part { path: p.path.clone(), folders: there, content: with_paths(content, at), had_heading: p.had_heading })
         }
     }
-    if !look.is_empty() { cover = in_the_style(cover, settings, style_sheets_of(look)?) }
+    let style = ""
+    if !look.is_empty() {
+        style = style_sheets_of(look)?
+        // Not two looks in one book.
+        cover = split_style(cover).0
+    }
     let whole = whole_book(parts, settings.number_headings, settings.number_depth, if settings.toc { settings.toc_depth } else { 0 })
-    Book { folder, settings, template, parts, whole, cover, stem, warnings, now: wishes.now }
+    Book { folder, settings, template, parts, whole, cover, style, stem, warnings, now: wishes.now }
 }
 
 priv fn without_slash(path: str) -> str {
@@ -161,19 +168,6 @@ priv fn style_sheets_of(folder: str) -> str needs { std.sys.Fs } fails { Trouble
         if text is .Some(t) { out.push(split_style(t).1) }
     }
     out
-}
-
-/// The cover with these style sheets instead of its own. A book without a cover gets a plain one: the style has to be somewhere.
-priv fn in_the_style(cover: str, s: Settings, styles: str) -> str {
-    if styles.is_empty() { return split_style(cover).0 }
-    let words = split_style(cover).0
-    if words.trim().is_empty() {
-        words = "# ${s.title}\n"
-        if !s.subtitle.is_empty() { words.push("\n## ${s.subtitle}\n") }
-        let who = [x.clone() for x in [s.author.clone(), s.date.clone()] if !x.is_empty()]
-        if who.len() > 0 { words.push("\n${std.text.join(who, ". ")}.\n") }
-    }
-    "$styles\n$words"
 }
 
 /// A page that stands for its folder.

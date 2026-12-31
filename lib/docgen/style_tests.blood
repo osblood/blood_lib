@@ -1,7 +1,7 @@
 namespace docgen
 
 test "a book in the style of another one: its template and style sheet, and its own words" {
-    provide { std.sys.MemFs, Elsewhere.Nobody } {
+    provide { std.sys.MemFs, Elsewhere.Nobody, assets.Inside } {
         for f in ["/red/title", "/red/templates", "/plain", "/own/title"] { std.sys.Fs.make_dir_all(f)? }
         std.sys.write_text("/red/booklet.toml", "title = \"Red\"\ntemplate = \"red\"\n")?
         std.sys.write_text("/red/templates/red.toml", "name = \"red\"\nmode = \"dark\"\n[colors]\nprimary = \"#ff0000\"\n")?
@@ -14,10 +14,14 @@ test "a book in the style of another one: its template and style sheet, and its 
         std.sys.write_text("/own/01_c.md", "# C\n")?
         let plain = open_book("/plain", Wishes { style_from: "/red/" })?
         assert plain.template.name == "red" && plain.template.primary == "#ff0000" && plain.settings.title == "Plain"
-        assert plain.cover.contains("color:red") && plain.cover.contains("# Plain\n\n## No cover") && plain.cover.contains("\nMe.\n")
+        assert plain.cover.is_empty()
         // Its own template is not even looked for, and its own style sheet is gone.
         let own = open_book("/own", Wishes { style_from: "/red" })?
-        assert own.template.name == "red" && own.cover.contains("# Own cover") && own.cover.contains("color:red") && !own.cover.contains("blue") && !own.cover.contains("# Red")
+        assert own.template.name == "red" && own.cover.contains("# Own cover") && own.style.contains("color:red") && !own.cover.contains("blue") && !own.cover.contains("# Red")
+        // The style sheet is in the page, though these books do not allow HTML of their own.
+        assert !plain.settings.embeds && ebook(plain).text.contains("h1{color:red}")
+        assert ebook(own).text.contains("h1{color:red}") && !ebook(own).text.contains("color:blue")
+        assert !ebook(open_book("/plain", Wishes {})?).text.contains("color:red")
         assert open_book("/plain", Wishes { style_from: "/red", template: "graphite-dark" })?.template.name == "graphite-dark"
         assert open_book("/plain", Wishes {})?.cover.is_empty()
         let none: Result<Book, Trouble> = try open_book("/plain", Wishes { style_from: "/gone" })

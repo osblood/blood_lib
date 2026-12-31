@@ -192,7 +192,7 @@ priv fn ebook_shell(book: Book, leaves: Vec<Leaf>, nav: Vec<Nav>) -> str needs {
         ("ICONS_CSS", "<style>\n${icons_css()}\n</style>"), ("CSS", css), ("BRAND", title.clone()),
         ("SUBTITLE", if s.subtitle.is_empty() { "" } else { "<span class=\"ebook-brand-sub\">${esc(s.subtitle)}</span>" }),
         ("SIDEBAR", sidebar), ("PAGES", all.clone()), ("TOCS", tocs), ("BOOTSTRAP_JS", "<script>\n${assets.text("web/bootstrap.bundle.min.js")}\n</script>"),
-        ("HIGHLIGHT", "<style>\npre code{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}.hl{color:var(--l)}[data-bs-theme=\"dark\"] .hl{color:var(--d)}\n</style>"),
+        ("HIGHLIGHT", "<style>\npre code{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}.hl{color:var(--l)}[data-bs-theme=\"dark\"] .hl{color:var(--d)}\n</style>\n${book.style}"),
         ("VIEWER_JS", assets.text("web/viewer.js")), ("UPDATE_JS", assets.text("web/update.js")),
     ]
     fill_in(assets.text("web/shell.html"), values)
