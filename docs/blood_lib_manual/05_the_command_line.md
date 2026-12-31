@@ -35,7 +35,7 @@ A program is kept under **the name of its file**: `hboard` is `~/hero/bin/hboard
 |---|---|---|
 | starts again after a failure | yes | **no** |
 | starts again after a reboot | when hero_proc is set up so | **no** |
-| log | `hero_proc service logs NAME` | `$PATH_VAR/command_line/NAME.log`, new at each start |
+| log | `hproc service logs NAME` | `$PATH_VAR/command_line/NAME.log`, new at each start |
 | look at it | | `screen -r blood.NAME` |
 
 A program in screen stays there until it is restarted, also when hero_proc comes back.

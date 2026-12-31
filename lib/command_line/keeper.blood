@@ -46,10 +46,11 @@ pub fn graphics() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Fs.exists(helper) ?? false { [helper] } else { [] }
 }
 
-/// The program of hero_proc: that of this Hero, or else the first in PATH.
-priv fn hero_proc() -> str needs { std.sys.Env, std.sys.Fs } {
-    let ours = "${std.sys.Env.var("PATH_ROOT") ?? "${std.sys.Env.var("HOME") ?? ""}/hero"}/bin/hero_proc"
-    if std.sys.Fs.exists(ours) ?? false { ours } else { "hero_proc" }
+/// The program of hero_proc: that of this Hero, or else the first in PATH. It is `hproc`; a Hero with the one in Rust has `hero_proc`.
+pub fn hero_proc() -> str needs { std.sys.Env, std.sys.Fs } {
+    let ours = "${std.sys.Env.var("PATH_ROOT") ?? "${std.sys.Env.var("HOME") ?? ""}/hero"}/bin"
+    for name in ["hproc", "hero_proc"] { if std.sys.Fs.exists("$ours/$name") ?? false { return "$ours/$name" } }
+    "hproc"
 }
 
 /// Runs it, and gives what it wrote.
@@ -114,7 +115,7 @@ pub fn start(w: Work, by: Keeper) needs { std.sys.Process, std.sys.Env, std.sys.
 pub fn register(w: Work, by: Keeper) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Trouble } {
     if !is_name(w.name) { fail Trouble { text: "a name has small letters, digits and _, not `${w.name}`" } }
     if by == Keeper.Screen { return () }
-    let _ = proc(["service", "add", w.name.clone(), "--description", w.line.clone(), "--after", "hero_router"])?
+    let _ = proc(["service", "add", w.name.clone(), "--description", w.line.clone(), "--after", "hrouter", "--after", "hero_router"])?
     let job: Vec<str> = ["service", "add-job", w.name.clone(), w.name.clone(), "--exec", "exec ${command(w)}", "--restart", if w.again { "on-failure" } else { "never" }]
     for e in w.env { job.push("--env"); job.push(e.clone()) }
     let _ = proc(job)?

@@ -39,7 +39,7 @@ round hero_proc
 has "not kept any more" "$p" --delete
 has "nothing of" "$p" --list
 # Before, it was kept under the name of the service: that one goes, and only one runs.
-hp=${PATH_ROOT:-$HOME/hero}/bin/hero_proc
+hp=${PATH_ROOT:-$HOME/hero}/bin/hproc
 old() { "$hp" -q service add $s --description "test of blood_lib" && "$hp" -q service add-job $s $s --exec "exec '$p' --server" --restart on-failure; }
 kept() { "$hp" service list --format json | python3 -c 'import json,sys; print(*sorted(s["name"] for s in json.load(sys.stdin) if s["name"] in sys.argv[1:]))' $n $s; }
 old && "$hp" -q service start $s

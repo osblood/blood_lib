@@ -96,7 +96,7 @@ if windows && [ "$how" != quiet ]; then
         make --no-print-directory -C "$from" install-mcp && good blood-ui-mcp "$bin/blood-ui-mcp" || lacks blood-ui-mcp "could not be built"
     fi
     has claude && ! claude mcp get blood_ui > /dev/null 2>&1 && note Claude "does not have these tools yet: make claude says how"
-    has hero_proc || [ -x "$bin/hero_proc" ] || note hero_proc "without it, --start uses screen"
+    has hproc || [ -x "$bin/hproc" ] || note hproc "without it, --start uses screen"
     [ -S "${PATH_SOCKETS:-$HOME/hero/var/sockets}/local/hero_router/rpc.sock" ] || note hero_router "needed for agents and tests (--debug, --server), not for a window that you use yourself"
 fi
 [ -z "$bad" ] || { echo "Not everything is there: see MISSING above." >&2; exit 1; }
