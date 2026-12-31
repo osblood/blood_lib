@@ -66,6 +66,24 @@ with Ui() as ui:
 
 Packages that a `package.blood` takes with `source: .Git` work too, such as BloodHeroUI (`hero`): they are cloned once into `target/window-VERSION/git`, at the tag, and must have the commit that `package.lock` names. Two builds in one repo at the same time do not work: they share that folder.
 
+## Light and dark
+
+All Blood windows share one setting, `~/.config/hero-blood/theme.env`. A program takes part with `ui_debug.run_shaded`, in the place of `ui_debug.run`. It asks for two short functions: how the window is now, and how to make it light or dark.
+
+```blood
+let shade = command_line.Shade.of(std.os.args())
+let model = Model { dark: shade.dark }
+ui_debug.run_shaded("Greeter", 900.0, 600.0, move shade, move model, draw, on,
+    { s => s.dark }, { mut s, dark => s.dark = dark })
+```
+
+The switch in your window only changes the model. `run_shaded` sees that and writes the file, and it brings in what another window chose. A program with a loop of its own calls `shade.turn(s.dark)` once in each round, and takes over the value that comes back, if any.
+
+- Do not keep light or dark in a file of your own, and do not ask the system for it.
+- `--light` and `--dark` are read by `Shade.of`: they are for that window only.
+- A window with `--debug` follows the setting, but does not write it. A test that wants to see it written names a file of its own in `HERO_THEME_ENV`.
+- `testing/shade_test.py` opens the windows of all repos and looks whether they follow each other.
+
 ## The options of the program
 
 | | |

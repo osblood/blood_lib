@@ -1,0 +1,47 @@
+namespace command_line
+
+test "light or dark in the file, and all else in it stays" {
+    assert shade_in("# x\nTHEME_DARK=false\nTHEME_ACCENT=#DC2626\n") == .Some(false) && shade_in(" THEME_DARK=dark ") == .Some(true)
+    assert shade_in("") is .None && shade_in("THEME_DARK=perhaps") is .None
+    assert shade_put("# x\nTHEME_DARK=false\nTHEME_ACCENT=#DC2626\n", true) == "# x\nTHEME_DARK=true\nTHEME_ACCENT=#DC2626\n"
+    assert shade_put("THEME_ACCENT=#DC2626\n", false) == "THEME_ACCENT=#DC2626\nTHEME_DARK=false\n"
+    assert shade_in(shade_put("", false)) == .Some(false)
+}
+
+test "what is changed in one window is so in all" {
+    let home = std.sys.EnvMap.from([("HOME", "/home/a")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move home) } {
+        let (one, two) = (Shade.of([]), Shade.of([]))
+        assert one.dark && two.dark && one.path == "/home/a/.config/hero-blood/theme.env"
+        assert one.turn_at(true, 1) is .None && two.turn_at(true, 1) is .None
+        // A person makes the first one light.
+        assert one.turn_at(false, 2) is .None
+        assert two.turn_at(true, 3) is .None
+        assert two.turn_at(true, 1 + LOOK_NS) == .Some(false)
+        assert two.turn_at(false, 2 + LOOK_NS * 2) is .None && one.turn_at(false, 2 + LOOK_NS * 2) is .None
+        assert !Shade.of([]).dark
+    }
+}
+
+test "a window that was asked to be dark stays so, until it is changed there" {
+    let home = std.sys.EnvMap.from([("HOME", "/home/a")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move home) } {
+        let (plain, dark) = (Shade.of([]), Shade.of(["--dark"]))
+        let _ = plain.turn_at(false, 1)
+        assert dark.dark && dark.turn_at(true, LOOK_NS) is .None && dark.turn_at(true, LOOK_NS * 9) is .None
+        let _ = dark.turn_at(false, LOOK_NS * 10)
+        let _ = plain.turn_at(true, LOOK_NS * 11)
+        assert dark.turn_at(false, LOOK_NS * 12) == .Some(true)
+    }
+}
+
+test "a test window goes along and changes nothing" {
+    let home = std.sys.EnvMap.from([("HOME", "/home/a")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move home) } {
+        let (plain, test_window) = (Shade.of([]), Shade.of(["--debug", "test_a"]))
+        let _ = plain.turn_at(false, 1)
+        assert test_window.turn_at(true, LOOK_NS) == .Some(false)
+        let _ = test_window.turn_at(true, LOOK_NS * 2)
+        assert plain.turn_at(false, LOOK_NS * 3) is .None && test_window.turn_at(true, LOOK_NS * 4) is .None
+    }
+}

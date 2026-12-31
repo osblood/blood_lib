@@ -1,0 +1,97 @@
+/// Light or dark, for every window of this person: one file, `~/.config/hero-blood/theme.env`, which the Navigator keeps its
+/// color in too. A window that is changed writes it, and all others that are open look at it and go along.
+namespace command_line
+
+pub struct Shade {
+    pub dark: bool
+    pub path: str
+    /// `--light` or `--dark`: this window stays as it was asked, until a person changes it there.
+    priv pinned: bool = false
+    /// A window with `--debug` goes along, but what a test presses in it is not the choice of a person.
+    priv keeps: bool = true
+    priv next: u64 = 0
+}
+
+/// How often an open window looks at the file.
+priv const LOOK_NS: u64 = 700_000_000
+
+/// Where it is kept. `HERO_THEME_ENV` names another file.
+pub fn shade_file() -> str needs { std.sys.Env } {
+    let named = (std.sys.Env.var("HERO_THEME_ENV") ?? "").trim().clone()
+    if named != "" { return named }
+    "${std.sys.Env.var("HOME") ?? "."}/.config/hero-blood/theme.env"
+}
+
+/// What a file says, if it says it.
+pub fn shade_in(text: str) -> Option<bool> {
+    let found: Option<bool> = .None
+    for line in text.split("\n") {
+        let l = line.trim()
+        if !l.starts_with("THEME_DARK=") { continue }
+        match l[11..l.len()].trim().lower() { "true" | "1" | "yes" | "dark" => found = .Some(true), "false" | "0" | "no" | "light" => found = .Some(false), _ => {} }
+    }
+    found
+}
+
+/// The same file with this choice in it: all else that stands there stays.
+pub fn shade_put(text: str, dark: bool) -> str {
+    let out: Vec<str> = []
+    let done = false
+    let mine = "THEME_DARK=$dark"
+    for line in text.split("\n") {
+        if !line.trim().starts_with("THEME_DARK=") { out.push(line.clone()) } else if !done { out.push(mine.clone()); done = true }
+    }
+    if !done {
+        if text == "" { out = ["# Light or dark, and the color, of all windows."] }
+        while out.len() > 0 && out[out.len() - 1] == "" { let _ = try out.pop() }
+        out.push(mine)
+        out.push("")
+    }
+    std.text.join(out, "\n")
+}
+
+/// How a window begins. Without a choice it is dark.
+pub fn Shade.of(args: Vec<str>) -> Shade needs { std.sys.Env, std.sys.Fs } {
+    let path = shade_file()
+    let s = Shade { dark: shade_in(std.sys.Fs.read_text(path) ?? "") ?? true, path }
+    if args.contains("--light") { s.dark = false; s.pinned = true } else if args.contains("--dark") { s.dark = true; s.pinned = true }
+    // Only with a file of its own a test can write it.
+    s.keeps = !args.contains("--debug") || (std.sys.Env.var("HERO_THEME_ENV") ?? "").trim() != ""
+    s
+}
+
+/// Whether what is changed in this window is kept.
+pub fn Shade.kept(s: Shade) -> bool { s.keeps }
+
+/// Once in each round. `dark`: how the window is now. When a person changed it here, that is written. When it was changed in
+/// another window it says how to be from now on.
+pub fn Shade.turn(mut s: Shade, dark: bool) -> Option<bool> needs { std.sys.Fs } { s.turn_at(dark, std.perf.now_ns()) }
+
+pub fn Shade.turn_at(mut s: Shade, dark: bool, now: u64) -> Option<bool> needs { std.sys.Fs } {
+    if dark != s.dark {
+        s.dark = dark
+        // In a test window nothing is written, and what stands in the file must not turn it back.
+        s.pinned = !s.keeps
+        if s.keeps { let _ = s.write() }
+        return .None
+    }
+    if s.pinned || now < s.next { return .None }
+    s.next = now + LOOK_NS
+    let is = shade_in(std.sys.Fs.read_text(s.path) ?? "") ?? s.dark
+    if is == s.dark { return .None }
+    s.dark = is
+    .Some(is)
+}
+
+/// False when it could not be kept. A link in its place is left alone.
+priv fn Shade.write(s: Shade) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(s.path)) is .Ok(st) { if st.kind is .Symlink { return false } }
+    let old = std.sys.Fs.read_text(s.path) ?? ""
+    let new = shade_put(old, s.dark)
+    let cut = s.path.rfind("/") ?? 0
+    try {
+        if cut > 0 { std.sys.Fs.make_dir_all(s.path[0..cut].clone())? }
+        std.sys.Fs.write_atomic(s.path, std.bytes.of_str(new))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
