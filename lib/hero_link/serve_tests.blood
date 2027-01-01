@@ -58,11 +58,11 @@ priv fn calls() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fa
     let id = CallId { session: o.session_id.bytes.clone(), method: id_of(1), seq: 7 }
     assert get_reply(answer(ME, offered(), put_call(Call { id: id.clone(), params: [] }, o.view_id.bytes)) ?? fail std.NotFound {}, no_view(), id)?.status == 5
     // Damage is no call.
-    assert answer(ME, offered(), [OPEN, 0, 1, 2, 3, 4, 5]) is .None && answer(ME, offered(), []) is .None && answer(ME, offered(), std.bytes.of_str("{}")) is .None
+    assert answer(ME, offered(), [OPEN, 0, 1, 2, 3, 4, 5]) is .None && (answer(ME, offered(), std.bytes.of_str("{}")) ?? []).len() > 20
 }
 
 test "a large call comes in pieces, and one that is sent again counts once" { provide { std.sys.Random.Live, std.sys.Clock.Live } { listed(1)? } }
-priv fn pieces() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+priv fn pieces() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound } {
     let o = opened(ME)?
     let all: Vec<u8> = Vec.filled(PIECE_SIZE + 10, 7u8)
     assert called(o, piece_id(), 1, part_of(all, PIECE_SIZE, all.len()))?.status == 2
@@ -73,7 +73,7 @@ priv fn pieces() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } f
 }
 
 test "an opening with a number of its own is done once, also with calls in it" { provide { std.sys.Random.Live, std.sys.Clock.Live } { listed(2)? } }
-priv fn once() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+priv fn once() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound } {
     let view = opened(ME)?.view_id.bytes.clone()
     let ask = put_opening(Opening { peer_router_key: ME.clone(), services: ["echo"], nonce: .Some(rpcbin.Bin { bytes: Vec.filled(16, 3u8) }), view_id: .Some(rpcbin.Bin { bytes: view.clone() }), first_calls: [FirstCall { method_id: rpcbin.Bin { bytes: id_of(1) }, params: rpcbin.Bin { bytes: [4] } }] })
     let a = get_opened(answer(ME, offered(), ask) ?? fail std.NotFound {})?

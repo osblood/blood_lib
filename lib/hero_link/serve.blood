@@ -80,7 +80,7 @@ priv fn open_here(peer: str, offer: Offer, o: Opening) -> Opened needs { Door, s
         entries.push(Entry { r#service: offer.r#service.clone(), commit: rpcbin.Bin { bytes: offer.commit.clone() }, all: true, may: rpcbin.Bin { bytes: [] }, calls: rpcbin.Bin { bytes: mark_of_calls([m.id.clone() for m in offer.methods]) } })
     }
     let view_id = mark_of_view(entries)
-    let id = std.sys.Random.bytes(16) catch { _ => return no_session("this machine gives no random numbers") }
+    let id = std.sys.Random.bytes(16) catch { std.sys.IoError { .. } => return no_session("this machine gives no random numbers") }
     let at = seconds()
     Door.book() { mut g => expire(mut g, at); make_room(mut g); let _ = g.all.insert(id.clone(), Guest { peer: peer.clone(), view_id: view_id.clone(), used: at }) }
     Opened { session_id: rpcbin.Bin { bytes: id.clone() }, view_id: rpcbin.Bin { bytes: view_id }, entries }
@@ -159,7 +159,8 @@ pub fn is_frame(b: [u8]) -> bool { b.len() > 0 && b[0] >= 0x20 && b[0] <= 0x2f }
 /// hears nothing at all: not even that somebody is here.
 pub fn answer(peer: str, offer: Offer, b: Vec<u8>) -> Option<Vec<u8>> needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } {
     let .Some(who) = Door.known(peer) else { return .None }
-    if !is_frame(b) { return .None }
+    // Another router falls back to JSON for a call that came in as JSON. Said at once, its caller does not wait for nothing.
+    if !is_frame(b) { return .Some(std.bytes.of_str("{\"v\":1,\"status\":501,\"error\":\"this is no router: it takes calls in the packed form only\"}")) }
     try {
         match b[0] {
             OPEN => {
