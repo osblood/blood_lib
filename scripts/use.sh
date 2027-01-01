@@ -55,7 +55,7 @@ poraui_spec() {
 }
 # Its openssl/ is of this Mac, put there by the build: it is not compared and not removed.
 # A library that lives with its program, in the lib/ of another repo beside this one. As it lies there; with its own branch.
-home_of() { case "$1" in mycelium_node|edge_seal|fast_relay|supernode_net|node_program) echo "$(cd "$from/.." && pwd)/blood_mycelium" ;; esac; }
+home_of() { case "$1" in mycelium|mycelium_node|edge_seal|fast_relay|supernode_net|node_program) echo "$(cd "$from/.." && pwd)/blood_mycelium" ;; esac; }
 ensure_home() {
     [ -d "$1/.git" ] || lab repo pull "blood_code/$(basename "$1")"
     [ -d "$1/.git" ] || { echo "$(basename "$1") is not in $1: run lab repo pull blood_code/$(basename "$1")" >&2; exit 1; }
