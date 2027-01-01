@@ -2,7 +2,7 @@
 
 Shows a book of `docbook` in a window of `ui`, without a browser: contents, search, pages, drawings in light and dark, bookmarks, and how far each book was read.
 
-The state is a `Reader`. Four calls join it to a program; `blood_doc_generator/ui/main.blood` is a whole one in 130 lines.
+The state is a `Reader`. Four calls join it to a program; `blood_navigator/app/docs.blood` and `run_window` in `app/main.blood` do it in the Navigator.
 
 | Where | Call |
 |---|---|

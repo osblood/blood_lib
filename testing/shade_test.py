@@ -18,7 +18,7 @@ WINDOWS = {n: (r, p, []) for r, p, n in [(r, p, p) for r, p in [
     ("business", "hbiz_ui"), ("planner", "hplanner_ui"), ("code", "hcode_ui"), ("foundry", "hfoundry_ui"), ("lab", "hlab_ui"),
     ("communicator", "hmail"), ("communicator", "hchat"), ("communicator", "hcal"), ("communicator", "hcontacts"),
     ("cad", "hcad_ui"), ("film", "hfilm_ui"), ("photo", "hphoto_ui"), ("vector", "hvector_ui"), ("video_director", "hvideo_ui"),
-    ("music", "hmusic_ui"), ("doc_generator", "hdocs_ui"), ("freeflow", "hfreeflow_ui"), ("voice", "hvoice_ui"),
+    ("music", "hmusic_ui"), ("freeflow", "hfreeflow_ui"), ("voice", "hvoice_ui"),
     ("whiteboard", "hboard_ui"), ("office", "hoffice"), ("navigator", "hnav")]]}
 WINDOWS["hnav_happ"] = ("navigator", "hnav", ["--app", CODE + "/hero_reflex/services/hero_reflex/happs2/reflex", "--page", "map"])
 FIRST, SECOND = ("hcontacts", "Light"), ("hnav_happ", "Dark mode")  # the button that is pressed: to light, and back
