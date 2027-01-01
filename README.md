@@ -15,6 +15,7 @@ The libraries that Blood programs share. One place, and no copies in other repos
 | `ui_debug`, `ui_debug_api` | see and use a window from a test or an agent |
 | `fonts` | 20 free fonts, inside the program |
 | `cel`, `flow_types` | expressions in CEL, as in hero_reflex: read, checked and computed over JSON, without a file, a clock or a network; and the types of a flow |
+| `builds` | programs in Blood from the build master: fetch, check, put in place, and back when they do not run |
 | `machine` | the machine itself: programs, files, archives, downloads, disks and a path policy, for a program that works on it |
 | `drive` | folders of this disk as a drive: read, change, uploads in parts, locks. For the domain `vfs` of a service |
 | `mac_proc` | the files of /proc on macOS, for programs that read them |

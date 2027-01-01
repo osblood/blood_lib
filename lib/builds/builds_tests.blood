@@ -1,0 +1,25 @@
+namespace builds
+
+test "a machine has the word of the build master, and one without programs has none" {
+    assert platform_of("Linux x86_64\n") == "linux-x86_64" && platform_of("Darwin arm64") == "macos-arm64"
+    assert platform_of("Linux aarch64") == "" && platform_of("") == ""
+}
+
+test "the last answer counts when there were more" {
+    let raw = "HTTP/2 302\r\nX-Hero-Drop: old\r\n\r\nHTTP/2 200\r\nx-hero-drop: new\r\n\r\n\ncode: 200\n"
+    assert header(raw, "x-hero-drop") == "new" && header(raw, "code") == "200" && header(raw, "x-hero-commit") == ""
+}
+
+test "a program is from a Blood repository, also under an old name, and a strange one from none" {
+    assert repo_of("hrouter") == "blood_router" && repo_of("hero_reflex") == "blood_reflex" && built_name("hero_reflex") == "hreflex"
+    assert repo_of("hero_router") == "" && repo_of("hero_planner") == "" && repo_of("") == ""
+}
+
+test "the version is the checksum, for the packed program too" {
+    assert version_in("\"99ac-zst\"") == "99ac" && version_in(" \"99ac\"\r") == "99ac" && version_in("W/\"99ac-zst\"") == "99ac" && version_in("") == ""
+}
+
+test "the commit of a program is on its own line, not on that of a longer name" {
+    let v = "hdocs_ui blood_code/blood_doc_generator 111\nhdocs blood_code/blood_doc_generator 222\n"
+    assert commit_in(v, "hdocs") == "222" && commit_in(v, "hproc") == "" && commit_in("", "hdocs") == ""
+}
