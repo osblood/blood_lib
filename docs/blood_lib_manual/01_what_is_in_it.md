@@ -2,6 +2,8 @@
 
 **Everything that more than one Blood app needs is in one repo, `blood_lib`.** An app names what it uses, and `make` brings it in.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. These libraries are what its apps share.
+
 | Library | What it does | Needs |
 |---|---|---|
 | `rpcbin` | binary RPC, the way Hero apps talk: packing, ids, server, client, sessions, live streams | |
