@@ -39,6 +39,8 @@ pub struct Server {
     /// With a `reserve`: how many workers at most are for methods that wait by their nature ([[Handler.is_long]]), such as one
     /// that answers when something has happened. The other methods that may wait have the rest, so neither stops the other.
     pub long: u64 = 0,
+    /// Who writes the streams. A service without streams, of which many run in one program, takes none.
+    pub pushers: u64 = PUSHERS,
     pub connections: u64 = 1024,
 }
 
@@ -476,7 +478,7 @@ priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd)
     let ended: Option<std.sys.IoError> = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         // One loop: with two, the release build of a service with many layers is refused (UseUninit, Blood 0.0.26).
-        for n in 0..s.workers + PUSHERS { tasks.push_linear(fork { if n < s.workers { work(s) } else { push() } }) }
+        for n in 0..s.workers + s.pushers { tasks.push_linear(fork { if n < s.workers { work(s) } else { push() } }) }
         let why = tend_to_end(s, mut p, listener, std.tasks.scope_token())
         std.tasks.scope_token().cancel()
         for t in move tasks { std.tasks.Task.join_ok(move t) }
