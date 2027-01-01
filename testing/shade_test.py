@@ -15,17 +15,18 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODE = os.path.dirname(LIB)
 FILE = LIB + "/target/test_shade.env"
 WINDOWS = {n: (r, p, []) for r, p, n in [(r, p, p) for r, p in [
-    ("business", "hbiz_ui"), ("code", "hcode_ui"),
+    ("code", "hcode_ui"),
     ("communicator", "hmail"), ("communicator", "hchat"), ("communicator", "hcal"), ("communicator", "hcontacts"),
     ("cad", "hcad_ui"), ("film", "hfilm_ui"), ("photo", "hphoto_ui"), ("vector", "hvector_ui"), ("video_director", "hvideo_ui"),
     ("music", "hmusic_ui"), ("freeflow", "hfreeflow_ui"), ("voice", "hvoice_ui"),
     ("whiteboard", "hboard_ui"), ("office", "hoffice"), ("navigator", "hnav")]]}
-WINDOWS["hnav_happ"] = ("navigator", "hnav", ["--app", CODE + "/hero_reflex/services/hero_reflex/happs2/reflex", "--page", "map"])
+WINDOWS["hnav_happ"] = ("navigator", "hnav", ["--app", CODE + "/blood_reflex/services/hero_reflex/happs2/reflex", "--page", "map"])
 # The apps whose window is a happ that hnav draws: REPO/services/SERVICE/happs2/HAPP
 for p in ["blood_foundry/services/blood_foundry/happs2/foundry", "blood_lab/services/blood_lab/happs2/lab",
-          "blood_planner/services/hero_planner/happs2/planner"]:
+          "blood_planner/services/hero_planner/happs2/planner", "blood_business/services/hero_business/happs2/business"]:
     WINDOWS[os.path.basename(p) + "_happ"] = ("navigator", "hnav", ["--app", f"{CODE}/{p}"])
-FIRST, SECOND = ("hcontacts", "Light"), ("hnav_happ", "Dark mode")  # the button that is pressed: to light, and back
+# What is pressed: to light, and back. hnav has a menu for it.
+FIRST, SECOND = ("hcontacts", ["Light"]), ("hnav_happ", ["Theme: Light", "Dark"])
 
 a = argparse.ArgumentParser()
 a.add_argument("--pictures")
@@ -81,11 +82,12 @@ try:
             if ui: open_ones[n] = ui
             else: faults.append(f"{n} does not open: {why}")
     look("1_dark", True)
-    for (n, button), what, dark in ((FIRST, "2_light", False), (SECOND, "3_dark", True)):
-        open_ones[n]("ui_click", on=button)
+    for (n, buttons), what, dark in ((FIRST, "2_light", False), (SECOND, "3_dark", True)):
+        for b in buttons: open_ones[n]("ui_click", on=b)
         look(what, dark)
         kept = open(FILE).read()
-        if kept != f"# kept\nTHEME_DARK={str(dark).lower()}\nTHEME_ACCENT=#059669\n": faults.append(f"{what}: the file has {kept!r}")
+        # hnav writes the whole file again, with THEME_MODE too: the choice and the colour have to be right, not each byte.
+        if not {f"THEME_DARK={str(dark).lower()}", "THEME_ACCENT=#059669"} <= set(kept.splitlines()): faults.append(f"{what}: the file has {kept!r}")
 finally:
     for n, ui in open_ones.items():
         try: ui("ui_stop", window="test_shade_" + n)
