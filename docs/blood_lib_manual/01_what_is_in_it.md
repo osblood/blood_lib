@@ -21,6 +21,7 @@
 | `docs_view` | shows such a book in a window, without a browser | `docbook`, `ui_debug` |
 | `flow_types` | the types of a flow: a graph of schemas, whether a value fits, and how a type is written. Pure | |
 | `cel` | expressions in CEL: read, checked against types, and computed over JSON values. Pure: it can reach no file, clock or network | `flow_types` |
+| `builds` | programs in Blood that are built already, from the build master: fetched, checked, put in their place, and the one of before back when the new one does not run. `hproc update` and `hnav` use it | |
 | `machine` | the machine itself, for an app that works on it: starting programs, files, archives, downloads, disks and a path policy. It knows nothing of a service: who listens gives a layer of `Report` | |
 | `drive` | folders of this disk as a drive that others read and change: paths that cannot leave the folder, a version for each file, uploads in parts, locks. A service puts its domain `vfs` on it: see `server/vfs_live.blood` in `blood_voice` and `blood_code` | |
 | `mac_proc` | the files of `/proc` on macOS: with its layer a program that reads them runs there unchanged. Does nothing on Linux | |
