@@ -18,7 +18,7 @@ GEN_HTTP  := lib/webrpc/oschemas webrpc lib/webrpc webrpc http
 FILTER   ?=
 M        ?=
 
-.PHONY: help build build-mcp build-window build-demo setup setup-check install-mcp mcp gen calls docgen-assets gen-check lint check test test-command-line test-window test-use test-new-window test-integration test-all manual push
+.PHONY: help build build-mcp build-window build-demo setup setup-check install-mcp mcp gen calls docgen-assets gen-check lint check test test-command-line test-window test-late test-use test-new-window test-integration test-all manual push
 
 help: ## Show this list
 	@echo "blood_lib: $$(sed -n 's/^description *= *"\(.*\)"/\1/p' hero_repo.toml | head -1)"
@@ -95,6 +95,9 @@ test-command-line: build-demo ## The standard commands with a real program, unde
 test-window: build ## The example, seen and used over blood-ui-mcp
 	@python3 integration_test/window.py
 
+test-late: build ## The same window, built to start without the window libraries
+	@integration_test/late_link.sh
+
 test-use: ## How a repo gets its libraries: branch, commit, changes
 	@integration_test/use.sh
 
@@ -106,7 +109,7 @@ test-integration: ## All tests with real programs
 	@$(MAKE) --no-print-directory build build-demo
 	@integration_test/command_line/run.sh & a=$$!; python3 integration_test/window.py & b=$$!; \
 	 integration_test/use.sh & c=$$!; integration_test/new_window.sh & d=$$!; \
-	 r=0; for p in $$a $$b $$c $$d; do wait $$p || r=1; done; exit $$r
+	 r=0; for p in $$a $$b $$c $$d; do wait $$p || r=1; done; integration_test/late_link.sh || r=1; exit $$r
 
 test-all: check test-integration ## All of the above
 

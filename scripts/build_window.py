@@ -2,6 +2,7 @@
 """Builds a program with a window, on Linux and macOS.
 
     build_window.py PACKAGE.main target/NAME        in the folder of the repo
+    build_window.py --late PACKAGE.main target/NAME     it also starts where the window libraries are not, until it opens a window
 
 On macOS this is `blood build`. On Linux it builds a copy in target/window-VERSION: the package and the
 packages it needs from this repo, with `ui` and the libraries that install_ui.sh put in ~/.local/blood-ui.
@@ -70,7 +71,15 @@ def from_git(repo, stage, all_):
             if name not in all_: sys.exit(f"{url} has no package {name}")
 
 
-def main(entry, out):
+def compiler(libraries, late):
+    """`late`: see late_link.py."""
+    clang = str(libraries / "bin/ui-clang")
+    if not late: return {"BLOOD_CC": clang}
+    return {"BLOOD_CC": str(Path(__file__).resolve().parent / "late_link.py"), "UI_CLANG": clang,
+            "UI_LIBS": ":".join([str(libraries / "root/usr/lib/x86_64-linux-gnu"), "/usr/lib/x86_64-linux-gnu"])}
+
+
+def main(entry, out, late=False):
     repo, home = Path.cwd(), Path.home()
     blood = shutil.which("blood") or home / ".local/blood/blood"
     (repo / out).parent.mkdir(parents=True, exist_ok=True)
@@ -137,9 +146,10 @@ def main(entry, out):
                     break
             i += 1
     (stage / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: [{members}]{grants} }}\n')
-    sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out], cwd=stage, env={**os.environ, "BLOOD_CC": str(libraries / "bin/ui-clang")}).returncode)
+    sys.exit(subprocess.run([blood, "build", entry, "-o", repo / out], cwd=stage, env={**os.environ, **compiler(libraries, late)}).returncode)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3: sys.exit(__doc__)
-    main(*sys.argv[1:])
+    args = [a for a in sys.argv[1:] if a != "--late"]
+    if len(args) != 2: sys.exit(__doc__)
+    main(*args, late="--late" in sys.argv)

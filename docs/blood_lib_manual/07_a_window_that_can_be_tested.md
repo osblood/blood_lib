@@ -66,6 +66,16 @@ with Ui() as ui:
 
 Packages that a `package.blood` takes with `source: .Git` work too, such as BloodHeroUI (`hero`): they are cloned once into `target/window-VERSION/git`, at the tag, and must have the commit that `package.lock` names. Two builds in one repo at the same time do not work: they share that folder.
 
+### One app that is also a server
+
+Linux wants all libraries of an app before it starts. So an app with a window does not even answer `--version` on a server that has no window libraries. Build it with `--late` when it has work to do there:
+
+```bash
+build_window.py --late PACKAGE.main target/NAME
+```
+
+Such an app starts everywhere, and opens those libraries when it first draws. If one is missing then, it says which, and what to install. `blood_videoconf` is built this way: `hmeet --server` needs none of them. It works for Linux on Intel and AMD; on a Mac there is nothing to do.
+
 ## Light and dark
 
 All Blood windows share one setting, `~/.config/hero-blood/theme.env`. An app takes part with `ui_debug.run_shaded`, in the place of `ui_debug.run`. It asks for two short functions: how the window is now, and how to make it light or dark.
