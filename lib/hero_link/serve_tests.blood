@@ -1,0 +1,83 @@
+namespace hero_link
+
+priv const ME: str = "aa11"
+
+/// Says back what it was sent, in capitals of numbers: one more each.
+priv layer Echo: rpcbin.Handler {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        if index == 1 { fail rpcbin.Fault { status: 4, code: -32054, text: "no, ${who.router_key ?? ""}" } }
+        [(b.to_u64() + 1).to_u8() for b in params]
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+}
+priv fn id_of(n: u8) -> Vec<u8> { Vec.filled(8, n) }
+priv fn offered() -> Offer { Offer { r#service: "echo", methods: [rpcbin.Method { full: "echo/a/one", id: id_of(1) }, rpcbin.Method { full: "echo/a/two", id: id_of(2) }, rpcbin.Method { full: "echo/a/here", id: id_of(3), auth: "trusted" }] } }
+
+priv fn part_of(all: Vec<u8>, at: u64, end: u64) -> Vec<u8> { put_piece(Piece { id: Vec.filled(16, 4u8), method: id_of(1), size: all.len(), at, data: all[at..end].to_vec() }) }
+
+priv fn opened(key: str) -> Opened needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound } {
+    get_opened(answer(key, offered(), put_opening(Opening { peer_router_key: key.clone(), services: ["echo"] })) ?? fail std.NotFound {})?
+}
+priv fn called(o: Opened, method: Vec<u8>, seq: u64, params: Vec<u8>) -> rpcbin.Reply needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound } {
+    let id = CallId { session: o.session_id.bytes.clone(), method: method.clone(), seq }
+    get_reply(answer(ME, offered(), put_call(Call { id: id.clone(), params: params.clone() }, o.view_id.bytes)) ?? fail std.NotFound {}, o.view_id.bytes, id)?
+}
+
+/// Runs `part` with only [[ME]] on the list. A layer takes a lock only from a parameter.
+priv fn listed(part: u64) needs { std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+    let keys: Map<str, rpcbin.SessionInfo> = Map.new()
+    let _ = keys.insert(ME.clone(), rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, router_key: .Some(ME.clone()), ends_at: rpcbin.Time { secs: 0 } })
+    let (k, g) = (std.sync.Mutex.new(keys), std.sync.Mutex.new(Guests {}))
+    defer { let _ = std.sync.Mutex.into_inner(move k); let _ = std.sync.Mutex.into_inner(move g) }
+    with_door(part, k, g)?
+}
+priv fn with_door(part: u64, k: std.sync.Mutex<Map<str, rpcbin.SessionInfo>>, g: std.sync.Mutex<Guests>) needs { std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+    provide { Door.Listed(k, g), Echo } { match part { 0 => calls()?, 1 => pieces()?, _ => once()? } }
+}
+
+test "a listed key opens a session and calls; everybody else hears nothing" { provide { std.sys.Random.Live, std.sys.Clock.Live } { listed(0)? } }
+priv fn calls() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+    let o = opened(ME)?
+    assert o.refused is .None && o.entries.len() == 1 && o.entries[0].all
+    assert called(o, id_of(1), 1, [1, 2])?.result == [2u8, 3].to_vec()
+    // The name of the caller is what the network says.
+    let no = called(o, id_of(2), 2, [])?
+    assert no.status == 4 && rpcbin.unpack<rpcbin.ErrorBody>(no.result)?.text == "no, aa11"
+    assert called(o, id_of(3), 3, [])?.status == 4 && called(o, id_of(9), 4, [])?.status == 14
+    // A stranger, one who says to be somebody else, and one who uses the session of another.
+    assert answer("bb22", offered(), put_opening(Opening { peer_router_key: "bb22", services: ["echo"] })) is .None
+    assert answer(ME, offered(), put_opening(Opening { peer_router_key: "bb22", services: ["echo"] })) is .None
+    let c = put_call(Call { id: CallId { session: o.session_id.bytes.clone(), method: id_of(1), seq: 5 }, params: [1] }, o.view_id.bytes)
+    assert answer("bb22", offered(), c) is .None
+    // For another service there is a session without anything in it.
+    assert get_opened(answer(ME, offered(), put_opening(Opening { peer_router_key: ME.clone(), services: ["other"] })) ?? fail std.NotFound {})?.entries.is_empty()
+    // A visitor and a person are not known here.
+    assert get_opened(answer(ME, offered(), put_opening(Opening { peer_router_key: ME.clone(), services: ["echo"], anonymous: true })) ?? fail std.NotFound {})?.refused is .Some(_)
+    // After its end a session is of no use, and the caller is told to open another.
+    assert answer(ME, offered(), put_close(o.session_id.bytes, 6, o.view_id.bytes)) is .Some(_)
+    let id = CallId { session: o.session_id.bytes.clone(), method: id_of(1), seq: 7 }
+    assert get_reply(answer(ME, offered(), put_call(Call { id: id.clone(), params: [] }, o.view_id.bytes)) ?? fail std.NotFound {}, no_view(), id)?.status == 5
+    // Damage is no call.
+    assert answer(ME, offered(), [OPEN, 0, 1, 2, 3, 4, 5]) is .None && answer(ME, offered(), []) is .None && answer(ME, offered(), std.bytes.of_str("{}")) is .None
+}
+
+test "a large call comes in pieces, and one that is sent again counts once" { provide { std.sys.Random.Live, std.sys.Clock.Live } { listed(1)? } }
+priv fn pieces() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+    let o = opened(ME)?
+    let all: Vec<u8> = Vec.filled(PIECE_SIZE + 10, 7u8)
+    assert called(o, piece_id(), 1, part_of(all, PIECE_SIZE, all.len()))?.status == 2
+    for seq: u64 in 2..4 { assert called(o, piece_id(), seq, part_of(all, 0, PIECE_SIZE))?.status == 0 }
+    assert called(o, piece_id(), 4, part_of(all, PIECE_SIZE, all.len()))?.status == 0
+    let r = called(o, piece_id(), 5, part_of(all, all.len(), all.len()))?
+    assert r.status == 0 && r.result == Vec.filled(all.len(), 8u8)
+}
+
+test "an opening with a number of its own is done once, also with calls in it" { provide { std.sys.Random.Live, std.sys.Clock.Live } { listed(2)? } }
+priv fn once() needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } fails { Damaged, std.NotFound, rpcbin.Malformed } {
+    let view = opened(ME)?.view_id.bytes.clone()
+    let ask = put_opening(Opening { peer_router_key: ME.clone(), services: ["echo"], nonce: .Some(rpcbin.Bin { bytes: Vec.filled(16, 3u8) }), view_id: .Some(rpcbin.Bin { bytes: view.clone() }), first_calls: [FirstCall { method_id: rpcbin.Bin { bytes: id_of(1) }, params: rpcbin.Bin { bytes: [4] } }] })
+    let a = get_opened(answer(ME, offered(), ask) ?? fail std.NotFound {})?
+    let b = get_opened(answer(ME, offered(), ask) ?? fail std.NotFound {})?
+    assert a.session_id.bytes == b.session_id.bytes && a.first_replies.len() == 1
+    assert get_reply(a.first_replies[0].bytes, view, CallId { session: a.session_id.bytes.clone(), method: id_of(1), seq: 1 })?.result == [5u8].to_vec()
+}

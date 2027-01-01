@@ -1,0 +1,5 @@
+/// The packed calls between two Heroes, as routers make them over the network: the messages, and a small server for a program that answers them itself, without a router.
+Package {
+    name: "hero_link"
+    deps: [Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } }]
+}

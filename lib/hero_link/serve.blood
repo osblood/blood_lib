@@ -1,0 +1,204 @@
+/// One program that answers the packed calls of other Heroes itself. It has a key of its own in the network, so to those Heroes it is a
+/// Hero with one service. Only the keys on its list get an answer: who is behind a message is what the network proved, never what it says.
+namespace hero_link
+
+priv const IDLE_SECS: i64 = 1800
+priv const NONCE_SECS: i64 = 300
+priv const PIECES_IDLE_SECS: i64 = 300
+priv const MOST_SESSIONS: u64 = 64
+priv const MOST_NONCES: u64 = 256
+priv const LARGE_EACH: u64 = 4
+priv const MOST_FRAME: u64 = rpcbin.MAX_CALL + 64
+priv const MOST_SERVICES: u64 = 64
+priv const MOST_FIRST: u64 = 16
+
+priv struct Guest { priv peer: str, priv view_id: Vec<u8>, priv used: i64 }
+priv struct Half { priv peer: str, priv method: Vec<u8>, priv size: u64, priv data: Vec<u8>, priv used: i64 }
+priv struct Once { priv at: i64, priv answer: Option<Vec<u8>> }
+
+/// The open sessions. It is in memory: after a new start the callers open others by themselves.
+pub struct Guests { priv all: Map<Vec<u8>, Guest> = Map.new(), priv halves: Map<Vec<u8>, Half> = Map.new(), priv onces: Map<str, Once> = Map.new() }
+
+pub fn nothing_open() -> Guests { Guests {} }
+
+/// What is offered: the name of the service, the commit it was built from, and its methods.
+pub struct Offer { pub service: str, pub commit: Vec<u8> = [], pub methods: Vec<rpcbin.Method> }
+
+/// Who may call, and what is open. The lock is held only for a moment.
+pub shareable service Door {
+    /// Who the holder of this key is for the methods. `.None`: it is not on the list.
+    fn known(key: str) -> Option<rpcbin.SessionInfo>
+    fn book(f: (mut Guests) -> ())
+}
+
+priv fn expire(mut g: Guests, at: i64) {
+    for k in [k.clone() for (k, x) in g.all.entries() if at - x.used >= IDLE_SECS] { let _ = g.all.remove(k) }
+    for k in [k.clone() for (k, x) in g.halves.entries() if at - x.used >= PIECES_IDLE_SECS] { let _ = g.halves.remove(k) }
+    for k in [k.clone() for (k, x) in g.onces.entries() if at - x.at >= NONCE_SECS] { let _ = g.onces.remove(k) }
+}
+
+/// Makes room for one more session: the least used ends.
+priv fn make_room(mut g: Guests) {
+    if g.all.len() < MOST_SESSIONS { return }
+    let old: Option<(i64, Vec<u8>)> = .None
+    for (k, x) in g.all.entries() { if old is .Some((t, _)) && t <= x.used {} else { old = .Some((x.used, k.clone())) } }
+    if old is .Some((_, k)) { let _ = g.all.remove(k) }
+}
+
+priv fn refusal(status: u8, text: str) -> rpcbin.Reply { rpcbin.Reply { status, result: rpcbin.pack(rpcbin.ErrorBody { code: -32000, text: text.clone(), data: .None }) } }
+priv fn empty(status: u8) -> rpcbin.Reply { rpcbin.Reply { status, result: [] } }
+priv fn no_session(why: str) -> Opened { Opened { session_id: rpcbin.Bin { bytes: no_view() }, view_id: rpcbin.Bin { bytes: no_view() }, refused: .Some(why.clone()) } }
+priv fn seconds() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000_000).to_i64() }
+
+/// Keeps a piece of a large call. `.Some`: all of it. `Err`: the caller sends it again.
+priv fn put_together(mut g: Guests, session: Vec<u8>, peer: str, p: Piece, at: i64) -> Result<Option<Vec<u8>>, str> {
+    if p.size > rpcbin.MAX_LOCAL_CALL { return .Err(too_large(p.size, rpcbin.MAX_LOCAL_CALL)) }
+    let key = joined(session, p.id)
+    if p.at == 0 && g.halves.get_view(key) is .None {
+        let (count, all) = (0u64, 0u64)
+        for (_, h) in g.halves.entries() { all += h.size; if h.peer == peer { count += 1 } }
+        if count >= LARGE_EACH || all + p.size > 4 * rpcbin.MAX_LOCAL_CALL { return .Err("too many large calls at once, try again") }
+        let _ = g.halves.insert(key.clone(), Half { peer: peer.clone(), method: p.method.clone(), size: p.size, data: [], used: at })
+    }
+    let .Some(h) = g.halves.remove(key) else { return .Err("the first pieces of this call are not here, send it again") }
+    if h.method != p.method || h.size != p.size || p.at > h.data.len() { let _ = g.halves.insert(key, h); return .Err("a piece of this call is missing, send it again") }
+    if p.at == p.size { return .Ok(.Some(h.data)) }
+    // One that was sent again, because its answer was lost, is here already.
+    if p.at == h.data.len() { h.data.append_copy(p.data) }
+    h.used = at
+    let _ = g.halves.insert(key, h)
+    .Ok(.None)
+}
+
+/// A session for who is on the list. It holds all methods: what one may not do, the method itself says.
+priv fn open_here(peer: str, offer: Offer, o: Opening) -> Opened needs { Door, std.sys.Random, std.sys.Clock } {
+    if o.services.len() > MOST_SERVICES || o.first_calls.len() > MOST_FIRST { return no_session("OPEN names too many services or first calls") }
+    // Nobody here can say that a key is a device of a person, or which vault is whose.
+    if o.user_key is .Some(_) || o.anonymous { return no_session("this Hero knows routers only, and no persons") }
+    let entries: Vec<Entry> = []
+    if o.services.contains(offer.r#service) {
+        entries.push(Entry { r#service: offer.r#service.clone(), commit: rpcbin.Bin { bytes: offer.commit.clone() }, all: true, may: rpcbin.Bin { bytes: [] }, calls: rpcbin.Bin { bytes: mark_of_calls([m.id.clone() for m in offer.methods]) } })
+    }
+    let view_id = mark_of_view(entries)
+    let id = std.sys.Random.bytes(16) catch { _ => return no_session("this machine gives no random numbers") }
+    let at = seconds()
+    Door.book() { mut g => expire(mut g, at); make_room(mut g); let _ = g.all.insert(id.clone(), Guest { peer: peer.clone(), view_id: view_id.clone(), used: at }) }
+    Opened { session_id: rpcbin.Bin { bytes: id.clone() }, view_id: rpcbin.Bin { bytes: view_id }, entries }
+}
+
+/// An opening, with the calls that came in it. Those are done only when the caller already knew what it may call. One with a
+/// number of its own is done once: its answer can have been lost.
+priv fn open_all(peer: str, who: rpcbin.SessionInfo, offer: Offer, o: Opening) -> Opened needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } {
+    let key = ""
+    if o.nonce is .Some(n) {
+        if n.bytes.len() != 16 { return no_session("a nonce is 16 bytes") }
+        key = "$peer/${rpcbin.hex(n.bytes)}"
+        let at = seconds()
+        let (was, full): (Option<Option<Vec<u8>>>, bool) = (.None, false)
+        Door.book() { mut g =>
+            expire(mut g, at)
+            if g.onces.get_view(key) is .Some(x) { was = .Some(x.answer.clone()) } else if g.onces.len() >= MOST_NONCES { full = true } else { let _ = g.onces.insert(key.clone(), Once { at, answer: .None }) }
+        }
+        if full { return no_session("too many OPEN nonces, try again later") }
+        if was is .Some(said) {
+            let gone = "this OPEN ran already and its replies are not kept"
+            let .Some(bytes) = said else { return no_session(gone) }
+            return rpcbin.unpack<Opened>(bytes) catch { rpcbin.Malformed { .. } => no_session(gone) }
+        }
+    }
+    let out = open_here(peer, offer, o)
+    if out.refused is .None && o.view_id is .Some(v) && v.bytes == out.view_id.bytes {
+        for i in 0..o.first_calls.len() {
+            let id = CallId { session: out.session_id.bytes.clone(), method: o.first_calls[i].method_id.bytes.clone(), seq: i + 1 }
+            let r = do_call(peer, who, offer, Call { id: id.clone(), params: o.first_calls[i].params.bytes.clone() })
+            out.first_replies.push(rpcbin.Bin { bytes: put_reply(r.status, r.result, v.bytes, id) })
+        }
+    }
+    if !key.is_empty() {
+        let at = seconds()
+        let said = rpcbin.pack(out)
+        Door.book() { mut g => let _ = g.onces.insert(key.clone(), Once { at, answer: if said.len() <= 65536 { .Some(said.clone()) } else { .None } }) }
+    }
+    out
+}
+
+/// The answer of the method, or why there is none.
+priv fn do_call(peer: str, who: rpcbin.SessionInfo, offer: Offer, c: Call) -> rpcbin.Reply needs { Door, rpcbin.Handler, std.sys.Clock } {
+    let (method, params) = (c.id.method.clone(), c.params.clone())
+    if method == piece_id() {
+        let .Some(p) = get_piece(params) else { return refusal(2, "a piece that cannot be read") }
+        let at = seconds()
+        let r: Result<Option<Vec<u8>>, str> = .Ok(.None)
+        Door.book() { mut g => r = put_together(mut g, c.id.session, peer, p, at) }
+        match r { .Err(text) => return refusal(2, text), .Ok(.None) => return empty(0), .Ok(.Some(whole)) => { params = whole.clone() } }
+        method = p.method.clone()
+    }
+    for i in 0..offer.methods.len() {
+        let m = offer.methods[i]
+        if m.id != method { continue }
+        // A live stream has no way over these messages, and `trusted` is for who is on this machine.
+        if m.stream || m.auth == "trusted" { return refusal(4, "${m.full} is not for another Hero") }
+        let x = who.clone()
+        x.rpc_session = rpcbin.Bin { bytes: c.id.session.clone() }
+        return try {
+            let result = rpcbin.Handler.run(i, x, params)?
+            if result.len() > rpcbin.MAX_ANSWER { refusal(1, "the answer is larger than an answer may be") } else { rpcbin.Reply { status: 0, result } }
+        } catch {
+            rpcbin.Fault { status, code, text, data } => rpcbin.Reply { status, result: rpcbin.pack(rpcbin.ErrorBody { code, text, data }) },
+            rpcbin.Malformed { what } => rpcbin.Reply { status: 6, result: rpcbin.pack(rpcbin.ErrorBody { code: -32602, text: what, data: .None }) },
+        }
+    }
+    // With words: without them it is a router that knows no pieces.
+    refusal(14, "unknown_method")
+}
+
+/// Whether a message is one of these. JSON never begins so.
+pub fn is_frame(b: [u8]) -> bool { b.len() > 0 && b[0] >= 0x20 && b[0] <= 0x2f }
+
+/// The answer to one message of the holder of `peer`, its key as 64 small hex digits. `.None`: nothing is said. Who is not on the list
+/// hears nothing at all: not even that somebody is here.
+pub fn answer(peer: str, offer: Offer, b: Vec<u8>) -> Option<Vec<u8>> needs { Door, rpcbin.Handler, std.sys.Random, std.sys.Clock } {
+    let .Some(who) = Door.known(peer) else { return .None }
+    if !is_frame(b) { return .None }
+    try {
+        match b[0] {
+            OPEN => {
+                let o = get_opening(b)?
+                if o.peer_router_key.lower() != peer { fail damaged("OPEN names another key than that of its sender") }
+                .Some(put_opened(open_all(peer, who, offer, o)))
+            },
+            CALL => {
+                let id = id_of_call(b)?
+                // It ended, or this program started again: nothing was done, and the caller opens another.
+                let .Some(view_id) = view_of(id.session, peer) else { return .Some(put_reply(5, [], no_view(), id)) }
+                let r = if b.len() > MOST_FRAME { refusal(2, too_large(b.len(), rpcbin.MAX_CALL)) } else { do_call(peer, who, offer, get_call(b, view_id)?) }
+                .Some(put_reply(r.status, r.result, view_id, id))
+            },
+            CLOSE => {
+                if b.len() < 19 { fail damaged("the frame is cut") }
+                let session = b[2..18].to_vec()
+                let .Some(view_id) = view_of(session, peer) else { return .None }
+                let seq = get_close(b, view_id)?
+                Door.book() { mut g => let _ = g.all.remove(session) }
+                .Some(put_reply(0, [], view_id, CallId { session, method: Vec.filled(8, 0u8), seq }))
+            },
+            _ => .None,
+        }
+    } catch { Damaged { .. } => .None }
+}
+
+/// The view of an open session of this key. It is used now.
+priv fn view_of(session: Vec<u8>, peer: str) -> Option<Vec<u8>> needs { Door, std.sys.Clock } {
+    let at = seconds()
+    let out: Option<Vec<u8>> = .None
+    Door.book() { mut g =>
+        expire(mut g, at)
+        let _ = g.all.modify(session) { mut x => if x.peer == peer { x.used = at; out = .Some(x.view_id.clone()) } }
+    }
+    out
+}
+
+pub layer Door.Listed(keys: std.sync.Mutex<Map<str, rpcbin.SessionInfo>>, guests: std.sync.Mutex<Guests>): Door {
+    fn known(key: str) -> Option<rpcbin.SessionInfo> { keys.with { mut k => k.get_cloned(key) } }
+    fn book(f: (mut Guests) -> ()) { guests.with { mut g => f(mut g) } }
+}
