@@ -69,7 +69,8 @@ priv fn sealed(head: Vec<u8>, content: Vec<u8>, start: u32) -> Vec<u8> {
 }
 
 /// A number at `at`, and where it ends. It has one form: the shortest.
-priv fn number(b: Vec<u8>, at: u64) -> (u64, u64) fails { Damaged } {
+/// A number as the frames write it, from `at`: and where it ends.
+pub fn number(b: Vec<u8>, at: u64) -> (u64, u64) fails { Damaged } {
     let v: u64 = 0
     for i: u64 in 0..10 {
         if at + i >= b.len() { fail damaged("the frame is cut") }
