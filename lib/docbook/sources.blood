@@ -1,15 +1,22 @@
 /// Which books there are, and opening one, whatever it is.
 namespace docbook
 
-/// A book that can be opened. `group` is its collection, or the folder in which its file is.
-pub struct Source { pub name: str, pub group: str, pub path: str, pub packed: bool = false }
+/// A book that can be opened. `group` is its collection, or the folder in which its file is. `owner` is the organization on
+/// the Forge that its repo comes from, such as `blood_code`; empty when Git does not say.
+pub struct Source { pub name: str, pub group: str, pub path: str, pub packed: bool = false, pub owner: str = "" }
+
+/// The owner in the address of a repo: `https://forge/blood_code/blood_lib.git` and `git@forge:blood_code/blood_lib.git`.
+pub fn owner_of(origin: str) -> str {
+    let parts: Vec<str> = [p.clone() for p in origin.trim().replace(":", "/").split("/") if !p.is_empty()]
+    if parts.len() < 3 { "" } else { parts[parts.len() - 2].clone() }
+}
 
 priv fn add_collection(c: docgen.Collection, mut seen: Vec<str>, mut out: Vec<Source>) needs { std.sys.Fs } {
     for b in docgen.books_in(c.path) catch { docgen.Trouble { .. } => [] } {
         let key = "${std.text.lower(c.name)}/${std.text.lower(b.name)}"
         if !seen.contains(key) {
             seen.push(key)
-            out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone() })
+            out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone(), owner: owner_of(c.repo.origin) })
         }
     }
 }

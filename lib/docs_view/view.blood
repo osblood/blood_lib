@@ -68,7 +68,10 @@ priv fn bar<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (mo
             title = if b.subtitle.is_empty() { b.title.clone() } else { "${b.title}  ·  ${b.subtitle}" }
         }
         let font = ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
-        let shown = fitted(mut v, title, font, std.num.max(r.room.w - 402.0 - r.lead, 60.0))
+        // In a narrow reader the two newest buttons have a sign for their words.
+        let words = r.room.w >= 760.0
+        let more: f32 = if r.book is .None { 0.0 } else { (if words { 92.0 } else { 44.0 }) + (if !r.windows { 0.0 } else if words { 128.0 } else { 44.0 }) }
+        let shown = fitted(mut v, title, font, std.num.max(r.room.w - 402.0 - more - r.lead, 60.0))
         v.text("title", shown, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, k.text))
         v.spacer("room", .Fill, .Hug)
         if !r.opening.is_empty() { v.text("opening", "Opening…", text_style(mut v, 13.0, ui.FACE_REGULAR, k.muted)) }
@@ -78,6 +81,8 @@ priv fn bar<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (mo
             press(mut v, "smaller", "−", "Smaller text", k, false, .Fixed(32.0), send(.Zoom(-1)))
             press(mut v, "normal", "${(r.zoomed() * 100.0 + 0.5).to_u64()}%", "Normal text size", k, false, .Fixed(58.0), send(.Zoom(0)))
             press(mut v, "larger", "+", "Larger text", k, false, .Fixed(32.0), send(.Zoom(1)))
+            press(mut v, "wide", if words { "Full width" } else { "↔" }, if r.wide { "Back to the normal width" } else { "Full width" }, k, r.wide, .Fixed(if words { 84.0 } else { 36.0 }), send(.Wide))
+            if r.windows { press(mut v, "window", if words { "Open in window" } else { "↗" }, "Open in a window of its own", k, false, .Fixed(if words { 120.0 } else { 36.0 }), send(.Window)) }
         }
         press(mut v, "reload", "Reload", "Read it again from the disk", k, false, .Hug, send(.Reload))
         if r.themes { press(mut v, "dark", if k.dark { "Light" } else { "Dark" }, if k.dark { "Light colours" } else { "Dark colours" }, k, false, .Hug, send(.Dark)) }
@@ -326,10 +331,12 @@ priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (
         let words = std.text.split_whitespace(std.text.lower(r.filter))
         let groups: Vec<(str, Vec<(u64, docbook.Source)>)> = []
         let count: u64 = 0
+        let quiet: u64 = 0
         for i in 0..all.len() {
             let s = all[i]
             let low = std.text.lower("${s.name} ${s.group} ${pretty_shelf_label(s.name)} ${pretty_shelf_label(s.group)}")
             if !(for t in words { if !low.contains(t) { break false } } else { true }) { continue }
+            if !s.owner.is_empty() && r.quiet.contains(s.owner) { quiet += 1; if !r.everything { continue } }
             count += 1
             let placed = for gi in 0..groups.len() {
                 if groups[gi].0 == s.group {
@@ -387,7 +394,14 @@ priv fn shelf<M: std.Clone + std.Storable>(r: Reader, mut v: ui.View<M>, send: (
         }
         if count == 0 {
             v.col("none card", ui.Box { w: .Fixed(w), style: card_st }) { mut v =>
-                v.text("none", if all.len() == 0 { "There are no books here." } else { "No book has these words in its name." }, small)
+                v.text("none", if all.len() == 0 { "There are no books here." } else if quiet > 0 { "Only in the books that are not shown." } else { "No book has these words in its name." }, small)
+            }
+        }
+        if quiet > 0 {
+            v.row("quiet", ui.Box { w: .Fixed(w), gap: 12.0, align: .Center }) { mut v =>
+                let whose = std.text.join(r.quiet, " and ")
+                v.text("quiet words", if r.everything { "With $quiet books of $whose." } else { "$quiet books of $whose are not shown." }, small)
+                press(mut v, "quiet button", if r.everything { "Hide them" } else { "Show them" }, if r.everything { "Hide the books of $whose" } else { "Show the books of $whose" }, k, false, .Hug, send(.All))
             }
         }
     } }

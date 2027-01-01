@@ -173,3 +173,18 @@ test "the books of Blood repos are first, and win from one of the same name" {
         assert paths == wanted
     }
 }
+
+test "a book knows the organization that its repo comes from" {
+    assert owner_of("https://forge.ourworld.tf/blood_code/blood_lib.git") == "blood_code"
+    assert owner_of("git@forge.ourworld.tf:lhumina_code/hero_proc.git") == "lhumina_code"
+    assert owner_of("ssh://git@forge.ourworld.tf/geomind_code/my_fs") == "geomind_code"
+    assert owner_of("") == "" && owner_of("/disk") == ""
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/code/hero_x/.git")?
+        std.sys.write_text("/code/hero_x/.git/config", "[remote \"origin\"]\n\turl = https://forge/lhumina_code/hero_x.git\n")?
+        std.sys.Fs.make_dir_all("/code/hero_x/docs/x_manual")?
+        std.sys.write_text("/code/hero_x/docs/.collection_docs", "x\n")?
+        let all = sources("/code", [])
+        assert all.len() == 1 && all[0].owner == "lhumina_code"
+    }
+}

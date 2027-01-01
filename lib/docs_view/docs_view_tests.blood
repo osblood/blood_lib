@@ -278,3 +278,52 @@ test "shelf pretty labels format snake_case and draw shelf cards cleanly" {
     r.on(.Filter("antidote brief"))
     assert r.filter == "antidote brief"
 }
+
+test "the full width takes the contents away, and Escape brings all back" {
+    let r = opened()
+    let room = ui.Size { w: 1400.0, h: 700.0 }
+    let _ = r.arrange(room, .Even)
+    let (_, before) = r.column()
+    assert before == 820.0 && r.left() > 0.0 && !r.is_wide()
+    r.on(.Wide)
+    let (_, after) = r.column()
+    assert after == 1336.0 && r.left() == 0.0 && r.is_wide() && r.arrange(room, .Even)
+    // The contents can still be looked at.
+    r.on(.Side)
+    assert r.left() > 0.0
+    r.on(.Close)
+    let (_, again) = r.column()
+    assert again == 820.0 && r.left() > 0.0 && !r.is_wide()
+    // Contents that were hidden before stay hidden.
+    r.on(.Side)
+    r.on(.Wide)
+    r.on(.Wide)
+    assert r.left() == 0.0
+    r.on(.Wide)
+    r.on(.Shelf)
+    assert !r.is_wide()
+}
+
+test "a book for a window of its own: the place is kept first" {
+    let r = opened()
+    r.asks = []
+    r.on(.Window)
+    assert r.asks.len() >= 2 && r.asks[r.asks.len() - 1] is .Window(path) && path == "/s"
+    assert r.asks[r.asks.len() - 2] is .Keep(_)
+}
+
+test "books of the quiet organizations are only on the shelf when asked for" {
+    let r = Reader.new(Skin.light())
+    assert r.on_shelf() is .None
+    r.heard(.Shelf([
+        docbook.Source { name: "a", group: "a", path: "/a", owner: "blood_code" }
+        docbook.Source { name: "b", group: "b", path: "/b", owner: "lhumina_code" }
+        docbook.Source { name: "c", group: "c", path: "/c", owner: "geomind_code" }
+        docbook.Source { name: "d", group: "d", path: "/d" }
+    ]))
+    assert r.on_shelf() == .Some(2)
+    r.on(.All)
+    assert r.on_shelf() == .Some(4)
+    r.on(.All)
+    assert r.on_shelf() == .Some(2)
+}

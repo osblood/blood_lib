@@ -17,6 +17,11 @@ Reading a book takes time, so it is done beside the window. After `on`, `reader.
 
 - `Shelf`, `Book` and `Keep`: send them to a task that runs `docs_view.serve(asks, answers, places)`, and give each answer to `reader.heard(answer)`.
 - `Web`, `Copy` and `Dark` are for your program: open an address, fill the clipboard, change the colours.
+- `Window` comes only with `reader.windows = true`: show the book at that path in a window of its own.
+
+**Full width** lets the page take all the room, without the contents. `reader.is_wide()` says so: a program can then take away what it has around the reader.
+
+**Books of `lhumina_code` and `geomind_code` are not on the shelf** until somebody presses *Show them*. `reader.quiet` has those names.
 
 **Bookmarks and progress** are in one JSON file, `Places.memory`. `$PATH_VAR/docs_view/reading.json` is the one that all readers of a person share; `serve` adds each change to it. When the window closes, call `reader.keep()` and send the last `Keep` before you close the channel, so that the exact place is kept.
 
