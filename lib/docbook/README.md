@@ -5,7 +5,7 @@ A book as pages that a program can show: headings, text, tables, code, pictures.
 | You have | Call |
 |---|---|
 | any path: a folder, a `.md` file or an ebook | `docbook.open(path, wishes)` |
-| nothing yet: which books are there? | `docbook.sources(code, made)`, with the folder of the repos and the folders with ebooks |
+| nothing yet: which books are there? | `docbook.sources(code, made)`, with the folder of the repos and the folders with ebooks. Books of Blood repos (`blood*`) are first, ebooks last |
 
 `wishes` is `docgen.Wishes`, as for a build. From source all macros are done by `docgen`; what they ask of running services goes through `docgen.Elsewhere`, which `docgen_live.Services(name)` provides.
 

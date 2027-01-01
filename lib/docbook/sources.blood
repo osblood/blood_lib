@@ -14,10 +14,15 @@ priv fn add_collection(c: docgen.Collection, mut seen: Vec<str>, mut out: Vec<So
     }
 }
 
+/// Whether the folder is in a repo of Blood: one directly in `root`, with a name that begins with `blood`.
+pub fn is_of_blood(root: str, path: str) -> bool { path.starts_with("$root/blood") }
+
 /// Every book of the collections below `code` (and any `bundled` collection roots, deduplicated by collection+book name),
-/// and every ebook that was made, in `made` and the folders in it.
+/// and every ebook that was made, in `made` and the folders in it. The books of Blood repos are first, also when another
+/// repo has a book of the same name; ebooks are last.
 pub fn sources(code: str, made: Vec<str>, bundled: Vec<str> = []) -> Vec<Source> needs { std.sys.Fs } {
     let out: Vec<Source> = []
+    let others: Vec<Source> = []
     let seen: Vec<str> = []
     let roots: Vec<str> = []
     if !code.is_empty() { roots.push(code.clone()) }
@@ -26,9 +31,12 @@ pub fn sources(code: str, made: Vec<str>, bundled: Vec<str> = []) -> Vec<Source>
         if !clean.is_empty() && !roots.contains(clean) { roots.push(clean.clone()) }
     }
     for root in roots {
-        if docgen.collection_at(root) is .Some(c) { add_collection(c, mut seen, mut out) }
-        for c in docgen.collections_below(root) { add_collection(c, mut seen, mut out) }
+        let found = docgen.collections_below(root)
+        for c in found { if is_of_blood(root, c.path) { add_collection(c, mut seen, mut out) } }
+        if docgen.collection_at(root) is .Some(c) { add_collection(c, mut seen, mut others) }
+        for c in found { if !is_of_blood(root, c.path) { add_collection(c, mut seen, mut others) } }
     }
+    for s in others { out.push(s.clone()) }
     for m in made { ebooks_in(m, 0, mut out) }
     out
 }

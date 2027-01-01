@@ -136,9 +136,9 @@ test "HTML that is not tidy is still read" {
 
 test "sources discovers bundled collections and deduplicates against code root" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/code/nav/docs/nav_manual")?
-        std.sys.write_text("/code/nav/docs/.collection_docs", "blood_navigator\n")?
-        std.sys.write_text("/code/nav/docs/nav_manual/01_intro.md", "# Navigator\n")?
+        std.sys.Fs.make_dir_all("/code/blood_nav/docs/nav_manual")?
+        std.sys.write_text("/code/blood_nav/docs/.collection_docs", "blood_navigator\n")?
+        std.sys.write_text("/code/blood_nav/docs/nav_manual/01_intro.md", "# Navigator\n")?
 
         std.sys.Fs.make_dir_all("/share/books/blood_navigator/nav_manual")?
         std.sys.Fs.make_dir_all("/share/books/blood_office/office_manual")?
@@ -150,7 +150,7 @@ test "sources discovers bundled collections and deduplicates against code root" 
         // Both code and bundled present: code takes precedence and duplicate is skipped
         let both = sources("/code", [], ["/share/books", "/share/books"])
         assert both.len() == 2
-        assert both[0].group == "blood_navigator" && both[0].path == "/code/nav/docs/nav_manual"
+        assert both[0].group == "blood_navigator" && both[0].path == "/code/blood_nav/docs/nav_manual"
         assert both[1].group == "blood_office" && both[1].path == "/share/books/blood_office/office_manual"
 
         // Virgin user without /code: bundled books still appear cleanly
@@ -158,5 +158,18 @@ test "sources discovers bundled collections and deduplicates against code root" 
         assert virgin.len() == 2
         assert virgin[0].group == "blood_navigator" && virgin[0].path == "/share/books/blood_navigator/nav_manual"
         assert virgin[1].group == "blood_office" && virgin[1].path == "/share/books/blood_office/office_manual"
+    }
+}
+
+test "the books of Blood repos are first, and win from one of the same name" {
+    provide { std.sys.MemFs } {
+        for (repo, collection, book) in [("amicus", "amicus", "a_manual"), ("archive", "blood_nav", "nav_manual"), ("blood_nav", "blood_nav", "nav_manual"), ("zoo", "zoo", "z_manual")] {
+            std.sys.Fs.make_dir_all("/code/$repo/docs/$book")?
+            std.sys.write_text("/code/$repo/docs/.collection_docs", "$collection\n")?
+            std.sys.write_text("/code/$repo/docs/$book/01_intro.md", "# Intro\n")?
+        }
+        let paths: Vec<str> = [s.path.clone() for s in sources("/code", [])]
+        let wanted: Vec<str> = ["/code/blood_nav/docs/nav_manual", "/code/amicus/docs/a_manual", "/code/zoo/docs/z_manual"]
+        assert paths == wanted
     }
 }
