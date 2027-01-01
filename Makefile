@@ -82,6 +82,7 @@ lint: ## What the linter says of our own code
 	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "/gen/" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
 
 check: ## Types, and the unit tests. What must be good before a push
+	@scripts/setup.sh . quiet
 	@$(BLOOD) --all-errors check
 	@$(MAKE) --no-print-directory test
 
