@@ -46,4 +46,4 @@ scripts/new_window.sh FOLDER NAME      # a new program with a window
 
 [What is in it](docs/blood_lib_manual/01_what_is_in_it.md) · [use a library](docs/blood_lib_manual/02_use_a_library.md) · [which version](docs/blood_lib_manual/03_which_version.md) · [change or add one](docs/blood_lib_manual/04_change_a_library.md) · [the command line](docs/blood_lib_manual/05_the_command_line.md) · [RPC, store, macros](docs/blood_lib_manual/06_rpc_store_and_macros.md) · [windows](docs/blood_lib_manual/07_a_window_that_can_be_tested.md) · [pages, fonts, zstd](docs/blood_lib_manual/08_pages_and_compression.md) · [install](docs/blood_lib_manual/09_install.md)
 
-`make help` shows the rest. This is research: no Hero runs on it.
+`make help` shows the rest. Our apps are made with these libraries. They can change at any time. Blood itself is at 0.0.29, before its first real release.

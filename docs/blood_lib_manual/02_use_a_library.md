@@ -17,7 +17,7 @@ For a service, the skill `blood_service` has a template that does the same.
 ## A repo that is there already
 
 1. Copy `blood_lib/scripts/lib.mk` to the root of the repo.
-2. Name the libraries in `workspace.blood`, **also those that they need themselves** (last column in the first page):
+2. Name the libraries in `workspace.blood`, **also those that they need themselves** (last column of [the list](01_what_is_in_it.md#all-libraries)):
 
    ```blood
    Workspace {
