@@ -1,0 +1,55 @@
+namespace hero_link
+
+/// The network in these tests: what goes out is answered by [[answer]] in this program itself.
+priv layer Loop(lines: std.sync.Mutex<Lines>, lost: std.sync.Mutex<u64>): Out needs { Door, std.sys.Random, std.sys.Clock } {
+    fn me() -> str { ME.clone() }
+    fn send(key: str, frame: Vec<u8>, secs: u64) -> Vec<u8> fails { NoAnswer } {
+        let gone = lost.with { mut n => if n > 0 { n -= 1; true } else { false } }
+        let out: Option<Vec<u8>> = .None
+        if key == THERE { out = provide { Echo } { answer(ME, offered(), frame) } }
+        // It was done there, and only its answer is lost.
+        if gone { fail NoAnswer { why: "lost" } }
+        out ?? fail NoAnswer { why: "nothing came" }
+    }
+    fn lines(f: (mut Lines) -> ()) { lines.with { mut l => f(mut l) } }
+}
+priv const THERE: str = "cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33cc33"
+
+priv fn looped(part: u64) needs { std.sys.Random, std.sys.Clock } fails { rpcbin.Malformed } {
+    let keys: Map<str, rpcbin.SessionInfo> = Map.new()
+    let _ = keys.insert(ME.clone(), rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, router_key: .Some(ME.clone()), ends_at: rpcbin.Time { secs: 0 } })
+    let (k, g, l, n) = (std.sync.Mutex.new(keys), std.sync.Mutex.new(Guests {}), std.sync.Mutex.new(no_lines()), std.sync.Mutex.new(0u64))
+    defer { let _ = std.sync.Mutex.into_inner(move k); let _ = std.sync.Mutex.into_inner(move g); let _ = std.sync.Mutex.into_inner(move l); let _ = std.sync.Mutex.into_inner(move n) }
+    with_loop(part, k, g, l, n)?
+}
+priv fn with_loop(part: u64, k: std.sync.Mutex<Map<str, rpcbin.SessionInfo>>, g: std.sync.Mutex<Guests>, l: std.sync.Mutex<Lines>, n: std.sync.Mutex<u64>) needs { std.sys.Random, std.sys.Clock } fails { rpcbin.Malformed } {
+    provide { Door.Listed(k, g) } { provide { Loop(l, n) } {
+        if part == 0 {
+            assert call(THERE, "echo", id_of(1), [1, 2], 5).result == [2u8, 3].to_vec()
+            assert call(THERE, "echo", id_of(1), [3], 5).result == [4u8].to_vec()
+            // The error of a method comes as it is.
+            let no = call(THERE, "echo", id_of(2), [], 5)
+            assert no.status == 4 && rpcbin.unpack<rpcbin.ErrorBody>(no.result)?.text == "no, aa11"
+            assert call(THERE, "other", id_of(1), [], 5).status == 14
+            assert call("x", "echo", id_of(1), [], 5).status == 2
+            // It started again there and knows our session no more: another is opened, and the call is made.
+            g.with { mut x => x = Guests {} }
+            assert call(THERE, "echo", id_of(1), [7], 5).result == [8u8].to_vec()
+            // Nobody there, and then it is not asked for a moment.
+            let far = "d".repeat(64)
+            assert call(far, "echo", id_of(1), [], 5).status == 8 && call(far, "echo", id_of(1), [], 5).status == 8
+            // No answer to a call: it may have been done, so it does not go again by itself.
+            n.with { mut x => x = 1 }
+            assert call(THERE, "echo", id_of(1), [7], 5).status == 9 && call(THERE, "echo", id_of(1), [7], 5).status == 0
+        } else {
+            let large: Vec<u8> = Vec.filled(rpcbin.MAX_CALL + 5, 1u8)
+            let r = call(THERE, "echo", id_of(1), large, 5)
+            assert r.status == 0 && r.result.len() == large.len() && r.result[large.len() - 1] == 2
+            // A piece whose answer is lost goes again.
+            n.with { mut x => x = 2 }
+            assert call(THERE, "echo", id_of(1), large, 5).result.len() == large.len()
+        }
+    } }
+}
+test "a call goes out and its answer comes back, also after the other one started again" { provide { std.sys.Random.Live, std.sys.Clock.Live } { looped(0)? } }
+test "a large call goes in pieces" { provide { std.sys.Random.Live, std.sys.Clock.Live } { looped(1)? } }

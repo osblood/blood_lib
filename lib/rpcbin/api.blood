@@ -6,6 +6,7 @@
 /// | `T.Rpc.dispatch(index, who, params)` | unpack, call the service, pack |
 /// | `T.Rpc.follow(index, who, query)` | for a live stream: the topic its caller follows |
 /// | `layer T.Remote(peer)` | the same service, answered by the socket of a peer |
+/// | `layer T.Carried(peer)` | the same, and a [[Carrier]] brings the calls there: for a program that has more than one way out |
 namespace rpcbin
 
 /// One method of a service. `full` is `service/domain/method`.
@@ -47,8 +48,8 @@ pub struct Api.Attrs {
 @deriver(
     derive_api,
     attrs: Api.Attrs,
-    outputs: ["fn {T}.Rpc.methods", "fn {T}.Rpc.dispatch", "fn {T}.Rpc.follow", "layer {T}.Remote"],
-    uses: [Op, Follow, Query, narrow_param, no_params, no_stream, Method, Peer, SessionInfo, Fault, std.Vec, std.sys.Net, method0, method1, run0, run1, remote0, remote1, no_method, pack],
+    outputs: ["fn {T}.Rpc.methods", "fn {T}.Rpc.dispatch", "fn {T}.Rpc.follow", "layer {T}.Remote", "layer {T}.Carried"],
+    uses: [Op, Follow, Query, narrow_param, no_params, no_stream, Method, Peer, SessionInfo, Fault, std.Vec, std.sys.Net, Carrier, method0, method1, run0, run1, remote0, remote1, carried0, carried1, no_method, pack],
 )
 pub trait Api {}
 
@@ -93,6 +94,14 @@ pub fn remote1<P: Wire, R: Wire>(peer: Peer, domain: str, name: str, param: str,
     ask<R>(peer, method1<P, R>(peer.service, domain, name, param, "", errors, 0, "").id, pack_param<P>(p))?
 }
 
+pub fn carried0<R: Wire>(peer: Peer, domain: str, name: str, errors: str) -> R needs { Carrier } fails { Fault } {
+    result_of<R>(peer, Carrier.carry(peer, method0<R>(peer.service, domain, name, "", errors, 0, "").id, [])?)?
+}
+
+pub fn carried1<P: Wire, R: Wire>(peer: Peer, domain: str, name: str, param: str, errors: str, p: P) -> R needs { Carrier } fails { Fault } {
+    result_of<R>(peer, Carrier.carry(peer, method1<P, R>(peer.service, domain, name, param, "", errors, 0, "").id, pack_param<P>(p))?)?
+}
+
 priv fn str_ty(mut b: std.meta.Builder) -> std.meta.Ty { std.meta.push_ty(mut b, std.meta.TyNode.Str) }
 
 priv fn param_of(name: str, ty: std.meta.Ty, convention: std.meta.Convention) -> std.meta.ParamSig {
@@ -114,12 +123,15 @@ pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     let who_def = std.meta.declared_use(s, "rpcbin.SessionInfo")?
     let vec_def = std.meta.declared_use(s, "std.Vec")?
     let net = std.meta.declared_use(s, "std.sys.Net")?
+    let carrier = std.meta.declared_use(s, "rpcbin.Carrier")?
     let method0 = std.meta.declared_use(s, "rpcbin.method0")?
     let method1 = std.meta.declared_use(s, "rpcbin.method1")?
     let run0 = std.meta.declared_use(s, "rpcbin.run0")?
     let run1 = std.meta.declared_use(s, "rpcbin.run1")?
     let remote0 = std.meta.declared_use(s, "rpcbin.remote0")?
     let remote1 = std.meta.declared_use(s, "rpcbin.remote1")?
+    let carried0 = std.meta.declared_use(s, "rpcbin.carried0")?
+    let carried1 = std.meta.declared_use(s, "rpcbin.carried1")?
     let no_method = std.meta.declared_use(s, "rpcbin.no_method")?
     let pack_def = std.meta.declared_use(s, "rpcbin.pack")?
     let op_def = std.meta.declared_use(s, "rpcbin.Op")?
@@ -141,6 +153,7 @@ pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     let who_ty = std.meta.named_ty(mut b, who_def)
     let peer_ty = std.meta.named_ty(mut b, peer_def)
     let net_ty = std.meta.named_ty(mut b, net)
+    let carrier_ty = std.meta.named_ty(mut b, carrier)
     let target_ty = std.meta.named_ty(mut b, s.target)
     let (p0, p1, p2) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1), std.meta.param(mut b, 2))
     let peer = std.meta.local(mut b, "peer")
@@ -148,6 +161,7 @@ pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     let rows: Vec<std.meta.Expr> = []
     let arms: Vec<std.meta.MatchArm> = []
     let remotes: Vec<std.meta.ImplFn> = []
+    let carried: Vec<std.meta.ImplFn> = []
     for i in 0..ops.len() {
         let sig = ops[i].sig.clone()
         let name = sig.name.clone()
@@ -175,6 +189,7 @@ pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
             result = quote { $run0($p2)?; $pack_def::<$ret>($target.$name()?) }
             if is_stream { streams.push(std.meta.arm(mut b, key, quote { $no_params($p2)?; $target.$name()? })) }
             remotes.push(put_fn(name, quote { $remote0::<$ret>($peer, $domain, $name, $errors)? }))
+            carried.push(put_fn(name, quote { $carried0::<$ret>($peer, $domain, $name, $errors)? }))
         } else {
             let p = sig.params[0].clone()
             let pname = p.name.clone()
@@ -183,6 +198,7 @@ pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
             if is_stream { streams.push(std.meta.arm(mut b, key, quote { $target.$name($narrow_param::<$(p.ty)>($p2, $pname)?)? })) }
             let value = std.meta.local(mut b, p.name)
             remotes.push(put_fn(name, quote { $remote1::<$(p.ty), $ret>($peer, $domain, $name, $pname, $errors, $value)? }))
+            carried.push(put_fn(name, quote { $carried1::<$(p.ty), $ret>($peer, $domain, $name, $pname, $errors, $value)? }))
         }
         arms.push(std.meta.arm(mut b, key, result))
     }
@@ -213,6 +229,11 @@ pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
             name: "$short.Remote",
             params: [param_of("peer", peer_ty, .Read)],
             needs: [net_ty], ops: remotes,
+        },
+        std.meta.Item.Layer {
+            name: "$short.Carried",
+            params: [param_of("peer", peer_ty, .Read)],
+            needs: [carrier_ty], ops: carried,
         },
     ])
 }

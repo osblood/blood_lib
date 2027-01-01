@@ -117,7 +117,23 @@ priv fn unreadable(path: str, what: str) -> Fault { Fault { status: 9, code: -32
 pub fn ask<R: Wire>(peer: Peer, id: Vec<u8>, params: Vec<u8>) -> R needs { std.sys.Net } fails { Fault } {
     let m = call_head(KIND_CALL, peer.session, id)
     for b in params { m.push(b) }
-    let r = try { exchange(peer.path, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? }
+    result_of<R>(peer, try { exchange(peer.path, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? })?
+}
+
+/// Brings calls to a peer, in its session. `Carried` of a service goes by it: see [[Api]].
+pub shareable service Carrier { fn carry(peer: Peer, method: Vec<u8>, params: Vec<u8>) -> Reply fails { Fault } }
+
+/// By the socket of the peer, as `Remote` does.
+pub layer Carrier.Sockets: Carrier needs { std.sys.Net } {
+    fn carry(peer: Peer, method: Vec<u8>, params: Vec<u8>) -> Reply fails { Fault } {
+        let m = call_head(KIND_CALL, peer.session, method)
+        m.append_copy(params)
+        try { exchange(peer.path, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? }
+    }
+}
+
+/// What a method gave, or its error.
+pub fn result_of<R: Wire>(peer: Peer, move r: Reply) -> R fails { Fault } {
     if r.status != 0 { fail fault_of_reply(peer.path, r) }
     try { unpack<R>(r.result)? } catch { Malformed { what } => fail unreadable(peer.path, what) }
 }

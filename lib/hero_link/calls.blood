@@ -1,0 +1,118 @@
+/// The other direction of serve.blood: a program with a key of its own calls a service of another Hero itself, without a router.
+namespace hero_link
+
+/// They end a session that is not used; ours goes a little earlier.
+priv const LINE_IDLE_SECS: i64 = 1740
+priv const OPEN_SECS: u64 = 10
+/// Who did not answer is not asked again for so long.
+priv const SILENT_SECS: i64 = 5
+priv const PIECE_SECS: u64 = 45
+priv const PIECE_TRIES: u64 = 5
+
+priv struct Line { priv session: Vec<u8>, priv view_id: Vec<u8>, priv seq: u64, priv used: i64 }
+/// Our open sessions with others. In memory: after a new start they are opened again.
+pub struct Lines { priv all: Map<str, Line> = Map.new(), priv silent: Map<str, (i64, str)> = Map.new() }
+pub fn no_lines() -> Lines { Lines {} }
+
+/// Why a message has no answer. It may have been done all the same.
+pub struct NoAnswer { pub why: str }
+
+/// The way to other Heroes: one message there, and its answer.
+pub shareable service Out {
+    /// Our key as 64 small hex digits, or "" while there is no network.
+    fn me() -> str
+    fn send(key: str, frame: Vec<u8>, secs: u64) -> Vec<u8> fails { NoAnswer }
+    fn lines(f: (mut Lines) -> ())
+}
+
+priv fn own_fault(status: u8, text: str) -> rpcbin.Reply { refusal(status, text) }
+priv fn mark_of(key: str, name: str) -> str { "$key/$name" }
+
+/// The session and its next number. Two calls never have the same one.
+priv fn next_line(mark: str) -> Option<Line> needs { Out, std.sys.Clock } {
+    let at = seconds()
+    let out: Option<Line> = .None
+    Out.lines() { mut l =>
+        for k in [k.clone() for (k, x) in l.all.entries() if at - x.used >= LINE_IDLE_SECS] { let _ = l.all.remove(k) }
+        let _ = l.all.modify(mark) { mut x => out = .Some(Line { session: x.session.clone(), view_id: x.view_id.clone(), seq: x.seq, used: at }); x.seq += 1; x.used = at }
+    }
+    out
+}
+
+/// The session that is open there, or a new one. `Err`: nothing was done.
+priv fn line_to(key: str, name: str) -> Result<Line, rpcbin.Reply> needs { Out, std.sys.Clock } {
+    let mark = mark_of(key, name)
+    if next_line(mark) is .Some(l) { return .Ok(l) }
+    let at = seconds()
+    let quiet: Option<str> = .None
+    Out.lines() { mut l => if l.silent.get_view(key) is .Some(s) { if at - s.0 < SILENT_SECS { quiet = .Some(s.1.clone()) } } }
+    if quiet is .Some(why) { return .Err(own_fault(8, why)) }
+    let me = Out.me()
+    if me.is_empty() { return .Err(own_fault(8, "the network of this program is off")) }
+    let said = Out.send(key, put_opening(Opening { peer_router_key: me, services: [name.clone()] }), OPEN_SECS) catch { NoAnswer { why } => {
+        let text = "${key[0..8]}: $why. Is this key on its list?"
+        Out.lines() { mut l => let _ = l.silent.insert(key.clone(), (at, text.clone())) }
+        return .Err(own_fault(8, text))
+    } }
+    let o = get_opened(said) catch { Damaged { what } => return .Err(own_fault(2, "${key[0..8]} answers something else: $what")) }
+    if o.refused is .Some(why) { return .Err(own_fault(4, "${key[0..8]}: $why")) }
+    let there = false
+    for e in o.entries { if e.r#service == name { there = true } }
+    if !there { return .Err(own_fault(14, "${key[0..8]} does not offer $name to us")) }
+    Out.lines() { mut l =>
+        let _ = l.silent.remove(key)
+        let _ = l.all.insert(mark.clone(), Line { session: o.session_id.bytes.clone(), view_id: o.view_id.bytes.clone(), seq: 2, used: at })
+    }
+    .Ok(Line { session: o.session_id.bytes.clone(), view_id: o.view_id.bytes.clone(), seq: 1, used: at })
+}
+
+priv fn one_way(key: str, l: Line, method: Vec<u8>, params: Vec<u8>, secs: u64) -> rpcbin.Reply needs { Out } fails { NoAnswer } {
+    let id = CallId { session: l.session.clone(), method: method.clone(), seq: l.seq }
+    let got = Out.send(key, put_call(Call { id: id.clone(), params: params.clone() }, l.view_id), secs)?
+    get_reply(got, l.view_id, id) catch { Damaged { what } => {
+        // They do not have the view of a session that they do not know.
+        if (try get_reply(got, no_view(), id)) is .Ok(r) { if r.status == 5 { return r } }
+        own_fault(2, "the answer of ${key[0..8]} cannot be read: $what")
+    } }
+}
+
+/// A call that is too large for one message. A piece whose answer is lost goes again; the last one makes the call, and goes once.
+priv fn by_pieces(key: str, mark: str, first: Line, method: Vec<u8>, params: Vec<u8>, secs: u64) -> rpcbin.Reply needs { Out, std.sys.Random, std.sys.Clock } fails { NoAnswer } {
+    if params.len() > rpcbin.MAX_LOCAL_CALL { return own_fault(2, too_large(params.len(), rpcbin.MAX_LOCAL_CALL)) }
+    let id = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => return own_fault(2, "this machine gives no random numbers") }
+    let l = Line { session: first.session.clone(), view_id: first.view_id.clone(), seq: first.seq, used: first.used }
+    let at: u64 = 0
+    loop {
+        let end = std.num.min(at + PIECE_SIZE, params.len())
+        let bytes = put_piece(Piece { id: id.clone(), method: method.clone(), size: params.len(), at, data: params[at..end].to_vec() })
+        if at == params.len() { return one_way(key, l, piece_id(), bytes, secs)? }
+        let tries: u64 = 1
+        let r = loop {
+            break one_way(key, l, piece_id(), bytes, PIECE_SECS) catch { NoAnswer { why } => {
+                // The call was not made: its last message did not go.
+                if tries >= PIECE_TRIES { return own_fault(2, "the connection was lost while this was sent: $why") }
+                tries += 1
+                continue
+            } }
+        }
+        if r.status != 0 { return r }
+        at = end
+        let .Some(next) = next_line(mark) else { return empty(5) }
+        if next.session != l.session { return empty(5) }
+        l = next
+    }
+}
+
+/// Calls a method of `service` at the Hero with this key, and waits at most so long for its answer.
+pub fn call(key: str, name: str, method: Vec<u8>, params: Vec<u8>, secs: u64) -> rpcbin.Reply needs { Out, std.sys.Random, std.sys.Clock } {
+    if key.len() != 64 { return own_fault(2, "\"$key\" is no key") }
+    let mark = mark_of(key, name)
+    // A session that ended over there gives one more try: they say so before they do anything.
+    for _ in 0..2 {
+        let l = match line_to(key, name) { .Ok(l) => l, .Err(r) => return r }
+        let r = try { if params.len() > rpcbin.MAX_CALL { by_pieces(key, mark, l, method, params, secs)? } else { one_way(key, l, method, params, secs)? } } catch { NoAnswer { why } => own_fault(9, "${key[0..8]}: $why") }
+        if r.status != 5 { return if r.status != 0 && r.result.is_empty() { own_fault(r.status, "refused with status ${r.status}") } else { r } }
+        Out.lines() { mut b => let same = if b.all.get_view(mark) is .Some(x) { x.session == l.session } else { false }; if same { let _ = b.all.remove(mark) } }
+    }
+    own_fault(5, "${key[0..8]} ended the session twice")
+}

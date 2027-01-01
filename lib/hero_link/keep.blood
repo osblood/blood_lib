@@ -1,0 +1,52 @@
+/// What a program with a key of its own keeps on the disk: files that only its owner may read.
+namespace hero_link
+
+pub struct NotKept { pub text: str }
+
+/// Writes such a file. It is never there half, and never open to others.
+pub fn keep_private(file: str, text: str) needs { std.sys.Fs } fails { NotKept } {
+    let new = "$file.new"
+    std.sys.Fs.remove(new) ?? ()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o600) catch { std.sys.IoError { kind, .. } => fail NotKept { text: "$new: $kind" } }
+    let wrote = try { std.sys.Fs.write_all(fd, std.bytes.of_str(text))?; std.sys.Fs.sync(fd, .Ordered)? }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .Err(e) { fail NotKept { text: "${e.path}: ${e.kind}" } }
+    std.sys.Fs.rename(new, file) catch { e => fail NotKept { text: "${e.path}: ${e.kind}" } }
+}
+
+/// The secret key in this file. It is made once: with another one the program would be another one to everybody.
+pub fn seed_in(file: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { NotKept } {
+    if !(std.sys.Fs.exists(file) catch { e => fail NotKept { text: "${e.path}: ${e.kind}" } }) {
+        let k = std.sys.Random.bytes(32) catch { _ => fail NotKept { text: "this machine gives no random numbers" } }
+        keep_private(file, std.enc.hex_str(k.view_of()))?
+        return k
+    }
+    let text = std.sys.Fs.read_text(file) catch { _ => fail NotKept { text: "$file cannot be read" } }
+    let k = std.enc.hex_decode_vec(text.trim()) ?? []
+    if k.len() != 32 { fail NotKept { text: "$file is no key" } }
+    k
+}
+
+/// The session of the command line of a program on this machine: who can read the key owns the program.
+pub fn owner_session(name: str, seed: Vec<u8>) -> Vec<u8> {
+    let all = std.bytes.of_str("$name command line 1")
+    all.append_copy(seed)
+    std.hash.blake3(all)[0..16].to_vec()
+}
+/// Takes the same time wherever they differ.
+pub fn is_same(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    let d: u8 = 0
+    for i in 0..a.len() { d |= a[i] ^ b[i] }
+    d == 0
+}
+
+test "the key is made once, and a damaged one is not replaced" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let k = seed_in("/k")?
+        assert k.len() == 32 && seed_in("/k")? == k
+        keep_private("/k", "xx")?
+        assert (try seed_in("/k")) is .Err(_)
+        assert is_same(owner_session("a", k), owner_session("a", k)) && !is_same(owner_session("a", k), owner_session("b", k))
+    }
+}
