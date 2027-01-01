@@ -15,12 +15,15 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODE = os.path.dirname(LIB)
 FILE = LIB + "/target/test_shade.env"
 WINDOWS = {n: (r, p, []) for r, p, n in [(r, p, p) for r, p in [
-    ("business", "hbiz_ui"), ("planner", "hplanner_ui"), ("code", "hcode_ui"), ("foundry", "hfoundry_ui"), ("lab", "hlab_ui"),
+    ("business", "hbiz_ui"), ("planner", "hplanner_ui"), ("code", "hcode_ui"),
     ("communicator", "hmail"), ("communicator", "hchat"), ("communicator", "hcal"), ("communicator", "hcontacts"),
     ("cad", "hcad_ui"), ("film", "hfilm_ui"), ("photo", "hphoto_ui"), ("vector", "hvector_ui"), ("video_director", "hvideo_ui"),
     ("music", "hmusic_ui"), ("freeflow", "hfreeflow_ui"), ("voice", "hvoice_ui"),
     ("whiteboard", "hboard_ui"), ("office", "hoffice"), ("navigator", "hnav")]]}
 WINDOWS["hnav_happ"] = ("navigator", "hnav", ["--app", CODE + "/hero_reflex/services/hero_reflex/happs2/reflex", "--page", "map"])
+# The apps whose window is a happ that hnav draws: REPO/services/SERVICE/happs2/HAPP
+for p in ["blood_foundry/services/blood_foundry/happs2/foundry", "blood_lab/services/blood_lab/happs2/lab"]:
+    WINDOWS[os.path.basename(p) + "_happ"] = ("navigator", "hnav", ["--app", f"{CODE}/{p}"])
 FIRST, SECOND = ("hcontacts", "Light"), ("hnav_happ", "Dark mode")  # the button that is pressed: to light, and back
 
 a = argparse.ArgumentParser()
