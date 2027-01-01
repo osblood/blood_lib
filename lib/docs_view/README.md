@@ -21,7 +21,7 @@ Reading a book takes time, so it is done beside the window. After `on`, `reader.
 
 **Full width** lets the page take all the room, without the contents. `reader.is_wide()` says so: a program can then take away what it has around the reader.
 
-**Books of `lhumina_code` and `geomind_code` are not on the shelf** until somebody presses *Show them*. `reader.quiet` has those names.
+**Only books of `blood_code` are on the shelf**, and those that came with the program. The others come when somebody presses *Show them*; until then they are also not under *Continue reading* and *Bookmarks*. `reader.only` has the names.
 
 **Bookmarks and progress** are in one JSON file, `Places.memory`. `$PATH_VAR/docs_view/reading.json` is the one that all readers of a person share; `serve` adds each change to it. When the window closes, call `reader.keep()` and send the last `Keep` before you close the channel, so that the exact place is kept.
 

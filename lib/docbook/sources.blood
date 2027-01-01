@@ -2,7 +2,8 @@
 namespace docbook
 
 /// A book that can be opened. `group` is its collection, or the folder in which its file is. `owner` is the organization on
-/// the Forge that its repo comes from, such as `blood_code`; empty when Git does not say.
+/// the Forge that its repo comes from, such as `blood_code`. When Git does not say, it is the folder in `code` that the book
+/// is in; empty for a book of Blood, and for one that came with the program.
 pub struct Source { pub name: str, pub group: str, pub path: str, pub packed: bool = false, pub owner: str = "" }
 
 /// The owner in the address of a repo: `https://forge/blood_code/blood_lib.git` and `git@forge:blood_code/blood_lib.git`.
@@ -11,12 +12,22 @@ pub fn owner_of(origin: str) -> str {
     if parts.len() < 3 { "" } else { parts[parts.len() - 2].clone() }
 }
 
-priv fn add_collection(c: docgen.Collection, mut seen: Vec<str>, mut out: Vec<Source>) needs { std.sys.Fs } {
+/// The owner of what is at `path`, where Git knows none: its first folder below `code`.
+priv fn folder_in(code: str, path: str) -> str {
+    if code.is_empty() || !path.starts_with("$code/") || is_of_blood(code, path) { return "" }
+    let below = path[code.len() + 1..].clone()
+    let parts: Vec<str> = [p.clone() for p in below.split("/")]
+    parts[0].clone()
+}
+
+priv fn add_collection(c: docgen.Collection, code: str, mut seen: Vec<str>, mut out: Vec<Source>) needs { std.sys.Fs } {
+    let owner = owner_of(c.repo.origin)
+    if owner.is_empty() { owner = folder_in(code, c.path) }
     for b in docgen.books_in(c.path) catch { docgen.Trouble { .. } => [] } {
         let key = "${std.text.lower(c.name)}/${std.text.lower(b.name)}"
         if !seen.contains(key) {
             seen.push(key)
-            out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone(), owner: owner_of(c.repo.origin) })
+            out.push(Source { name: b.name.clone(), group: c.name.clone(), path: b.path.clone(), owner: owner.clone() })
         }
     }
 }
@@ -39,9 +50,9 @@ pub fn sources(code: str, made: Vec<str>, bundled: Vec<str> = []) -> Vec<Source>
     }
     for root in roots {
         let found = docgen.collections_below(root)
-        for c in found { if is_of_blood(root, c.path) { add_collection(c, mut seen, mut out) } }
-        if docgen.collection_at(root) is .Some(c) { add_collection(c, mut seen, mut others) }
-        for c in found { if !is_of_blood(root, c.path) { add_collection(c, mut seen, mut others) } }
+        for c in found { if is_of_blood(root, c.path) { add_collection(c, code, mut seen, mut out) } }
+        if docgen.collection_at(root) is .Some(c) { add_collection(c, code, mut seen, mut others) }
+        for c in found { if !is_of_blood(root, c.path) { add_collection(c, code, mut seen, mut others) } }
     }
     for s in others { out.push(s.clone()) }
     for m in made { ebooks_in(m, 0, mut out) }

@@ -179,6 +179,8 @@ test "a book knows the organization that its repo comes from" {
     assert owner_of("git@forge.ourworld.tf:lhumina_code/hero_proc.git") == "lhumina_code"
     assert owner_of("ssh://git@forge.ourworld.tf/geomind_code/my_fs") == "geomind_code"
     assert owner_of("") == "" && owner_of("/disk") == ""
+    // Without Git: the folder, but not for Blood, nor for what came with the program.
+    assert folder_in("/c", "/c/loose/docs/a") == "loose" && folder_in("/c", "/c/blood_x/docs") == "" && folder_in("/c", "/opt/share/books/a") == "" && folder_in("", "/a/b") == ""
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/code/hero_x/.git")?
         std.sys.write_text("/code/hero_x/.git/config", "[remote \"origin\"]\n\turl = https://forge/lhumina_code/hero_x.git\n")?

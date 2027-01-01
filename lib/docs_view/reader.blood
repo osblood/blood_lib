@@ -25,7 +25,7 @@ pub enum Event {
     Wide
     /// The open book in a window of its own.
     Window
-    /// Also the books of `quiet`, or not any more.
+    /// Also the books of other organizations, or not any more.
     All
     Dark
     Close
@@ -75,8 +75,9 @@ pub struct Reader {
     pub shelves: bool = true
     /// Whether the program can show a book in a window of its own: it then gets `Ask.Window`.
     pub windows: bool = false
-    /// The organizations whose books are not on the shelf, unless `everything`.
-    pub quiet: Vec<str> = ["lhumina_code", "geomind_code"]
+    /// The organizations whose books are on the shelf. Those of others only with `everything`. One without an owner,
+    /// such as one that came with the program, is always there.
+    pub only: Vec<str> = ["blood_code"]
     pub everything: bool = false
     /// Off while something else in the window has the keys, such as a dialog.
     pub keys: bool = true
@@ -122,7 +123,17 @@ priv fn window_buttons() -> f32 { if std.os.target() is .MacOs { 80.0 } else { 1
 /// Whether an open book has the full width. A program can then take away what it has around the reader.
 pub fn Reader.is_wide(r: Reader) -> bool { r.wide && r.book is .Some(_) }
 
-pub fn Reader.is_quiet(r: Reader, s: docbook.Source) -> bool { !r.everything && !s.owner.is_empty() && r.quiet.contains(s.owner) }
+pub fn Reader.is_quiet(r: Reader, s: docbook.Source) -> bool { !r.everything && r.is_other(s) }
+
+/// Whether it is of another organization than those of `only`.
+pub fn Reader.is_other(r: Reader, s: docbook.Source) -> bool { !s.owner.is_empty() && !r.only.contains(s.owner) }
+
+/// Whether what was read or marked at this path is shown above the books: not for a book that is not on the shelf, and not
+/// before we know. A book that was opened from elsewhere is on no shelf: it is shown.
+pub fn Reader.is_shown(r: Reader, path: str) -> bool {
+    let .Some(all) = r.shelf else { return false }
+    for s in all { if s.path == path { return !r.is_quiet(s) } } else { true }
+}
 /// How many books are on the shelf; nothing when nobody looked yet.
 pub fn Reader.on_shelf(r: Reader) -> Option<u64> {
     let .Some(all) = r.shelf else { return .None }

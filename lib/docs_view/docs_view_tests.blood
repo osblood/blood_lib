@@ -312,18 +312,20 @@ test "a book for a window of its own: the place is kept first" {
     assert r.asks[r.asks.len() - 2] is .Keep(_)
 }
 
-test "books of the quiet organizations are only on the shelf when asked for" {
+test "only books of Blood are on the shelf, the others when asked for" {
     let r = Reader.new(Skin.light())
     assert r.on_shelf() is .None
     r.heard(.Shelf([
         docbook.Source { name: "a", group: "a", path: "/a", owner: "blood_code" }
         docbook.Source { name: "b", group: "b", path: "/b", owner: "lhumina_code" }
-        docbook.Source { name: "c", group: "c", path: "/c", owner: "geomind_code" }
+        docbook.Source { name: "c", group: "c", path: "/c", owner: "ourworld" }
         docbook.Source { name: "d", group: "d", path: "/d" }
     ]))
     assert r.on_shelf() == .Some(2)
+    // What was read or marked in the others is not shown either. A book from elsewhere is.
+    assert r.is_shown("/a") && !r.is_shown("/b") && !r.is_shown("/c") && r.is_shown("/d") && r.is_shown("/elsewhere")
     r.on(.All)
-    assert r.on_shelf() == .Some(4)
+    assert r.on_shelf() == .Some(4) && r.is_shown("/b")
     r.on(.All)
     assert r.on_shelf() == .Some(2)
 }
