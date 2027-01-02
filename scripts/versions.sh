@@ -20,7 +20,7 @@ blood_for() {
     BLOOD_VERSION=$v BLOOD_COMMIT=$c BLOOD_INSTALLER=$i
 }
 # Where the UI parts for BLOOD_VERSION are, or go: they hold the source of `ui`, so each Blood has its own. In
-# ~/.local/blood-ui, or beside it when that one is for another version. build_window.py has the same rule.
+# ~/.local/blood-ui, or beside it when that one is for another version. hlab has the same rule.
 ui_home() {
     local plain=$HOME/.local/blood-ui
     if [ -n "${BLOOD_UI_HOME:-}" ]; then echo "$BLOOD_UI_HOME"

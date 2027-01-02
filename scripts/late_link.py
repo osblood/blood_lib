@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The C compiler for `build_window.py --late`: the program starts without the window libraries.
+"""The C compiler for `hlab window --late`: the program starts without the window libraries.
 
 The loader of Linux wants every library that a program is linked to before its first line runs. So a program with a window
 did not even answer `--version` on a server without them. This stands in for the linker step. It leaves those libraries out, and puts

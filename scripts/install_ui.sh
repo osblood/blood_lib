@@ -80,7 +80,7 @@ wgpu() {
     echo 'INPUT(-l:libwgpu_native.a -lm -ldl -lpthread -lgcc_s)' > "$new/wgpu/inside/libwgpu_native.so"
 }
 
-# The packages that `ui` is made of: build_window.py builds them together with the program.
+# The packages that `ui` is made of: hlab (window.blood) builds them together with the program.
 ui_source() {
     local from
     for from in "$HOME/hero/code/blood" ""; do

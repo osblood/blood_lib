@@ -46,7 +46,7 @@ build-mcp: ## blood-ui-mcp, which lets Claude see and use windows
 	@$(BLOOD) build ui_mcp.main -o target/blood-ui-mcp
 
 build-window: ## The example of a window that can be tested
-	@scripts/build_window.py ui_debug_example.main target/ui-debug-example
+	@scripts/hlab.sh window ui_debug_example.main target/ui-debug-example
 
 build-demo:
 	@mkdir -p target/bin

@@ -62,7 +62,7 @@ with Ui() as ui:
 
 ## Build it
 
-`scripts/build_window.py PACKAGE.main target/NAME`, called in the folder of your repo. On a Mac that is plain `blood build`. On Linux it uses the libraries that `make setup` installs, because Blood refuses headers that lie outside its own packages.
+`hlab window PACKAGE.main target/NAME`, called in the folder of your repo. On a Mac that is plain `blood build`. On Linux it uses the libraries that `make setup` installs, because Blood refuses headers that lie outside its own packages.
 
 Packages that a `package.blood` takes with `source: .Git` work too, such as BloodHeroUI (`hero`): they are cloned once into `target/window-VERSION/git`, at the tag, and must have the commit that `package.lock` names. Two builds in one repo at the same time do not work: they share that folder.
 
@@ -71,7 +71,7 @@ Packages that a `package.blood` takes with `source: .Git` work too, such as Bloo
 Linux wants all libraries of an app before it starts. So an app with a window does not even answer `--version` on a server that has no window libraries. Build it with `--late` when it has work to do there:
 
 ```bash
-build_window.py --late PACKAGE.main target/NAME
+hlab window --late PACKAGE.main target/NAME
 ```
 
 Such an app starts everywhere, and opens those libraries when it first draws. If one is missing then, it says which, and what to install. `blood_meet` is built this way: `hmeet --server` needs none of them. It works for Linux on Intel and AMD; on a Mac there is nothing to do.
