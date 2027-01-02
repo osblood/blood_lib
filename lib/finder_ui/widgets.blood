@@ -1,0 +1,85 @@
+/// Shared PoraUI Finder visual widgets (`finder_grid_tile`, `finder_status_bar`, `finder_menu_action`).
+/// Keeps `hfinder_ui` and any embedding Blood PoraUI app visually identical.
+namespace finder_ui
+
+/// Render one clean vertical Finder icon/picture grid tile (icon button above centered filename).
+pub fn grid_tile<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    full_name: str,
+    short_name: str,
+    is_dir: bool,
+    is_pictures: bool,
+    selected: bool,
+    tile_w: f32,
+    tile_h: f32,
+    t: poraui.theme.Theme,
+    move press: Msg,
+) {
+    let tile_style = v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 10.0 })
+    let sel_style = v.style(ui.Style { bg: .Some(poraui.ink(t.surface_secondary)), border: .Some(poraui.ink(t.accent)), border_w: 1.5, radius: 10.0 })
+    v.col(key, ui.Box {
+        style: if selected { sel_style } else { tile_style }
+        w: .Fixed(tile_w)
+        h: .Fixed(tile_h)
+        pad: ui.Insets.all(8.0)
+        gap: 6.0
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        poraui.button(
+            mut v,
+            "${key}_btn",
+            full_name,
+            t,
+            poraui.Button {
+                variant: if selected { .Secondary } else { .Ghost }
+                color: if selected { .Accent } else { .Default }
+                size: .Lg
+                radius: .Md
+                icon: .Some(if is_dir { .Folder } else if is_pictures { .Image } else { .List })
+                icon_only: true
+            },
+            move press,
+        )
+        poraui.text(mut v, "${key}_lbl", short_name, t, poraui.Text { size: 12.0 })
+    }
+}
+
+/// Render a left-aligned Finder context-menu action button.
+pub fn menu_action<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    enabled: bool,
+    t: poraui.theme.Theme,
+    move press: Msg,
+) {
+    v.row("${key}_row", ui.Box { w: .Fill, align: .Center, justify: .Start }) { mut v =>
+        poraui.button(
+            mut v,
+            key,
+            label,
+            t,
+            poraui.Button { variant: .Ghost, color: .Default, size: .Sm, radius: .Md, disabled: !enabled, full_width: false },
+            move press,
+        )
+    }
+}
+
+/// Render the standard Finder bottom status bar (`N items, M hidden · K selected`).
+pub fn status_bar<Msg>(mut v: ui.View<Msg>, left_text: str, hint: str, t: poraui.theme.Theme) {
+    let bar_style = v.style(ui.Style {
+        bg: .Some(poraui.ink(t.surface))
+        border: .Some(poraui.ink(t.border))
+        border_w: 1.0
+    })
+    v.row("statusline", ui.Box { style: bar_style, w: .Fill, h: .Fixed(28.0), pad: ui.Insets.xy(10.0, 2.0), gap: 8.0, align: .Center }) { mut v =>
+        v.row("status_left", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            poraui.text(mut v, "status_text", left_text, t, poraui.Text { muted: true, size: 12.0 })
+        }
+        if hint != "" {
+            poraui.text(mut v, "status_hint", hint, t, poraui.Text { muted: true, size: 12.0 })
+        }
+    }
+}

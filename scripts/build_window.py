@@ -74,8 +74,11 @@ def from_git(repo, stage, all_):
 def compiler(libraries, late):
     """`late`: see late_link.py."""
     clang = str(libraries / "bin/ui-clang")
-    if not late: return {"BLOOD_CC": clang}
-    return {"BLOOD_CC": str(Path(__file__).resolve().parent / "late_link.py"), "UI_CLANG": clang,
+    lib_path = ":".join([str(libraries / "wgpu/inside"), str(libraries / "wgpu/lib"), str(libraries / "root/usr/lib/x86_64-linux-gnu")])
+    prev = os.environ.get("LIBRARY_PATH", "")
+    full_lib = f"{lib_path}:{prev}" if prev else lib_path
+    if not late: return {"BLOOD_CC": clang, "LIBRARY_PATH": full_lib}
+    return {"BLOOD_CC": str(Path(__file__).resolve().parent / "late_link.py"), "UI_CLANG": clang, "LIBRARY_PATH": full_lib,
             "UI_LIBS": ":".join([str(libraries / "root/usr/lib/x86_64-linux-gnu"), "/usr/lib/x86_64-linux-gnu"])}
 
 
