@@ -1,0 +1,5 @@
+/// Shared Forgejo REST API client for Hero Blood services (`hfinder`, `hlab`, `hcode`) (#33).
+Package {
+    name: "forge_api"
+    deps: []
+}

@@ -1,0 +1,194 @@
+/// Shared Forgejo API client: orgs, repos, branches, recursive trees, raw files, commits, and multi-file batch commits (#33).
+namespace forge_api
+
+pub struct Config {
+    pub base_url: str = "https://forge.ourworld.tf/api/v1"
+    pub token: str = ""
+}
+
+@derive(std.Json)
+pub struct Org {
+    pub username: str = ""
+    pub full_name: str = ""
+    pub description: str = ""
+}
+
+@derive(std.Json)
+pub struct Repo {
+    pub name: str = ""
+    pub full_name: str = ""
+    pub description: str = ""
+    pub default_branch: str = "main"
+    pub private: bool = false
+}
+
+@derive(std.Json)
+pub struct BranchCommit {
+    pub id: str = ""
+}
+
+@derive(std.Json)
+pub struct Branch {
+    pub name: str = ""
+    pub protected: bool = false
+    pub commit: BranchCommit = BranchCommit {}
+}
+
+@derive(std.Json)
+pub struct TreeEntry {
+    pub path: str = ""
+    pub mode: str = ""
+    pub r#type: str = ""
+    pub size: u64 = 0
+    pub sha: str = ""
+}
+
+@derive(std.Json)
+pub struct TreeResponse {
+    pub sha: str = ""
+    pub tree: Vec<TreeEntry> = []
+    pub truncated: bool = false
+}
+
+@derive(std.Json)
+pub struct CommitUser {
+    pub name: str = ""
+    pub email: str = ""
+    pub date: str = ""
+}
+
+@derive(std.Json)
+pub struct CommitDetail {
+    pub message: str = ""
+    pub author: CommitUser = CommitUser {}
+}
+
+@derive(std.Json)
+pub struct CommitItem {
+    pub sha: str = ""
+    pub commit: CommitDetail = CommitDetail {}
+}
+
+@derive(std.Json)
+pub struct BatchFileOp {
+    pub operation: str
+    pub path: str
+    pub content: Option<str> = .None
+    pub sha: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct BatchCommitReq {
+    pub branch: str
+    pub message: str
+    pub files: Vec<BatchFileOp>
+}
+
+pub struct ApiError {
+    pub status: u16
+    pub message: str
+}
+
+priv fn http_request(cfg: Config, method: str, path: str, body: Option<str>) -> (u16, str) needs { std.sys.Process } fails { ApiError } {
+    let url = "${cfg.base_url}$path"
+    let args: Vec<str> = ["-sS", "-X", method.clone(), "-H", "Accept: application/json", "-w", "\n%{http_code}", "--max-time", "20"]
+    if cfg.token != "" {
+        args.push("-H")
+        args.push("Authorization: token ${cfg.token}")
+    }
+    if body is .Some(b) {
+        args.push("-H")
+        args.push("Content-Type: application/json")
+        args.push("-d")
+        args.push(b.clone())
+    }
+    args.push(url)
+    let out = std.sys.Process.run_status(std.sys.Command {
+        program: "curl"
+        args
+        cwd: ""
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 25_000_000_000
+    }) catch { _ => fail ApiError { status: 0, message: "curl failed to start" } }
+    if !(out.status is .Code(0)) {
+        fail ApiError { status: 0, message: "network error: ${out.stderr.trim()}" }
+    }
+    let raw = out.stdout
+    let split_idx = (try std.text.rfind(raw, "\n")).ok() ?? 0
+    let payload = if split_idx > 0 { raw[0..split_idx].clone() } else { "" }
+    let code_str = if split_idx + 1 < raw.len() { raw[split_idx + 1..raw.len()].trim() } else { "0" }
+    let status = ((try std.num.parse_u64(code_str)).ok() ?? 0).to_u16()
+    (status, payload)
+}
+
+pub fn list_orgs(cfg: Config) -> Vec<Org> needs { std.sys.Process } fails { ApiError } {
+    let (code, body) = http_request(cfg, "GET", "/orgs?limit=100", .None)?
+    if code != 200 { fail ApiError { status: code, message: "list_orgs HTTP $code" } }
+    std.json.decode<Vec<Org>>(body) catch { _ => fail ApiError { status: code, message: "invalid orgs json" } }
+}
+
+pub fn list_org_repos(cfg: Config, org: str) -> Vec<Repo> needs { std.sys.Process } fails { ApiError } {
+    let (code, body) = http_request(cfg, "GET", "/orgs/$org/repos?limit=100", .None)?
+    if code != 200 { fail ApiError { status: code, message: "list_org_repos HTTP $code" } }
+    std.json.decode<Vec<Repo>>(body) catch { _ => fail ApiError { status: code, message: "invalid repos json" } }
+}
+
+pub struct RepoRef {
+    pub owner: str
+    pub repo: str
+    pub branch: str = "development"
+}
+
+pub fn list_branches(cfg: Config, target: RepoRef) -> Vec<Branch> needs { std.sys.Process } fails { ApiError } {
+    let (code, body) = http_request(cfg, "GET", "/repos/${target.owner}/${target.repo}/branches?limit=100", .None)?
+    if code != 200 { fail ApiError { status: code, message: "list_branches HTTP $code" } }
+    std.json.decode<Vec<Branch>>(body) catch { _ => fail ApiError { status: code, message: "invalid branches json" } }
+}
+
+pub fn get_tree(cfg: Config, target: RepoRef) -> TreeResponse needs { std.sys.Process } fails { ApiError } {
+    let (code, body) = http_request(cfg, "GET", "/repos/${target.owner}/${target.repo}/git/trees/${target.branch}?recursive=true", .None)?
+    if code != 200 { fail ApiError { status: code, message: "get_tree HTTP $code" } }
+    std.json.decode<TreeResponse>(body) catch { _ => fail ApiError { status: code, message: "invalid tree json" } }
+}
+
+pub fn get_raw_file(cfg: Config, target: RepoRef, file_path: str) -> str needs { std.sys.Process } fails { ApiError } {
+    let (code, body) = http_request(cfg, "GET", "/repos/${target.owner}/${target.repo}/raw/$file_path?ref=${target.branch}", .None)?
+    if code != 200 { fail ApiError { status: code, message: "get_raw_file HTTP $code" } }
+    body
+}
+
+pub fn list_commits(cfg: Config, target: RepoRef, path: Option<str>) -> Vec<CommitItem> needs { std.sys.Process } fails { ApiError } {
+    let q = match path {
+        .Some(p) => "/repos/${target.owner}/${target.repo}/commits?sha=${target.branch}&path=$p&limit=50",
+        .None => "/repos/${target.owner}/${target.repo}/commits?sha=${target.branch}&limit=50",
+    }
+    let (code, body) = http_request(cfg, "GET", q, .None)?
+    if code != 200 { fail ApiError { status: code, message: "list_commits HTTP $code" } }
+    std.json.decode<Vec<CommitItem>>(body) catch { _ => fail ApiError { status: code, message: "invalid commits json" } }
+}
+
+/// Apply multiple file creates/updates/deletes in ONE single commit via Forgejo's batch contents API.
+pub fn batch_commit(cfg: Config, target: RepoRef, req: BatchCommitReq) -> str needs { std.sys.Process } fails { ApiError } {
+    let payload = std.json.encode(req)
+    let (code, body) = http_request(cfg, "POST", "/repos/${target.owner}/${target.repo}/contents", .Some(payload))?
+    if code < 200 || code >= 300 {
+        fail ApiError { status: code, message: "batch_commit HTTP $code: $body" }
+    }
+    body
+}
+
+test "forge_api reads branches, recursive tree, raw file, and commits from live Forge" {
+    provide { std.sys.Host } {
+        let cfg = Config {}
+        let target = RepoRef { owner: "blood_code", repo: "blood_finder", branch: "development" }
+        let branches = list_branches(cfg, target) catch { ApiError { .. } => return }
+        assert !branches.is_empty()
+        let tree = get_tree(cfg, target)?
+        assert !tree.tree.is_empty()
+        let raw = get_raw_file(cfg, target, "Makefile")?
+        assert raw.len() > 20
+        let commits = list_commits(cfg, target, .Some("Makefile"))?
+        assert !commits.is_empty()
+    }
+}
