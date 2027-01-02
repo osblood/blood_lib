@@ -164,3 +164,10 @@ test "an upload comes in any order, belongs to one, and is over after an hour" {
     assert d.tidy(200 + UPLOAD_SECS) == ["/work/u"]
     assert (try d.upload("u", "ana", 300)).is_err()
 }
+
+test "a lock counts as going on until it ends" {
+    let d = Desk.new()
+    assert d.going(100).is_empty()
+    let held = d.lock("l1", "d", "a.txt", 60, "me", 100)?
+    assert d.going(100).len() == 1 && d.going(held.ends_at).is_empty()
+}

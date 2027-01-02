@@ -28,6 +28,17 @@ pub struct Desk { priv locks: Map<str, Lock>, priv uploads: Map<str, Upload> }
 
 pub fn Desk.new() -> Desk { Desk { locks: Map.new(), uploads: Map.new() } }
 
+/// What a stop of the service would break, in words for `rpcbin.Resting.busy`.
+pub fn Desk.going(d: Desk, now: i64) -> Vec<str> {
+    let (locks, uploads) = (0u64, 0u64)
+    for (_k, l) in d.locks.entries() { if l.ends_at > now { locks += 1 } }
+    for (_k, u) in d.uploads.entries() { if u.ends_at > now { uploads += 1 } }
+    let out: Vec<str> = []
+    if locks > 0 { out.push(if locks == 1 { "1 file is locked" } else { "$locks files are locked" }) }
+    if uploads > 0 { out.push(if uploads == 1 { "1 upload is not finished" } else { "$uploads uploads are not finished" }) }
+    out
+}
+
 /// Forgets what is over, and gives the files of uploads that can go.
 pub fn Desk.tidy(mut d: Desk, now: i64) -> Vec<str> {
     d.locks.retain { _k, l => l.ends_at > now }
