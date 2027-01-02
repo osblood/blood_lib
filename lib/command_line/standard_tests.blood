@@ -121,3 +121,27 @@ test "the name after --debug" {
     assert command_line.debug_of(["x"], "me") is .None
     assert !command_line.is_name("a b") && !command_line.is_name("") && command_line.quoted("it's") == "'it'\\''s'"
 }
+
+/// hero_proc refuses service add with a real reason, and the service does not run.
+priv layer StartFails: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "screen" { return std.sys.Output { status: .Code(1), stderr: "", stdout: "" } }
+        if cmd.args.len() >= 2 && cmd.args[0] == "service" && cmd.args[1] == "list" {
+            return std.sys.Output { status: .Code(0), stderr: "", stdout: "[]" }
+        }
+        std.sys.Output { status: .Code(1), stderr: "busy in hero_proc\n", stdout: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { () }
+}
+
+test "start_and_wait reports the real start error when the service is not starting" {
+    provide { std.sys.Host } { provide { StartFails } {
+        let w = command_line.Work { name: "test_start_fails", line: "x", words: ["/bin/true"] }
+        let msg = try { command_line.start_and_wait(w, .HeroProc)?; "" } catch { command_line.Trouble { text } => text }
+        assert msg.contains("busy in hero_proc")
+    } }
+}

@@ -196,7 +196,11 @@ priv fn started(a: About, q: Asked) -> u8
 {
     if q.debug is .None && !a.serves { fail Trouble { text: "${a.name} is a window and has no server: use --start --debug" } }
     let w = work(a, q)?
-    if answers(q.name) is .Some(_) {
+    let dir = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/command_line"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let lock = std.sys.Fs.lock_path_within("$dir/${q.kept}.lock", std.time.millis((PATIENCE_MS + 5_000).to_i64()), .Exclusive) catch { std.sys.IoError { kind, .. } => fail Trouble { text: "cannot lock ${q.kept}: $kind" } }
+    defer std.sys.Fs.Lock.release(move lock)
+    if answers(q.name) is .Some(i) && i.ready {
         say("${q.kept} runs already${if find(place(q)) is .Some(k) && k.runs() { ", in ${k.by.name()}" } else { ", but not by --start" }}")
         return 0
     }
@@ -211,11 +215,16 @@ priv fn started(a: About, q: Asked) -> u8
 /// Starts it, and waits until it answers on its socket. When that fails, the reason has its log.
 /// One that is not started again when it fails is then also taken away.
 pub fn start_and_wait(w: Work, by: Keeper) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Trouble } {
-    let trouble = (try start(w, by)) is .Err(_)
+    let sock = if w.socket == "" { w.name.clone() } else { w.socket.clone() }
+    let start_err: Option<str> = match (try start(w, by)) { .Ok(_) => .None, .Err(Trouble { text }) => .Some(text) }
     let why = "ended before it answered"
     let n: u64 = 0
-    while !trouble {
-        if answers(if w.socket == "" { w.name.clone() } else { w.socket.clone() }) is .Some(i) && i.ready { return () }
+    while true {
+        if answers(sock) is .Some(i) && i.ready { return () }
+        if start_err is .Some(text) && !(find(w.name) is .Some(k) && (k.runs() || k.state == "starting")) {
+            why = if text == "" { "failed to start" } else { text.clone() }
+            break
+        }
         if n == PATIENCE_MS / 100 { why = "ran, but did not answer in ${PATIENCE_MS / 1000} seconds"; break }
         n += 1
         if n % 5 == 0 && !(find(w.name) is .Some(k) && (k.runs() || k.state == "starting")) { break }
