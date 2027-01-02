@@ -1,0 +1,8 @@
+/// `files`: open, save, list, and follow files by address through hfinder (or directly on local disk when no Hero runs).
+Package {
+    name: "files"
+    deps: [
+        Dep { name: "rpcbin", source: .Path { path: "../rpcbin" } }
+        Dep { name: "drive", source: .Path { path: "../drive" } }
+    ]
+}

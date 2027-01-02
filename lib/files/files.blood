@@ -1,0 +1,383 @@
+/// `files`: open, save, list, and follow files by address through `hfinder`.
+namespace files
+
+@derive(Copy, Eq)
+pub enum ErrKind {
+    NotFound
+    Forbidden
+    Conflict
+    Offline
+    NotSupported
+    Other
+}
+
+pub struct FileError {
+    pub kind: ErrKind
+    pub text: str
+    pub etag: Option<str> = .None
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Place {
+    pub vfs: str
+    pub path: str
+}
+
+/// An open file handle carrying its address, resolved place, current version (`etag`),
+/// bytes, and any unsaved bytes queued while offline.
+pub struct OpenFile {
+    pub address: str
+    pub place: Place
+    pub etag: str
+    pub bytes: Vec<u8>
+    pub writable: bool
+    pub local_fallback: bool = false
+    pub pending_bytes: Option<Vec<u8>> = .None
+}
+
+pub struct Entry {
+    pub name: str
+    pub dir: bool
+    pub size: u64
+    pub etag: str
+    pub modified_secs: i64
+    pub writable: bool
+}
+
+// --- Minimal wire types matching `hfinder` (`place` and `vfs` domains) ---
+
+@derive(rpcbin.Wire)
+priv struct VfsPath { priv vfs: str, priv path: str }
+
+@derive(rpcbin.Wire)
+priv struct DirListReq { priv vfs: str, priv path: str, priv after: Option<str> = .None }
+
+@derive(rpcbin.Wire)
+priv struct FileReadReq { priv vfs: str, priv path: str, priv etag: str, priv offset: u64, priv size: u32 }
+
+@derive(rpcbin.Wire)
+priv struct VfsCheck { priv etag: Option<str> = .None, priv absent: bool = false, priv lock: Option<str> = .None }
+
+@derive(rpcbin.Wire)
+priv struct FilePutReq { priv vfs: str, priv path: str, priv data: rpcbin.Bin, priv check: VfsCheck }
+
+@derive(rpcbin.Wire)
+priv struct VfsChangeReq { priv vfs: str, priv path: str, priv check: VfsCheck }
+
+@derive(rpcbin.Wire)
+priv struct UploadWriteReq { priv upload: str, priv offset: u64, priv data: rpcbin.Bin }
+
+@derive(rpcbin.Wire)
+priv struct UploadCommitReq { priv upload: str, priv size: u64 }
+
+@derive(rpcbin.Wire)
+priv struct VfsUpload { priv id: str, priv path: str, priv received: u64 = 0, priv ends_at: rpcbin.Time }
+
+@derive(rpcbin.Wire, Copy, Eq)
+priv enum VfsKind { File, Dir }
+
+@derive(rpcbin.Wire)
+priv struct VfsEntry {
+    priv name: str = ""
+    priv kind: VfsKind
+    priv size: u64 = 0
+    priv etag: str = ""
+    priv modified: rpcbin.Time
+    priv mime: Option<str> = .None
+    priv writable: bool = false
+}
+
+@derive(rpcbin.Wire)
+priv struct VfsEntries { priv items: Vec<VfsEntry> = [], priv next: Option<str> = .None }
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "place")
+priv shareable service PlaceClient {
+    @rpcbin.Op(errors: "error -32001 #0{\"error\"?:#1{\"message\":str,\"state\":enum[\"ok\", \"stopped\", \"signed_out\", \"unreachable\"],},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn place_find(address: str) -> Place fails { rpcbin.Fault }
+    @rpcbin.Op(result: "str")
+    fn place_watch(address: str) -> rpcbin.Follow fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "vfs")
+priv shareable service VfsClient {
+    @rpcbin.Op(errors: "error -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn dir_list(req: DirListReq) -> VfsEntries fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn entry_get(req: VfsPath) -> VfsEntry fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"etag\"?:str,\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn file_read(req: FileReadReq) -> rpcbin.Bin fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32005 #0{\"error\"?:#1{\"message\":str,},}\nerror -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"holder\":str,\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"etag\"?:str,\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn file_put(req: FilePutReq) -> VfsEntry fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32005 #0{\"error\"?:#1{\"message\":str,},}\nerror -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"holder\":str,\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"etag\"?:str,\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn upload_open(req: VfsChangeReq) -> VfsUpload fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn upload_write(req: UploadWriteReq) -> VfsUpload fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32004 #0{\"error\"?:#1{\"message\":str,},}\nerror -32003 #0{\"error\"?:#1{\"holder\":str,\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"etag\"?:str,\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn upload_commit(req: UploadCommitReq) -> VfsEntry fails { rpcbin.Fault }
+    @rpcbin.Op(errors: "error -32003 #0{\"error\"?:#1{\"holder\":str,\"message\":str,},}\nerror -32002 #0{\"error\"?:#1{\"etag\"?:str,\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn path_delete(req: VfsChangeReq) -> bool fails { rpcbin.Fault }
+}
+
+priv fn map_fault(f: rpcbin.Fault) -> FileError {
+    if f.status == 8 || f.status == 9 {
+        return FileError { kind: .Offline, text: f.text.clone() }
+    }
+    let kind: ErrKind = match f.code {
+        -32000 | -32004 => .NotFound,
+        -32001 | -32003 => .Forbidden,
+        -32002 => .Conflict,
+        -32005 | -32006 => .NotSupported,
+        _ => if f.text.lower().contains("another version") || f.text.lower().contains("there already") { .Conflict } else { .Other },
+    }
+    FileError { kind, text: f.text.clone() }
+}
+
+priv fn open_finder_peer() -> rpcbin.Peer needs { std.sys.Env, std.sys.Net } fails { FileError } {
+    let router = rpcbin.router()
+    let ask = rpcbin.LocalSession {
+        r#service: "hfinder"
+        clients: [rpcbin.ClientVersion { r#service: "hfinder", commit: rpcbin.Bin { bytes: [] } }]
+    }
+    let opened = try {
+        provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(ask)? }
+    } catch { f => fail map_fault(f) }
+    rpcbin.Peer { r#service: "hfinder", path: rpcbin.socket_of("hfinder"), session: opened.rpc_session.bytes }
+}
+
+priv fn close_finder_peer(peer: rpcbin.Peer) needs { std.sys.Env, std.sys.Net } {
+    let router = rpcbin.router()
+    let _ = provide { rpcbin.Sessions.Remote(router) } {
+        rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() }) ?? false
+    }
+}
+
+/// Expand `~/...` or `/...` for direct local fallback when no Hero is running.
+priv fn expand_local_path(address: str) -> Option<str> needs { std.sys.Env } {
+    let s = address.trim()
+    if s.starts_with("/") { return .Some(s.clone()) }
+    if s == "~" { return std.sys.Env.var("HOME") }
+    if s.starts_with("~/") {
+        if std.sys.Env.var("HOME") is .Some(h) { return .Some("$h/${s[2..]}") }
+    }
+    .None
+}
+
+priv fn local_etag(path: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(path)).ok() is .Some(st) {
+        return "${st.inode}-${st.len}-${st.modified.ns}-${st.changed.ns}"
+    }
+    ""
+}
+
+priv fn open_local_fallback(address: str) -> OpenFile needs { std.sys.Env, std.sys.Fs } fails { FileError } {
+    let .Some(full) = expand_local_path(address) else {
+        fail FileError { kind: .Offline, text: "hfinder is not running and '$address' is not a local path" }
+    }
+    let bytes = std.sys.Fs.read(full) catch {
+        e => fail FileError { kind: if e.kind is .NotFound { .NotFound } else { .Other }, text: "$full: ${e.kind}" }
+    }
+    OpenFile {
+        address: address.clone()
+        place: Place { vfs: "local/hfinder/disk:root", path: full.clone() }
+        etag: local_etag(full)
+        bytes
+        writable: true
+        local_fallback: true
+    }
+}
+
+/// Open any file by address (`~/Plans/a.md`, `local/hfoundry/default/a.md`, `berlin/hfinder/disk:home/a.md`).
+/// Falls back to direct local disk I/O for local paths when no Hero is running.
+pub fn open(address: str) -> OpenFile needs { std.sys.Env, std.sys.Fs, std.sys.Net } fails { FileError } {
+    let peer = try open_finder_peer()
+    match peer {
+        .Err(e) => {
+            if e.kind == .Offline { return open_local_fallback(address)? }
+            fail e
+        }
+        .Ok(p) => {
+            defer { close_finder_peer(p) }
+            let place = try {
+                provide { PlaceClient.Remote(p) } { PlaceClient.place_find(address)? }
+            } catch { f => {
+                let fe = map_fault(f)
+                if fe.kind == .Offline { return open_local_fallback(address)? }
+                fail fe
+            } }
+            let info = try {
+                provide { VfsClient.Remote(p) } { VfsClient.entry_get(VfsPath { vfs: place.vfs.clone(), path: place.path.clone() })? }
+            } catch { f => fail map_fault(f) }
+            let out: Vec<u8> = Vec.with_capacity(info.size)
+            let offset: u64 = 0
+            while offset < info.size {
+                let want: u32 = std.num.min(info.size - offset, drive.MOST_BYTES).to_u32()
+                let chunk = try {
+                    provide { VfsClient.Remote(p) } {
+                        VfsClient.file_read(FileReadReq { vfs: place.vfs.clone(), path: place.path.clone(), etag: info.etag.clone(), offset, size: want })?
+                    }
+                } catch { f => fail map_fault(f) }
+                if chunk.bytes.is_empty() { break }
+                for b in chunk.bytes { out.push(b) }
+                offset += chunk.bytes.len()
+            }
+            OpenFile {
+                address: address.clone()
+                place
+                etag: info.etag
+                bytes: out
+                writable: info.writable
+                local_fallback: false
+            }
+        }
+    }
+}
+
+priv fn put_via_peer(p: rpcbin.Peer, place: Place, bytes: Vec<u8>, check: VfsCheck) -> VfsEntry needs { std.sys.Net } fails { FileError } {
+    if bytes.len() <= drive.MOST_BYTES {
+        return try {
+            provide { VfsClient.Remote(p) } {
+                VfsClient.file_put(FilePutReq { vfs: place.vfs.clone(), path: place.path.clone(), data: rpcbin.Bin { bytes: bytes.clone() }, check: check.clone() })?
+            }
+        } catch { f => fail map_fault(f) }
+    }
+    let up = try {
+        provide { VfsClient.Remote(p) } {
+            VfsClient.upload_open(VfsChangeReq { vfs: place.vfs.clone(), path: place.path.clone(), check: check.clone() })?
+        }
+    } catch { f => fail map_fault(f) }
+    let off: u64 = 0
+    while off < bytes.len() {
+        let end = std.num.min(off + drive.MOST_BYTES, bytes.len())
+        let slice = bytes.slice(off, end)
+        let _ = try {
+            provide { VfsClient.Remote(p) } {
+                VfsClient.upload_write(UploadWriteReq { upload: up.id.clone(), offset: off, data: rpcbin.Bin { bytes: slice } })?
+            }
+        } catch { f => fail map_fault(f) }
+        off = end
+    }
+    try {
+        provide { VfsClient.Remote(p) } {
+            VfsClient.upload_commit(UploadCommitReq { upload: up.id.clone(), size: bytes.len() })?
+        }
+    } catch { f => fail map_fault(f) }
+}
+
+/// Create a new file at `address` (fails `.Conflict` if one already exists).
+pub fn create(address: str, bytes: Vec<u8>) -> OpenFile needs { std.sys.Env, std.sys.Fs, std.sys.Net } fails { FileError } {
+    let peer = try open_finder_peer()
+    match peer {
+        .Err(e) => {
+            if e.kind == .Offline {
+                let .Some(full) = expand_local_path(address) else { fail e }
+                if (try std.sys.Fs.exists(full)).ok() == .Some(true) {
+                    fail FileError { kind: .Conflict, text: "'$full' already exists" }
+                }
+                std.sys.Fs.write_atomic(full, bytes.view_of()) catch { io => fail FileError { kind: .Other, text: "$full: ${io.kind}" } }
+                return OpenFile { address: address.clone(), place: Place { vfs: "local/hfinder/disk:root", path: full.clone() }, etag: local_etag(full), bytes: bytes.clone(), writable: true, local_fallback: true }
+            }
+            fail e
+        }
+        .Ok(p) => {
+            defer { close_finder_peer(p) }
+            let place = try {
+                provide { PlaceClient.Remote(p) } { PlaceClient.place_find(address)? }
+            } catch { f => fail map_fault(f) }
+            let entry = put_via_peer(p, place, bytes, VfsCheck { absent: true })?
+            OpenFile { address: address.clone(), place, etag: entry.etag, bytes: bytes.clone(), writable: entry.writable, local_fallback: false }
+        }
+    }
+}
+
+/// Save changes to an open file whole-or-not-at-all, checking its `etag`.
+/// If offline, preserves `new_bytes` in `f.pending_bytes` so work is never lost.
+pub fn save(mut f: OpenFile, new_bytes: Vec<u8>) -> OpenFile needs { std.sys.Env, std.sys.Fs, std.sys.Net } fails { FileError } {
+    if f.local_fallback {
+        let cur_etag = local_etag(f.place.path)
+        if f.etag != "" && cur_etag != "" && cur_etag != f.etag {
+            fail FileError { kind: .Conflict, text: "'${f.address}' changed on disk", etag: .Some(cur_etag) }
+        }
+        std.sys.Fs.write_atomic(f.place.path, new_bytes.view_of()) catch { io => fail FileError { kind: .Other, text: "${f.place.path}: ${io.kind}" } }
+        f.etag = local_etag(f.place.path)
+        f.bytes = new_bytes.clone()
+        f.pending_bytes = .None
+        return f.clone()
+    }
+    let peer = try open_finder_peer()
+    match peer {
+        .Err(e) => {
+            if e.kind == .Offline { f.pending_bytes = .Some(new_bytes.clone()) }
+            fail e
+        }
+        .Ok(p) => {
+            defer { close_finder_peer(p) }
+            let res = try put_via_peer(p, f.place.clone(), new_bytes, VfsCheck { etag: .Some(f.etag.clone()) })
+            match res {
+                .Ok(entry) => {
+                    f.etag = entry.etag
+                    f.bytes = new_bytes.clone()
+                    f.pending_bytes = .None
+                    f.clone()
+                }
+                .Err(e) => {
+                    if e.kind == .Offline { f.pending_bytes = .Some(new_bytes.clone()) }
+                    fail e
+                }
+            }
+        }
+    }
+}
+
+/// Retry saving any pending offline edits on `f`.
+pub fn flush(mut f: OpenFile) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Net } fails { FileError } {
+    let .Some(pending) = f.pending_bytes.clone() else { return false }
+    let _ = save(mut f, pending)?
+    true
+}
+
+/// List all entries of a folder at `address`.
+pub fn list(address: str) -> Vec<Entry> needs { std.sys.Env, std.sys.Net } fails { FileError } {
+    let p = open_finder_peer()?
+    defer { close_finder_peer(p) }
+    let place = try {
+        provide { PlaceClient.Remote(p) } { PlaceClient.place_find(address)? }
+    } catch { f => fail map_fault(f) }
+    let out: Vec<Entry> = []
+    let after: Option<str> = .None
+    while true {
+        let page = try {
+            provide { VfsClient.Remote(p) } {
+                VfsClient.dir_list(DirListReq { vfs: place.vfs.clone(), path: place.path.clone(), after: after.clone() })?
+            }
+        } catch { f => fail map_fault(f) }
+        for e in page.items {
+            out.push(Entry { name: e.name.clone(), dir: e.kind == .Dir, size: e.size, etag: e.etag.clone(), modified_secs: e.modified.secs, writable: e.writable })
+        }
+        if page.next is .Some(nxt) { after = .Some(nxt) } else { break }
+    }
+    out
+}
+
+/// Delete a file or folder at `address`.
+pub fn delete(address: str) -> bool needs { std.sys.Env, std.sys.Net } fails { FileError } {
+    let p = open_finder_peer()?
+    defer { close_finder_peer(p) }
+    let place = try {
+        provide { PlaceClient.Remote(p) } { PlaceClient.place_find(address)? }
+    } catch { f => fail map_fault(f) }
+    try {
+        provide { VfsClient.Remote(p) } {
+            VfsClient.path_delete(VfsChangeReq { vfs: place.vfs.clone(), path: place.path.clone(), check: VfsCheck {} })?
+        }
+    } catch { f => fail map_fault(f) }
+}
+
+/// Follow live change events (`place.changed`, `place.gone`) for `address`.
+pub fn follow(address: str) -> rpcbin.Listening needs { std.sys.Env, std.sys.Net } fails { FileError } {
+    let p = open_finder_peer()?
+    let methods = PlaceClient.Rpc.methods("hfinder")
+    let watch_id = methods[1].id
+    try { rpcbin.listen(p, watch_id, [("address", address.clone())], "")? } catch { f => fail map_fault(f) }
+}

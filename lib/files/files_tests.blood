@@ -1,0 +1,71 @@
+namespace files
+
+test "local fallback opens, detects conflict, and saves atomically when no Hero runs" {
+    provide { std.sys.Env.Empty, std.sim.SimDisk(), std.sys.SimFs, std.sys.Net.Live } {
+        std.sys.Fs.make_dir_all("/tmp/test_files_local")?
+        let path = "/tmp/test_files_local/doc.txt"
+        let doc = create(path, std.bytes.of_str("v1"))?
+        assert doc.local_fallback
+        assert std.text.from_utf8_lossy(doc.bytes.view_of()) == "v1"
+
+        let opened = open(path)?
+        assert std.text.from_utf8_lossy(opened.bytes.view_of()) == "v1"
+
+        let saved = save(mut opened, std.bytes.of_str("v2"))?
+        assert std.text.from_utf8_lossy(saved.bytes.view_of()) == "v2"
+
+        // Stale handle must fail with .Conflict and not overwrite "v2".
+        let stale = try save(mut doc, std.bytes.of_str("clobber"))
+        match stale {
+            .Err(e) => assert e.kind == .Conflict,
+            .Ok(_) => assert false,
+        }
+        let check = open(path)?
+        assert std.text.from_utf8_lossy(check.bytes.view_of()) == "v2"
+    }
+}
+
+test "offline save queues pending_bytes without losing work" {
+    provide { std.sys.Env.Empty, std.sim.SimDisk(), std.sys.SimFs, std.sys.Net.Live } {
+        let doc = OpenFile {
+            address: "berlin/hfoundry/notes/a.md"
+            place: Place { vfs: "berlin/hfoundry/notes", path: "a.md" }
+            etag: "v1"
+            bytes: std.bytes.of_str("initial")
+            writable: true
+            local_fallback: false
+        }
+        let res = try save(mut doc, std.bytes.of_str("edited offline"))
+        match res {
+            .Err(e) => assert e.kind == .Offline,
+            .Ok(_) => assert false,
+        }
+        assert doc.pending_bytes == .Some(std.bytes.of_str("edited offline"))
+    }
+}
+
+/// The exact same 4 lines open, change, and save any address (disk, Foundry, or another Hero).
+priv fn round_trip_address(address: str) needs { std.sys.Env, std.sys.Fs, std.sys.Net } fails { FileError } {
+    let _ = try delete(address)
+    let _ = create(address, std.bytes.of_str("hello v1"))?
+    let doc = open(address)?
+    assert !doc.local_fallback
+    assert std.text.from_utf8_lossy(doc.bytes.view_of()) == "hello v1"
+    let saved = save(mut doc, std.bytes.of_str("hello v2"))?
+    assert std.text.from_utf8_lossy(saved.bytes.view_of()) == "hello v2"
+    let reread = open(address)?
+    assert std.text.from_utf8_lossy(reread.bytes.view_of()) == "hello v2"
+    let _ = delete(address)?
+}
+
+test "same code opens, changes and saves on this computer and in Foundry via hfinder" {
+    provide { std.sys.Host } {
+        // Only run live assertions when hfinder is running on this machine.
+        if (try std.sys.Fs.exists(rpcbin.socket_of("hfinder"))).ok() != .Some(true) { return }
+        round_trip_address("~/test_files_lib_10.txt")?
+        round_trip_address("local/hfoundry/default/test_files_lib_10.txt")?
+        if (try std.sys.Fs.exists(rpcbin.socket_of("test_hfinder_far"))).ok() == .Some(true) {
+            round_trip_address("test_hfinder_far/hfinder/disk:home/test_files_lib_10.txt")?
+        }
+    }
+}
