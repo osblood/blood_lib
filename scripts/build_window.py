@@ -77,8 +77,11 @@ def compiler(libraries, late):
     lib_path = ":".join([str(libraries / "wgpu/inside"), str(libraries / "wgpu/lib"), str(libraries / "root/usr/lib/x86_64-linux-gnu")])
     prev = os.environ.get("LIBRARY_PATH", "")
     full_lib = f"{lib_path}:{prev}" if prev else lib_path
-    if not late: return {"BLOOD_CC": clang, "LIBRARY_PATH": full_lib}
-    return {"BLOOD_CC": str(Path(__file__).resolve().parent / "late_link.py"), "UI_CLANG": clang, "LIBRARY_PATH": full_lib,
+    # Where lld is installed, Blood calls it itself and not the compiler. Then the paths in ui-clang are not in the program,
+    # and it does not find its libraries when it starts.
+    direct = {"BLOOD_DIRECT_LD": "0"}
+    if not late: return {**direct, "BLOOD_CC": clang, "LIBRARY_PATH": full_lib}
+    return {**direct, "BLOOD_CC": str(Path(__file__).resolve().parent / "late_link.py"), "UI_CLANG": clang, "LIBRARY_PATH": full_lib,
             "UI_LIBS": ":".join([str(libraries / "root/usr/lib/x86_64-linux-gnu"), "/usr/lib/x86_64-linux-gnu"])}
 
 
