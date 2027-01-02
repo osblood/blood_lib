@@ -1,6 +1,14 @@
 Workspace {
     toolchain: "0.0.29"
-    members: ["lib/*", "tools/ui_mcp", "examples/window", "integration_test/command_line", "integration_test/webrpc_site"]
+    // All of lib/ but finder_ui: that one needs the packages of poraui, which only the repos that use it have. `make check` says when another one is missing here.
+    members: [
+        "lib/builds", "lib/cel", "lib/command_line", "lib/docbook", "lib/docgen", "lib/docgen_assets",
+        "lib/docgen_live", "lib/docs_view", "lib/drive", "lib/files", "lib/flow_types", "lib/fonts",
+        "lib/forge_api", "lib/foundry_rows", "lib/hero_link", "lib/json_wire", "lib/mac_proc", "lib/machine",
+        "lib/openrpc", "lib/oschema", "lib/pdf_writer", "lib/rpcbin", "lib/store", "lib/ui_debug",
+        "lib/ui_debug_api", "lib/webrpc", "lib/zstd",
+        "tools/ui_mcp", "examples/window", "integration_test/command_line", "integration_test/webrpc_site",
+    ]
     grants: [
         Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] },
     ]
