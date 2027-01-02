@@ -37,16 +37,14 @@ pub fn master() -> str needs { std.sys.Env } {
     if said == "" { MASTER.clone() } else if said.ends_with("/") { said[0..said.len() - 1].clone() } else { said }
 }
 
-/// The repository of a program that runs as a service. `hero_reflex` and `hero_system_sal` are the Blood programs under
-/// the names that others ask for. Empty: we do not know it, and it is left alone.
-pub fn repo_of(program: str) -> str {
-    for (name, repo) in [
-        ("hproc", "blood_proc"), ("hrouter", "blood_router"), ("hreflex", "blood_reflex"), ("hero_reflex", "blood_reflex"), ("hsal", "blood_system_sal"),
-        ("hero_system_sal", "blood_system_sal"), ("hlab", "blood_lab"), ("hfoundry", "blood_foundry"), ("hoffice", "blood_office"), ("hbiz", "blood_business"),
-        ("hcommunicator", "blood_communicator"), ("hplanner", "blood_planner"), ("hcode", "blood_code"), ("hboard", "blood_whiteboard"), ("hpub", "blood_publisher"),
-        ("hdocs", "blood_doc_generator"), ("hagent", "blood_agent"), ("hbuildmaster", "blood_buildmaster"), ("hbuilder", "blood_builder"), ("hindex", "blood_indexer"),
-        ("hproxy", "blood_proxy"), ("hdb", "blood_db"), ("hembed", "blood_embedder"), ("hmycelium", "blood_mycelium"), ("hvector", "blood_vector"), ("hnav", "blood_navigator"),
-    ] { if name == program { return repo.clone() } }
+/// The repository of a program, from the VERSIONS of the build master: no list of ours that somebody has to keep.
+/// `hero_reflex` and `hero_system_sal` are the Blood programs under the names that others ask for. Empty: it is none of ours.
+pub fn repo_in(versions: str, program: str) -> str {
+    let name = built_name(program)
+    for l in versions.lines() {
+        let w = std.text.split_whitespace(l)
+        if w.len() == 3 && w[0] == name { let parts = std.text.split(w[1], "/"); return parts[parts.len() - 1].clone() }
+    }
     ""
 }
 
@@ -90,8 +88,6 @@ pub fn version_here(h: Hero, program: str) -> str needs { std.sys.Fs } {
 
 /// Asks for the newest of a level. One that is new here is checked, unpacked, and stands ready as `.NAME.got`.
 pub fn fetch(h: Hero, program: str, level: str) -> Fetched needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
-    let repo = repo_of(program)
-    if repo == "" { fail Error.Failed { text: "$program: we do not know which repository has it" } }
     std.sys.Fs.make_dir_all(h.bin) catch { std.sys.IoError { kind, .. } => fail Error.Failed { text: "cannot make ${h.bin}: $kind" } }
     let part = "${h.bin}/.$program.part"
     let at = "${master()}/latest/$level/${platform()?}"
@@ -144,12 +140,31 @@ pub fn commit_in(versions: str, name: str) -> str {
     ""
 }
 
-@derive(std.Json) priv struct Info { priv commit: str = "" }
-
-/// The commit that a program says it was built from. Empty: it does not say.
+/// The commit that a program says it was built from. Empty: it does not say, or it was built with changes that are in no commit.
+/// From `--version`, which every program has: one with a window opens it for a word that it does not know.
 pub fn commit_of(path: str) -> str needs { std.sys.Process } {
-    let out = std.sys.Process.run_status(std.sys.Command { args: ["--info", "--json"], timeout_ns: 20_000_000_000, ..std.sys.command(path) }) catch { std.sys.IoError { .. } => return "" }
-    (std.json.decode<Info>(out.stdout.trim()) ?? Info {}).commit.clone()
+    let out = std.sys.Process.run_status(std.sys.Command { args: ["--version"], timeout_ns: 20_000_000_000, ..std.sys.command(path) }) catch { std.sys.IoError { .. } => return "" }
+    commit_word(out.stdout)
+}
+
+pub fn commit_word(said: str) -> str {
+    for w in std.text.split_whitespace(said) { if w.len() == 40 && std.bytes.of_str(w).all({ b => (b >= 48 && b <= 57) || (b >= 97 && b <= 102) }) { return w.clone() } }
+    ""
+}
+
+/// What the build master has on a level: a line for each program, `program repository commit`.
+pub fn versions(level: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error } { list(level, "VERSIONS")? }
+
+/// The checksum of each, as `sha256sum` writes it.
+pub fn sums(level: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error } { list(level, "SHA256SUMS")? }
+
+priv fn list(level: str, name: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error } {
+    ran("curl", ["-fsS", "--connect-timeout", "20", "--max-time", "60", "--retry", "2", "${master()}/latest/$level/${platform()?}/$name"])?
+}
+
+pub fn sum_in(sums: str, program: str) -> str {
+    for l in sums.lines() { let w = std.text.split_whitespace(l); if w.len() == 2 && w[1] == built_name(program) { return w[0].clone() } }
+    ""
 }
 
 priv fn first_line(path: str) -> str needs { std.sys.Fs } {
