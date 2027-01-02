@@ -134,6 +134,35 @@ pub fn list_org_repos(cfg: Config, org: str) -> Vec<Repo> needs { std.sys.Proces
     std.json.decode<Vec<Repo>>(body) catch { _ => fail ApiError { status: code, message: "invalid repos json" } }
 }
 
+pub const REPOS_IN_A_PAGE: u64 = 50
+
+@derive(std.Json)
+priv struct RepoSearch { priv data: Vec<Repo> = [] }
+
+priv fn url_word(text: str) -> str {
+    let out: Vec<u8> = []
+    let hex = "0123456789ABCDEF"
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+        if plain { out.push(b) } else { out.push(37); out.push(hex.byte((b >> 4).to_u64())); out.push(hex.byte((b & 15).to_u64())) }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// The repositories that the token may see, or the public ones without a token: a page of `REPOS_IN_A_PAGE`, from 1.
+/// Less than a full page is the last one. `text` empty: all of them.
+pub fn search_repos(cfg: Config, text: str, page: u64) -> Vec<Repo> needs { std.sys.Process } fails { ApiError } {
+    let (code, body) = http_request(cfg, "GET", "/repos/search?limit=$REPOS_IN_A_PAGE&page=$page&sort=alpha&order=asc&q=${url_word(text)}", .None)?
+    if code != 200 { fail ApiError { status: code, message: "the list of repositories: HTTP $code" } }
+    let found = std.json.decode<RepoSearch>(body) catch { _ => fail ApiError { status: code, message: "invalid repos json" } }
+    found.data
+}
+
+test "words in an address are written as the web wants them" {
+    assert url_word("blood_code/a b&c") == "blood_code%2Fa%20b%26c"
+}
+
 pub struct RepoRef {
     pub owner: str
     pub repo: str
@@ -188,6 +217,8 @@ test "forge_api reads branches, recursive tree, raw file, and commits from live 
         assert !tree.tree.is_empty()
         let raw = get_raw_file(cfg, target, "Makefile")?
         assert raw.len() > 20
+        let found = search_repos(cfg, "blood_finder", 1)?
+        assert found.any { r => r.full_name == "blood_code/blood_finder" }
         let commits = list_commits(cfg, target, .Some("Makefile"))?
         assert !commits.is_empty()
     }
