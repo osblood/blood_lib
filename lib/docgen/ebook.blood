@@ -90,7 +90,10 @@ pub fn Paging.label(p: Paging, book: Book, heads: Vec<Head>, k: u64) -> (str, Ve
     let part = p.of_part[k]
     let stem = stem_of(book.parts[part].path)
     let words = stem.split("__")
-    (clean_label(words[words.len() - 1]), book.parts[part].folders.clone())
+    // Its own title says it better than the name of its file, when there is room for it.
+    let title = without_number(heads[p.begins[k]].words).trim().clone()
+    let label = if !title.is_empty() && short_label(title) == title { title } else { clean_label(words[words.len() - 1]) }
+    (label, book.parts[part].folders.clone())
 }
 
 /// The sidebar: each page with its folders and its label.

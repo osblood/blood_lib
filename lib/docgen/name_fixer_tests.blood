@@ -25,3 +25,20 @@ test "names are made plain, and links go along" {
         assert (try fix_names("/b", false)) is .Err(_)
     }
 }
+
+test "a page that was put in between gets a number of its own" {
+    let c = counted_again(["01_a.md", "04b_server.md", "04_parts.md", "04_parts", "05_x.md", "09_y.md", "3d_models.md", "plain.md"])
+    assert c.get_cloned("04_parts.md") == .Some("04") && c.get_cloned("04_parts") == .Some("04") && c.get_cloned("04b_server.md") == .Some("05")
+    assert c.get_cloned("05_x.md") == .Some("06") && c.get_cloned("09_y.md") == .Some("09") && c.get_cloned("plain.md") is .None
+    assert counted_again(["01_a.md", "05_b.md"]).len() == 0
+    assert clean_label("04b_the_server") == "The Server" && clean_label("3d_models") == "3d Models" && clean_label("11f web") == "Web"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.write_text("/b/01_one.md", "# One\n[a](02b_in.md#x) [b](03_three.md)\n")?
+        for n in ["02_two", "02b_in", "03_three"] { std.sys.write_text("/b/$n.md", "# $n\n")? }
+        let r = fix_names("/b", false)?
+        assert r.renames.len() == 2 && r.links == 2
+        assert std.sys.Fs.read_text("/b/01_one.md")? == "# One\n[a](03_in.md#x) [b](04_three.md)\n"
+        assert std.sys.Fs.read_text("/b/04_three.md")? == "# 03_three\n" && !is_file("/b/02b_in.md")
+    }
+}

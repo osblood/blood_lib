@@ -1,4 +1,5 @@
-/// `hdocs fix`: gives the files and folders of a book names without blanks, capitals and signs, and leads the links
+/// `hdocs fix`: gives the files and folders of a book names without blanks, capitals and signs, counts again where a page
+/// was put in between (`04b_`), and leads the links
 /// in its pages to them. A build never does this.
 namespace docgen
 
@@ -59,6 +60,7 @@ priv fn plan(root: str, dir: str, new: str, mut now: Map<str, str>, mut steps: V
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
     all.sort_by { a, b => std.text.cmp(a.name, b.name) }
     let taken: Vec<str> = [e.name.clone() for e in all]
+    let counted = counted_again([e.name.clone() for e in all if !is_hidden_name(e.name) && (is_markdown(e.name) || leads_to_folder(e, "$dir/${e.name}"))])
     let mine: Vec<(str, str)> = []
     for e in all {
         let name = e.name.clone()
@@ -68,6 +70,7 @@ priv fn plan(root: str, dir: str, new: str, mut now: Map<str, str>, mut steps: V
         let end = ext_of(name)
         let wanted = if folder { name_fix(name) } else if is_one_of(end, KEEP) { name.clone() } else if is_markdown(name) { "${name_fix(stem_of(name))}.$end" } else { name_fix(name) }
         if wanted.is_empty() || wanted.starts_with(".") { wanted = name.clone() }
+        if counted.get_cloned(name) is .Some(number) { wanted = "$number${wanted[number_end(wanted)..]}" }
         if wanted != name && taken.contains(wanted) {
             let (stem, tail) = if folder || end.is_empty() { (wanted.clone(), "") } else { (stem_of(wanted), ".$end") }
             let n: u64 = 2
@@ -80,6 +83,30 @@ priv fn plan(root: str, dir: str, new: str, mut now: Map<str, str>, mut steps: V
         if wanted != name { mine.push((path, "$dir/$wanted")) }
     }
     for m in mine { steps.push(m.clone()) }
+}
+
+/// The numbers of the pages and folders of one folder, when a letter stands behind one of them: `04`, `04b`, `05` are `04`,
+/// `05`, `06`. What had the same number keeps the same, and where there is room nothing moves. Else nothing.
+pub fn counted_again(names: Vec<str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let some = [n.clone() for n in names if number_end(n) > 0]
+    let letters = false
+    for n in some { if !is_digit(n.byte(number_end(n) - 1)) { letters = true } }
+    if !letters { return out }
+    some.sort_by { a, b => page_order(a, b) }
+    let was = ""
+    let at: u64 = 0
+    for n in some {
+        let number = n[0..number_end(n)].clone()
+        if number != was {
+            let digits = if is_digit(number.byte(number.len() - 1)) { number.clone() } else { number[0..number.len() - 1].clone() }
+            let least = std.num.parse_u64(digits) ?? 0
+            at = if was == "" { least } else { std.num.max(at + 1, least) }
+            was = number
+        }
+        out.insert(n.clone(), if at < 10 { "0$at" } else { "$at" })
+    }
+    out
 }
 
 /// The text of a page with its links to files of the book led to where those will be, and how many changed.

@@ -87,11 +87,18 @@ pub fn title_words(s: str) -> str {
 
 priv fn is_order_sep(c: u8) -> bool { c == '-' || c == '_' || c == '.' || c == ')' || c == ' ' || c == '\t' }
 
-/// A name of a folder or page as a title: without the number in front, `01_`.
-pub fn clean_label(raw: str) -> str {
-    let s = raw.trim()
+/// How much of a name is its number: 2 of `04_parts`, and 3 of `04b_server`, a page that was put in later. One digit and a
+/// letter is a word: `3d_models`.
+pub fn number_end(s: str) -> u64 {
     let n: u64 = 0
     while n < s.len() && is_digit(s.byte(n)) { n += 1 }
+    if n >= 2 && n + 1 < s.len() && s.byte(n) >= 'a' && s.byte(n) <= 'z' && is_order_sep(s.byte(n + 1)) { n + 1 } else { n }
+}
+
+/// A name of a folder or page as a title: without the number in front, `01_` or `01b_`.
+pub fn clean_label(raw: str) -> str {
+    let s: str = raw.trim().clone()
+    let n = number_end(s)
     let m = n
     while m < s.len() && is_order_sep(s.byte(m)) { m += 1 }
     title_words(if n > 0 && m > n { s[m..] } else { s[0..] })
