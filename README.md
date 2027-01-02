@@ -34,7 +34,7 @@ Call it again to bring everything up to date. What you have not committed stays 
 
 ## Use it
 
-Copy `scripts/lib.mk` to your repo, name the libraries in `workspace.blood` as `lib/<name>`, and `include lib.mk`. `make` then takes the newest of the branch from `../blood_lib`, which `lab` clones when it is not there.
+Write `hlab.toml`, copy `scripts/thin.mk` to your repo as `Makefile`, and name the libraries in `workspace.blood` as `lib/<name>`. `make` then takes the newest of the branch from `../blood_lib`, which `lab` clones when it is not there.
 
 ```bash
 make build                             # with blood_lib as it lies there

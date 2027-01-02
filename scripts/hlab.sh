@@ -12,8 +12,10 @@ if [ -z "$hlab" ]; then
     to=$HOME/.cache/hlab/$branch
     hlab=$to/hlab
     url=${HERO_BUILDS_URL:-https://builds.twin.tf}
-    # First whole, then run: half a script does nothing.
-    if script=$(curl -fsSL --retry 3 --connect-timeout 10 "$url/latest/install.sh") && printf '%s\n' "$script" | sh -s -- --branch "$branch" --to "$to" hlab >&2; then :
+    # First whole, then run: half a script does nothing. A line that breaks halfway is no reason to fail, so it tries four times.
+    get() { local script; script=$(curl -fsSL --retry 3 --connect-timeout 10 "$url/latest/install.sh") && printf '%s\n' "$script" | sh -s -- --branch "$branch" --to "$to" hlab >&2; }
+    got=; for wait in 2 5 10 0; do if get; then got=1; break; fi; sleep "$wait"; done
+    if [ -n "$got" ]; then :
     elif [ -x "$hlab" ]; then echo "note: $url does not answer; going on with the hlab of last time" >&2
     else echo "there is no hlab here, and $url gives none. Build it: make install in ../blood_lab" >&2; exit 1; fi
     echo "$("$hlab" --version)" >&2

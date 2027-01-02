@@ -13,7 +13,7 @@
 
 **Every build takes the newest `blood_lib` first** (`scripts/newest.sh`), at most once in 5 minutes. When somebody has open work in it, nothing is changed there and the build says how far behind it is. Without network it builds with what is here, and says so. The Forge wants a login: `hlab` gives it to Git.
 
-These go with every target. To have a repo always use one branch, write `LIB_BRANCH ?= development` above `include lib.mk` in its Makefile.
+These go with every target. Set it in your shell to have it for all you build there.
 
 **`blood_lib` is not there?** Then `lab` clones it first, on `development`.
 

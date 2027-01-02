@@ -13,21 +13,6 @@ sed -e "s/ui_debug_example/$name/" -e 's|"../../lib/|"../lib/|' -e "s|^/// .*|//
 printf 'Workspace {\n    toolchain: "%s"\n    members: ["%s", "lib/rpcbin", "lib/command_line", "lib/ui_debug_api", "lib/ui_debug"]\n}\n' \
     "$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' "$from/workspace.blood")" "$name" | put workspace.blood
 printf 'target/\n.blood/\n# A mirror of blood_lib, made by `make`\n/lib/\n' | put .gitignore
-put lib.mk < "$from/scripts/lib.mk"
-put Makefile <<M
-.DEFAULT_GOAL := build
-export PATH := \$(HOME)/.local/blood:\$(PATH)
-include lib.mk
-
-.PHONY: build check test push
-build: libs ## The program
-	@[ -e package.lock ] || blood pkg lock
-	@\$(BLOOD_LIB)/scripts/build_window.py $name.main target/$name
-
-check: libs ## Types, style and tests
-	@blood check && blood lint $name && blood test $name
-
-push: check libs-pushed ## make push M='why'
-	@lab repo push . -m "\$(M)"
-M
-echo "made $name in $to. Now: cd $to && make"
+printf '# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.\n\n[[program]]\nname = "%s"\ndir = "%s"\nkind = "window"\n' "$name" "$name" | put hlab.toml
+put Makefile < "$from/scripts/thin.mk"
+echo "made $name in $to. Now: cd $to && make build"

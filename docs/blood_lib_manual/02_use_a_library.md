@@ -16,7 +16,7 @@ For a service, the skill `blood_service` has a template that does the same.
 
 ## A repo that is there already
 
-1. Copy `blood_lib/scripts/lib.mk` to the root of the repo.
+1. Write [`hlab.toml`](#the-makefile), and copy `blood_lib/scripts/thin.mk` to the root of the repo as `Makefile`.
 2. Name the libraries in `workspace.blood`, **also those that they need themselves** (last column of [the list](01_what_is_in_it.md#all-libraries)):
 
    ```blood
@@ -30,17 +30,20 @@ For a service, the skill `blood_service` has a template that does the same.
    ```blood
    Dep { name: "command_line", source: .Path { path: "../lib/command_line" } }
    ```
-4. In the `Makefile`: `include lib.mk`, and `libs` before every target that calls `blood`.
+4. Add `/lib/` to `.gitignore`.
+5. `make build`.
 
-   ```make
-   include lib.mk
-   build: libs
-   	@blood build server.main -o target/my_app
-   push: check libs-pushed
-   	@lab repo push . -m "$(M)"
-   ```
-5. Add `/lib/` to `.gitignore`.
-6. `make libs`, then `blood pkg lock` once.
+### The Makefile
+
+`hlab.toml` names the programs, and hlab does the rest: it brings the libraries before every step that needs them.
+
+```toml
+[[program]]
+name = "my_app"
+dir = "server"
+```
+
+A repo that must be built without hlab has a Makefile of its own, with `scripts/lib.mk`: `include lib.mk`, and `libs` before every target that calls `blood`. `blood_lab` does so, as it is hlab itself.
 
 Never use `blood` directly in a fresh clone: `lib/` is empty until `make libs`.
 
@@ -56,4 +59,4 @@ Never use `blood` directly in a fresh clone: `lib/` is empty until `make libs`.
 | the same path in a `Dep` | "does not resolve to a workspace member" |
 | a link, `lib -> ../blood_lib/lib` | "is a symbolic link" |
 
-So `make libs` mirrors what you name into `lib/`. It takes 0.1 second, and only touches what changed. The mirror is not in Git, and it is read-only, so nobody changes a copy by accident. When Blood takes paths outside a repo, only `lib.mk` has to change.
+So `make libs` mirrors what you name into `lib/`. It takes 0.1 second, and only touches what changed. The mirror is not in Git, and it is read-only, so nobody changes a copy by accident. When Blood takes paths outside a repo, only hlab and `lib.mk` have to change.
