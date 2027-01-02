@@ -1,0 +1,83 @@
+/// Workspace + vault support (#40) and Open / Save-as picker state (#42) in the shared `files` library.
+namespace files
+
+/// Active workspace summary exposed to every Hero app (name, roots, and optional Hero vault `vid`).
+pub struct Workspace {
+    pub sid: str
+    pub name: str
+    pub vault: Option<u16> = .None
+    pub roots: Vec<Place> = []
+}
+
+@derive(Copy, Eq)
+pub enum PickerMode {
+    Open
+    SaveAs
+}
+
+/// Reusable Open / Save-as dialog state that any Hero app embeds in its window (#42).
+pub struct Picker {
+    pub mode: PickerMode
+    pub workspace: Workspace
+    pub current: Place
+    pub file_name: str = ""
+    pub filter_exts: Vec<str> = []
+    pub entries: Vec<Entry> = []
+}
+
+/// Start a picker in the workspace's first root (or local home if empty).
+pub fn Picker.start(mode: PickerMode, ws: Workspace, filter_exts: Vec<str>) -> Picker {
+    let start_place = if !ws.roots.is_empty() {
+        ws.roots[0].clone()
+    } else {
+        Place { vfs: "local/hfinder/disk:home", path: "" }
+    }
+    Picker { mode, workspace: ws.clone(), current: start_place, filter_exts: filter_exts.clone() }
+}
+
+/// Filter entries to folders + files matching `filter_exts` (when non-empty).
+pub fn Picker.visible_entries(p: Picker) -> Vec<Entry> {
+    if p.filter_exts.is_empty() { return p.entries.clone() }
+    let out: Vec<Entry> = []
+    for e in p.entries {
+        if e.dir {
+            out.push(e.clone())
+            continue
+        }
+        let low = e.name.lower()
+        for ext in p.filter_exts {
+            if low.ends_with(".$ext") {
+                out.push(e.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Final chosen place for Open or SaveAs.
+pub fn Picker.chosen_place(p: Picker) -> Place {
+    let leaf = p.file_name.trim()
+    let full = if p.current.path == "" { leaf } else if leaf == "" { p.current.path.clone() } else { "${p.current.path}/$leaf" }
+    Place { vfs: p.current.vfs.clone(), path: full }
+}
+
+test "Picker starts in workspace root, filters by app extensions, and builds SaveAs place" {
+    let ws = Workspace {
+        sid: "ws_1"
+        name: "Design"
+        vault: .Some(2)
+        roots: [Place { vfs: "local/hfoundry/default", path: "docs" }]
+    }
+    let p = Picker.start(.SaveAs, ws, ["md", "docx"])
+    p.entries = [
+        Entry { name: "sub", dir: true, size: 0, etag: "", modified_secs: 0, writable: true },
+        Entry { name: "plan.md", dir: false, size: 10, etag: "1", modified_secs: 0, writable: true },
+        Entry { name: "photo.png", dir: false, size: 20, etag: "2", modified_secs: 0, writable: true },
+    ]
+    let vis = p.visible_entries()
+    assert vis.len() == 2
+    p.file_name = "new_plan.md"
+    let dest = p.chosen_place()
+    assert dest.vfs == "local/hfoundry/default" && dest.path == "docs/new_plan.md"
+}
