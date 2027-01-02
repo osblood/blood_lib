@@ -85,7 +85,7 @@ take() {
             local new=$lib/.new
             rm -rf "$new"; mkdir -p "$new"
             poraui_git archive "$pref:$ppath" | tar -x -C "$new"
-            "$from/scripts/mirror.py" --read-only "$new" "$2"
+            "$from/scripts/mirror.sh" --read-only "$new" "$2"
             rm -rf "$new"
         fi
         return
@@ -97,7 +97,7 @@ take() {
         local new=$lib/.new
         rm -rf "$new"; mkdir -p "$new"
         here archive "$3:lib/$1" | tar -x -C "$new"
-        "$from/scripts/mirror.py" --read-only "$new" "$2"
+        "$from/scripts/mirror.sh" --read-only "$new" "$2"
         rm -rf "$new"
     else
         [ -f "$from/lib/$1/package.blood" ] || { echo "blood_lib has no lib/$1" >&2; exit 1; }
@@ -114,7 +114,7 @@ fill)
     touch "$lib/.from"
     mirrors=()
     for n in $names; do take "$n" "$lib/$n" "$rev"; done
-    [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.py" --read-only --keep openssl "${mirrors[@]}"
+    [ "${#mirrors[@]}" = 0 ] || "$from/scripts/mirror.sh" --read-only --keep openssl "${mirrors[@]}"
     for d in "$lib"/*/; do n=$(basename "$d"); is_own "$n" || grep -qxF "$n" <<< "$names" || rm -rf "${lib:?}/$n"; done
     if [ -n "$rev" ]; then echo "$(here rev-parse "$rev") ${rev#origin/}"
     else echo "$(here rev-parse HEAD 2>/dev/null || echo none) $(here branch --show-current)$([ -z "$(here status --porcelain -- lib)" ] || echo ' and changes')"; fi > "$lib/.from"
