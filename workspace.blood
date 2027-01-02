@@ -1,6 +1,5 @@
 Workspace {
     toolchain: "0.0.29"
-    // All of lib/ but finder_ui: that one needs the packages of poraui, which only the repos that use it have. `make check` says when another one is missing here.
     members: [
         "lib/builds", "lib/cel", "lib/command_line", "lib/docbook", "lib/docgen", "lib/docgen_assets",
         "lib/docgen_live", "lib/docs_view", "lib/drive", "lib/files", "lib/flow_types", "lib/fonts",

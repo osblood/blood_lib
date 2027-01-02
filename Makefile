@@ -83,7 +83,7 @@ lint: ## What the linter says of our own code
 
 check: ## Types, and the unit tests. What must be good before a push
 	@scripts/setup.sh . quiet
-	@for l in $(filter-out finder_ui,$(notdir $(wildcard lib/*))); do grep -q "\"lib/$$l\"" workspace.blood || { echo "lib/$$l is not in the members of workspace.blood: nothing tests it" >&2; exit 1; }; done
+	@for l in $(notdir $(wildcard lib/*)); do grep -q "\"lib/$$l\"" workspace.blood || { echo "lib/$$l is not in the members of workspace.blood: nothing tests it" >&2; exit 1; }; done
 	@$(BLOOD) --all-errors check
 	@$(MAKE) --no-print-directory test
 
