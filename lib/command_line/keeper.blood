@@ -150,7 +150,14 @@ pub fn stop(name: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs,
 /// Stops it, and takes it out of hero_proc.
 pub fn remove(name: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
     let _ = stop(name)?
-    for k in kept() { if k.name == name && k.by == Keeper.HeroProc { let _ = proc(["service", "remove", name.clone()])? } }
+    for k in kept() {
+        if k.name == name && k.by == Keeper.HeroProc {
+            let _ = try { proc(["service", "remove", name.clone()])? } catch { Trouble { text } => {
+                if find(name) is .Some(still) && still.by == Keeper.HeroProc { fail Trouble { text } }
+                ""
+            } }
+        }
+    }
     clean_socket(name)
 }
 

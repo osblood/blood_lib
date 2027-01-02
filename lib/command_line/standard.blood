@@ -147,21 +147,29 @@ priv fn obey(a: About, word: str, q: Asked) -> u8
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Trouble }
 {
     match word {
-        "--register" => {
-            if keeper() == Keeper.Screen { fail Trouble { text: "hero_proc does not answer" } }
-            let w = work(a, q)?
-            // One that runs under the old name goes on: --restart brings it to the new one.
-            if q.kept != q.name && find(q.name) is .Some(k) && !k.runs() { remove(q.name)? }
-            register(w, .HeroProc)?
-            0
+        "--register" | "--start" | "--stop" | "--restart" | "--delete" => {
+            let dir = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/command_line"
+            let _ = try std.sys.Fs.make_dir_all(dir)
+            let lock = std.sys.Fs.lock_path_within("$dir/${q.kept}.lock", std.time.millis((PATIENCE_MS * 2 + 5_000).to_i64()), .Exclusive) catch { std.sys.IoError { kind, .. } => fail Trouble { text: "cannot lock ${q.kept}: $kind" } }
+            defer std.sys.Fs.Lock.release(move lock)
+            match word {
+                "--register" => {
+                    if keeper() == Keeper.Screen { fail Trouble { text: "hero_proc does not answer" } }
+                    let w = work(a, q)?
+                    // One that runs under the old name goes on: --restart brings it to the new one.
+                    if q.kept != q.name && find(q.name) is .Some(k) && !k.runs() { remove(q.name)? }
+                    register(w, .HeroProc)?
+                    0
+                },
+                "--start" => started(a, q)?,
+                "--stop" => stopped(q)?,
+                "--restart" => { let _ = stopped(q)?; started(a, q)? },
+                _ => { let _ = old_one_out(q)?; remove(q.kept)?; clean_socket(q.name); say("${q.kept} is not kept any more"); 0 },
+            }
         },
-        "--start" => started(a, q)?,
-        "--stop" => stopped(q)?,
-        "--restart" => { let _ = stopped(q)?; started(a, q)? },
         "--status" => status(q),
         "--list" => { list(a, q.json); 0 },
         "--logs" => logs(a, q),
-        "--delete" => { let _ = old_one_out(q)?; remove(q.kept)?; clean_socket(q.name); say("${q.kept} is not kept any more"); 0 },
         "--health" => health(q),
         "--meta" => {
             try { say(rpcbin.describe_meta(a.carried)?); 0 } catch { rpcbin.BadMeta { what } => { wail("${a.name}: $what"); 1 } }
@@ -196,10 +204,6 @@ priv fn started(a: About, q: Asked) -> u8
 {
     if q.debug is .None && !a.serves { fail Trouble { text: "${a.name} is a window and has no server: use --start --debug" } }
     let w = work(a, q)?
-    let dir = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/command_line"
-    let _ = try std.sys.Fs.make_dir_all(dir)
-    let lock = std.sys.Fs.lock_path_within("$dir/${q.kept}.lock", std.time.millis((PATIENCE_MS + 5_000).to_i64()), .Exclusive) catch { std.sys.IoError { kind, .. } => fail Trouble { text: "cannot lock ${q.kept}: $kind" } }
-    defer std.sys.Fs.Lock.release(move lock)
     if answers(q.name) is .Some(i) && i.ready {
         say("${q.kept} runs already${if find(place(q)) is .Some(k) && k.runs() { ", in ${k.by.name()}" } else { ", but not by --start" }}")
         return 0
