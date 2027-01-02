@@ -74,7 +74,7 @@ Linux wants all libraries of an app before it starts. So an app with a window do
 build_window.py --late PACKAGE.main target/NAME
 ```
 
-Such an app starts everywhere, and opens those libraries when it first draws. If one is missing then, it says which, and what to install. `blood_videoconf` is built this way: `hmeet --server` needs none of them. It works for Linux on Intel and AMD; on a Mac there is nothing to do.
+Such an app starts everywhere, and opens those libraries when it first draws. If one is missing then, it says which, and what to install. `blood_meet` is built this way: `hmeet --server` needs none of them. It works for Linux on Intel and AMD; on a Mac there is nothing to do.
 
 ## Light and dark
 
