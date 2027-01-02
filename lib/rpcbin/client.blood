@@ -104,6 +104,17 @@ pub fn exchange(path: str, body: Vec<u8>) -> Reply needs { std.sys.Net } fails {
     reply_of(path, read_message(fd, MAX_ANSWER + 2)?)?
 }
 
+/// One call. A quiet one that the other side does not know is made in the plain way: that one cannot sleep either.
+priv fn exchange_as(peer: Peer, body: Vec<u8>) -> Reply needs { std.sys.Net } fails { std.sys.IoError, Fault } {
+    if peer.quiet {
+        let m: Vec<u8> = [KIND_QUIET]
+        m.append_copy(body)
+        let r: Result<Reply, Fault> = try { exchange(peer.path, m) catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? } }
+        match r { .Ok(x) => return x, .Err(f) => if f.status != 9 { fail f } }
+    }
+    exchange(peer.path, body)?
+}
+
 pub fn info(path: str) -> ServiceInfo needs { std.sys.Net } fails { Fault } {
     let r = try { exchange(path, [KIND_INFO])? } catch { std.sys.IoError { .. } => fail down(path), _ => ? }
     try { unpack<ServiceInfo>(r.result)? } catch { Malformed { what } => fail unreadable(path, what) }
@@ -117,7 +128,7 @@ priv fn unreadable(path: str, what: str) -> Fault { Fault { status: 9, code: -32
 pub fn ask<R: Wire>(peer: Peer, id: Vec<u8>, params: Vec<u8>) -> R needs { std.sys.Net } fails { Fault } {
     let m = call_head(KIND_CALL, peer.session, id)
     for b in params { m.push(b) }
-    result_of<R>(peer, try { exchange(peer.path, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? })?
+    result_of<R>(peer, try { exchange_as(peer, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? })?
 }
 
 /// Brings calls to a peer, in its session. `Carried` of a service goes by it: see [[Api]].
@@ -128,7 +139,7 @@ pub layer Carrier.Sockets: Carrier needs { std.sys.Net } {
     fn carry(peer: Peer, method: Vec<u8>, params: Vec<u8>) -> Reply fails { Fault } {
         let m = call_head(KIND_CALL, peer.session, method)
         m.append_copy(params)
-        try { exchange(peer.path, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? }
+        try { exchange_as(peer, m)? } catch { std.sys.IoError { .. } => fail down(peer.path), _ => ? }
     }
 }
 

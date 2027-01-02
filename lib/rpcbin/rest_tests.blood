@@ -1,0 +1,73 @@
+/// What a service counts and says of its rest, without a socket. With real programs: blood_proc, integration_tests/e2e/sleep.
+namespace rpcbin
+
+priv const S: u64 = 1000000000
+
+test "a call and a stream are use, a question is not" {
+    provide { std.sys.Host } {
+        let bus = Bus.new()
+        defer Bus.close(move bus)
+        bus.state.with { mut s => s.rest.used_at = 10 * S; s.rest.conns = 1 }
+        assert rest_answer(bus.state, Resting {}, 15 * S).quiet_ms == 5000
+        // Somebody asks, and another connection is open.
+        rest_begins(bus.state)
+        bus.state.with { mut s => s.rest.conns = 2 }
+        let a = rest_answer(bus.state, Resting {}, 16 * S)
+        assert a.quiet_ms == 6000 && a.calls == 0 && a.connections == 1
+        rest_ends(bus.state)
+        use_begins(bus.state, false, 20 * S)
+        let b = rest_answer(bus.state, Resting {}, 90 * S)
+        assert b.calls == 1 && b.quiet_ms == 0
+        use_ends(bus.state, false, 91 * S)
+        assert rest_answer(bus.state, Resting {}, 93 * S).quiet_ms == 2000
+        let id = do_follow(bus.state, "a", "", 9, 1, 100) ?? 0
+        assert id > 0 && rest_answer(bus.state, Resting {}, 900 * S).streams == 1 && rest_answer(bus.state, Resting {}, 900 * S).quiet_ms == 0
+    }
+}
+
+test "a stop waits for answers, and not for who waits by nature" {
+    provide { std.sys.Host } {
+        let bus = Bus.new()
+        defer Bus.close(move bus)
+        for long in [false, true] { rest_begins(bus.state); use_begins(bus.state, long, S) }
+        assert still_answers(bus.state) == 1
+        use_ends(bus.state, false, S)
+        rest_ends(bus.state)
+        assert still_answers(bus.state) == 0
+    }
+}
+
+priv fn words(state: std.sync.Mutex<BusState>) -> RestAnswer { rest_answer(state, Resting { busy: ["2 builds run"], wake_at: 500 }, S) }
+
+priv fn at_work(state: std.sync.Mutex<BusState>) needs { std.sys.Net } {
+    provide { Rest.On(state) } {
+        let (a, b) = (Rest.hold("one"), Rest.hold("two"))
+        assert a != b && words(state).busy == ["2 builds run", "one", "two"]
+        Rest.let_go(a)
+        Rest.let_go(a)
+        assert words(state).busy == ["2 builds run", "two"]
+        Rest.let_go(b)
+        // The first of two times counts.
+        Rest.wake_at(900)
+        assert words(state).wake_at is .Some(Time { secs: 500 })
+        Rest.wake_at(400)
+        assert words(state).wake_at is .Some(Time { secs: 400 })
+        Rest.sleep_now()
+        assert words(state).sleepy
+        use_begins(state, false, S)
+        assert !words(state).sleepy
+    }
+}
+
+test "what it holds, its time, and its wish to sleep" { provide { std.sys.Host } { let bus = Bus.new(); defer Bus.close(move bus); at_work(bus.state) } }
+
+test "the supervisor is asked at the socket beside ours" {
+    assert supervisor_by("/s/local/x/rpc_bin.sock") is .Some(p) && p.path == "/s/local/hero_proc/rpc_bin.sock"
+    assert supervisor_by("x") is .None
+}
+
+test "the answer comes over as it was" {
+    let a = RestAnswer { state: .Up, pid: 7, quiet_ms: 1, calls: 2, streams: 3, connections: 4, busy: ["x"], stay_up: "door", after_secs: 60, sleepy: true, wake_at: .Some(Time { secs: 9 }) }
+    let b = unpack<RestAnswer>(pack(a))?
+    assert b.pid == 7 && b.busy == ["x"] && b.stay_up == "door" && b.sleepy && b.wake_at is .Some(Time { secs: 9 })
+}

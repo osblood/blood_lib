@@ -1,0 +1,164 @@
+/// Services that sleep when nobody uses them. hproc asks each service on its own socket whether it may stop (the message
+/// REST), takes its place at the socket, and starts it again when somebody calls. Here is what a service counts and says for
+/// that, and how anybody asks. The book: `hproc_sleep_specs` in blood_proc.
+namespace rpcbin
+
+pub const KIND_REST: u8 = 0x30
+/// In front of a call: it is not use, and it wakes nobody.
+pub const KIND_QUIET: u8 = 0x31
+/// What a quiet call hears of a service that sleeps: nothing is new there.
+pub const ASLEEP: i64 = -32070
+/// Who keeps the services.
+priv const SUPERVISOR: str = "hero_proc"
+
+@derive(Wire, Copy, Eq, Show)
+pub enum RestState { Up, Asleep, Waking, Stopped }
+
+/// The answer to REST, from the service itself or from hproc in its place.
+@derive(Wire)
+pub struct RestAnswer {
+    pub state: RestState,
+    /// 0: it is asleep.
+    pub pid: u32,
+    /// Since the last use ended, or since the start.
+    pub quiet_ms: u64,
+    pub calls: u32,
+    pub streams: u32,
+    /// Without the one that asks.
+    pub connections: u32,
+    pub busy: Vec<str>,
+    /// Why it must always be up. Empty: it may sleep.
+    pub stay_up: str,
+    /// How long it wants to be quiet before it sleeps. 0: as the Hero says.
+    pub after_secs: u64,
+    /// It said itself that it may sleep now.
+    pub sleepy: bool,
+    pub wake_at: Option<Time> = .None,
+}
+
+/// What a service says of itself when it is asked: [[Handler.rest]]. All empty: it may sleep whenever it is quiet.
+pub struct Resting {
+    /// Work that goes on though nobody calls, such as "2 builds run".
+    pub busy: Vec<str> = [],
+    pub stay_up: str = "",
+    pub after_secs: u64 = 0,
+    /// When it wants to be up again, in seconds since 1970. 0: when it is called.
+    pub wake_at: i64 = 0,
+}
+
+/// What the server counts. It is in the [[Bus]], which every service has.
+pub struct RestBook {
+    /// Of this server, once it listens.
+    priv path: str = "", priv pid: u32 = 0,
+    priv used_at: u64 = 0,
+    /// Connections that are open, messages that are read or answered, and those of them that wait by their nature.
+    priv conns: u64 = 0, priv turns: u64 = 0, priv long: u64 = 0, priv calls: u64 = 0,
+    priv holds: Map<u64, str> = Map.new(), priv last: u64 = 0,
+    priv sleepy: bool = false, priv wake_at: i64 = 0,
+}
+
+/// For work of a service itself. Give it with `rpcbin.Rest.On(bus.state)`.
+pub shareable service Rest {
+    /// From now on this is a reason not to sleep, until [[let_go]] with the number it gives. Several can hold at the same time.
+    fn hold(why: str) -> u64
+    fn let_go(id: u64)
+    /// It may sleep as soon as nobody uses it, without waiting for its quiet time. The next call ends this wish.
+    fn sleep_now()
+    /// To be there again at this time, in seconds since 1970. One time: the last one said counts. 0: only when called.
+    fn wake_at(secs: i64)
+}
+
+pub layer Rest.On(state: std.sync.Mutex<BusState>): Rest needs { std.sys.Net } {
+    fn hold(why: str) -> u64 { state.with { mut s => s.rest.last += 1; let id = s.rest.last; let _ = s.rest.holds.insert(id, why.clone()); id } }
+    fn let_go(id: u64) { state.with { mut s => let _ = s.rest.holds.remove(id) } }
+    fn sleep_now() {
+        let path = state.with { mut s => s.rest.sleepy = true; s.rest.path.clone() }
+        // Only to be looked at sooner: when nobody hears it, hproc finds out by itself.
+        if supervisor_by(path) is .Some(p) { let _: bool = remote0<bool>(p, "rest", "rest_self_sleep", "") catch { _ => false } }
+    }
+    fn wake_at(secs: i64) { state.with { mut s => s.rest.wake_at = secs } }
+}
+
+/// For a test, and for a program that is no service.
+pub layer Rest.Nobody: Rest { fn hold(why: str) -> u64 { 0 } fn let_go(id: u64) { () } fn sleep_now() { () } fn wake_at(secs: i64) { () } }
+
+priv fn supervisor_by(path: str) -> Option<Peer> {
+    let parts = path.split("/")
+    if parts.len() < 3 { return .None }
+    let folder = std.text.join([parts[i].clone() for i in 0..parts.len() - 2], "/")
+    .Some(Peer { service: SUPERVISOR, path: "$folder/$SUPERVISOR/rpc_bin.sock", session: no_session() })
+}
+
+/// The start and the end of a message that is answered. `long`: it waits by its nature, and a stop does not wait for it.
+priv fn rest_begins(state: std.sync.Mutex<BusState>) { state.with { mut s => s.rest.turns += 1 } }
+priv fn rest_ends(state: std.sync.Mutex<BusState>) { state.with { mut s => if s.rest.turns > 0 { s.rest.turns -= 1 } } }
+
+/// A call, or a stream that opens: somebody uses it.
+priv fn use_begins(state: std.sync.Mutex<BusState>, long: bool, now: u64) {
+    state.with { mut s => s.rest.calls += 1; if long { s.rest.long += 1 }; s.rest.used_at = now; s.rest.sleepy = false }
+}
+priv fn use_ends(state: std.sync.Mutex<BusState>, long: bool, now: u64) {
+    state.with { mut s => if s.rest.calls > 0 { s.rest.calls -= 1 }; if long && s.rest.long > 0 { s.rest.long -= 1 }; s.rest.used_at = now }
+}
+
+/// Messages that somebody still waits for, when the service stops.
+priv fn still_answers(state: std.sync.Mutex<BusState>) -> u64 { state.with { mut s => if s.rest.turns > s.rest.long { s.rest.turns - s.rest.long } else { 0 } } }
+
+priv fn rest_answer(state: std.sync.Mutex<BusState>, own: Resting, now: u64) -> RestAnswer {
+    state.with { mut s =>
+        let r = s.rest
+        let streams = s.subs.len()
+        let busy = own.busy.clone()
+        for (_, why) in s.rest.holds.entries() { busy.push(why.clone()) }
+        let at = if own.wake_at > 0 && (s.rest.wake_at == 0 || own.wake_at < s.rest.wake_at) { own.wake_at } else { s.rest.wake_at }
+        RestAnswer {
+            state: .Up, pid: r.pid, busy, streams: streams.to_u32(), calls: s.rest.calls.to_u32(),
+            quiet_ms: if streams > 0 || s.rest.calls > 0 || now < s.rest.used_at { 0 } else { (now - s.rest.used_at) / 1000000 },
+            connections: if s.rest.conns > 0 { (s.rest.conns - 1).to_u32() } else { 0 },
+            stay_up: own.stay_up.clone(), after_secs: own.after_secs, sleepy: s.rest.sleepy,
+            wake_at: if at > 0 { .Some(Time { secs: at }) } else { .None },
+        }
+    }
+}
+
+/// How the service at this socket rests. It wakes nobody. A service that cannot sleep yet closes the connection: status 9.
+pub fn rest_of(path: str) -> RestAnswer needs { std.sys.Net } fails { Fault } {
+    let r = try { exchange(path, [KIND_REST])? } catch { std.sys.IoError { .. } => fail down(path), _ => ? }
+    try { unpack<RestAnswer>(r.result)? } catch { Malformed { what } => fail unreadable(path, what) }
+}
+
+/// Whether this one sleeps now. One that is stopped or does not answer does not sleep.
+pub fn Peer.is_asleep(p: Peer) -> bool needs { std.sys.Net } { let r = try rest_of(p.path); r is .Ok(a) && a.state == RestState.Asleep }
+
+/// The same peer for calls that are no use and wake nobody. Of a service that sleeps they hear [[ASLEEP]].
+pub fn Peer.quietly(p: Peer) -> Peer { Peer { quiet: true, ..p.clone() } }
+
+/// What hproc gives a service that it wakes: the file `<socket>.door`, with the numbers of open files that the new process
+/// has: the listening socket, and the connections that wait. Our own file, and only good while those are open.
+pub const DOOR: str = ".door"
+
+priv const FD_FLAGS: i32 = 1
+priv const SET_FD_FLAGS: i32 = 2
+
+/// An open socket with this number, which from now on no child gets.
+priv fn is_ours(raw: i32) -> bool needs { std.os.Libc, std.sys.Fs } {
+    if raw < 3 || (std.os.Libc.fcntl(raw, FD_FLAGS, 0) catch { _ => -1 }) < 0 { return false }
+    let fd = std.os.from_raw(raw)
+    let found = try std.sys.Fs.stat_fd(fd)
+    let _ = std.os.into_raw(move fd)
+    found is .Ok(s) && (s.mode & 0o170000) == 0o140000 && (std.os.Libc.fcntl(raw, SET_FD_FLAGS, 1) catch { _ => -1 }) >= 0
+}
+
+/// The numbers in the file, without those that are not open sockets here. Empty: nobody gave us a door.
+priv fn door_numbers(path: str) -> Vec<i32> needs { std.os.Libc, std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$path$DOOR") catch { _ => return [] }
+    let out: Vec<i32> = []
+    let words = text.trim().split(" ")
+    for i in 0..words.len() {
+        let word = words[i]
+        let n = (std.text.parse_u64(word) ?? 0).to_i32()
+        if is_ours(n) { out.push(n) } else if i == 0 { return [] }
+    }
+    let _ = std.sys.Fs.remove("$path$DOOR") ?? ()
+    out
+}

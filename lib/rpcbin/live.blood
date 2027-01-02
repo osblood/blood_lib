@@ -47,6 +47,8 @@ pub struct BusState {
     /// The lives that are done, the oldest first.
     priv done: Vec<u64>,
     priv subs: Map<u64, Sub>, priv last: u64, priv born: u64, priv bytes: u64,
+    /// Whether this service is used: see `rest.blood`.
+    priv rest: RestBook,
 }
 
 /// All topics of a process, and who follows them.
@@ -57,7 +59,7 @@ pub linear struct Bus {
 }
 
 pub fn Bus.new() -> Bus needs { std.sys.Clock } {
-    let state = BusState { names: Map.new(), lives: Map.new(), done: [], subs: Map.new(), last: 0, born: std.sys.Clock.now() / 1000000, bytes: 0 }
+    let state = BusState { names: Map.new(), lives: Map.new(), done: [], subs: Map.new(), last: 0, born: std.sys.Clock.now() / 1000000, bytes: 0, rest: RestBook { used_at: std.sys.Clock.now() } }
     Bus { state: std.sync.Mutex.new(state), due: std.sync.Channel.unbounded<u64>() }
 }
 

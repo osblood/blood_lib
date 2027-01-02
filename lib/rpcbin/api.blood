@@ -38,7 +38,11 @@ pub fn derive_nothing(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
 }
 
 /// Where a client calls, and in which session.
-pub struct Peer { pub service: str, pub path: str, pub session: Vec<u8> }
+pub struct Peer {
+    pub service: str, pub path: str, pub session: Vec<u8>,
+    /// [[Peer.quietly]]: calls that are no use, and wake nobody.
+    pub quiet: bool = false,
+}
 
 pub struct Api.Attrs {
     /// The folder of the domain in `oschemas/`.

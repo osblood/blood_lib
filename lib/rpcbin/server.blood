@@ -62,6 +62,11 @@ pub service Handler {
     /// Who is behind this session, for a program that knows that itself: the router. `.None`: the router is asked. A router
     /// that asked its own socket would take a second worker for each call, and stand still when all of them wait for one.
     fn own_session(session: Vec<u8>) -> Option<SessionInfo> fails { Fault } { .None }
+    /// Whether the service may sleep, as far as only it can know: work that goes on though nobody calls. It is asked about once
+    /// in five minutes, so it may look in the rows. See `rest.blood`.
+    fn rest() -> Resting { Resting {} }
+    /// The last thing before the end, when all calls are answered: what is only in memory goes to the disk here.
+    fn closing() { }
 }
 
 /// Who is behind the call that runs now. A layer that needs it can ask.
@@ -144,11 +149,19 @@ priv shareable service Desk {
     /// Tells the loop what became of a connection.
     fn back(what: Done)
     fn done() -> Option<Done>
+    fn rest(own: Resting) -> RestAnswer
+    /// The loop has this many connections.
+    fn open(conns: u64)
+    fn begins()
+    fn ends()
+    fn use_begins(long: bool)
+    fn use_ends(long: bool)
 }
 
 priv layer Desk.On(
     router: Peer, known: std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
     finished: std.sync.Channel<Done>, waker: std.sys.Waker, waiting: std.sync.Mutex<Places>, held: std.sync.Channel<Held>, held_long: std.sync.Channel<Held>, most: u64, most_long: u64,
+    state: std.sync.Mutex<BusState>,
 ): Desk needs { std.sys.Net, std.sys.Clock } {
     fn turn() -> Turn fails { std.sync.ChannelClosed } { turns.recv()? }
     fn give(t: Turn) { let _ = turns.try_send(t) }
@@ -173,6 +186,12 @@ priv layer Desk.On(
         waker.wake()
     }
     fn done() -> Option<Done> { if finished.try_recv() is .Ok(d) { .Some(d) } else { .None } }
+    fn rest(own: Resting) -> RestAnswer { rest_answer(state, own, std.sys.Clock.now()) }
+    fn open(conns: u64) { state.with { mut s => s.rest.conns = conns } }
+    fn begins() { rest_begins(state) }
+    fn ends() { rest_ends(state) }
+    fn use_begins(long: bool) { use_begins(state, long, std.sys.Clock.now()) }
+    fn use_ends(long: bool) { use_ends(state, long, std.sys.Clock.now()) }
 }
 
 priv enum Answer { Say { message: Vec<u8> }, Open { message: Vec<u8>, sub: u64 } }
@@ -190,6 +209,10 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
             methods: Bin { bytes: s.mark.clone() }, ready: true, problem: "",
         }
         return .Say { message: reply(0, pack(info)) }
+    }
+    if kind == KIND_REST {
+        if r.left() != 0 { fail Malformed { what: "bytes too many" } }
+        return .Say { message: reply(0, pack(Desk.rest(Handler.rest()))) }
     }
     if kind == KIND_META {
         let part = r.byte()?
@@ -231,6 +254,14 @@ priv fn answer(s: Server, t: Turn, m: Vec<u8>) -> Answer
     }
 }
 
+/// Whether the method of this call answers only when something has happened.
+priv fn waits_long(m: Vec<u8>, s: Server) -> bool needs { Handler } {
+    if m.len() < 25 { return false }
+    let id = m.slice(17, 25)
+    for i in 0..s.methods.len() { if s.methods[i].id == id { return Handler.is_long(i) } }
+    false
+}
+
 /// Whether this message may keep a worker waiting, and whether it does so by its nature. One that is no call never does.
 priv fn may_wait(s: Server, m: Vec<u8>) -> (bool, bool) needs { Handler } {
     if m.len() < 25 || (m[0] != KIND_CALL && m[0] != KIND_STREAM_OPEN) { return (false, false) }
@@ -246,17 +277,25 @@ priv fn turn(s: Server, t: Turn) needs { std.os.Libc, Handler, Desk, Streams, st
     let m: Vec<u8> = try {
         let read = read_message_within(fd, MAX_LOCAL_CALL + 64, STALL_MS)?
         let _ = std.os.into_raw(move fd)
-        if read is .Some(m) { m } else { return Desk.back(.Over { conn: t.conn }) }
-    } catch { _ => { let _ = std.os.into_raw(move fd); return Desk.back(.Over { conn: t.conn }) } }
+        if read is .Some(m) { m } else { Desk.ends(); return Desk.back(.Over { conn: t.conn }) }
+    } catch { _ => { let _ = std.os.into_raw(move fd); Desk.ends(); return Desk.back(.Over { conn: t.conn }) } }
     if s.reserve == 0 { return say(s, t, m) }
-    let (waits, long) = may_wait(s, m)
+    let (waits, long) = may_wait(s, if m[0] == KIND_QUIET { m.slice(1, m.len()) } else { m })
     if !waits && !long { return say(s, t, m) }
     if !Desk.start(t, m, long) { return () }
     say(s, t, m)
     while Desk.after(long) is .Some(h) { say(s, h.t, h.message) }
 }
 
-priv fn say(s: Server, t: Turn, m: Vec<u8>) needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+/// A message is answered from here on, whoever began to read it.
+priv fn say(s: Server, t: Turn, given: Vec<u8>) needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.tasks.Tasks } {
+    defer Desk.ends()
+    let quiet = given[0] == KIND_QUIET && given.len() > 1 && given[1] == KIND_CALL
+    let m = if quiet { given.slice(1, given.len()) } else { given.clone() }
+    let used = !quiet && (m[0] == KIND_CALL || m[0] == KIND_STREAM_OPEN)
+    let long = used && waits_long(m, s)
+    if used { Desk.use_begins(long) }
+    defer { if used { Desk.use_ends(long) } }
     let fd = std.os.from_raw(t.raw)
     defer { let _ = std.os.into_raw(move fd) }
     let next: Done = try {
@@ -308,7 +347,7 @@ priv fn watch(mut p: std.sys.Poller, id: u64, raw: i32) needs { std.sys.Poll } f
 }
 
 /// The loop: who has something to say, who is done, and who said nothing for too long.
-priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.tasks.CancelToken)
+priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, waiting: Vec<i32>, token: std.tasks.CancelToken)
     needs { std.os.Libc, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let conns: Map<u64, Conn> = Map.new()
@@ -316,6 +355,9 @@ priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.t
     let last = LISTENER
     let swept = std.sys.Clock.now() / SECOND
     let events: Vec<std.sys.PollEvent> = Vec.with_capacity(512)
+    // First those that hproc took for us while we slept: they came first.
+    for raw in waiting { last += 1; watch(mut p, last, raw)?; let _ = conns.insert(last, Conn { raw, since: swept, sub: 0, watched: true }) }
+    Desk.open(conns.len())
     watch(mut p, LISTENER, listener.borrow().raw_fd())?
     while !token.is_cancelled() {
         let _ = std.sys.Poll.wait(mut p, mut events, .Some(SECOND))?
@@ -334,6 +376,7 @@ priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.t
                 .Over { conn } => if conns.remove(conn) is .Some(c) { drop_conn(mut p, c) },
             }
         }
+        Desk.open(conns.len())
         for e in events {
             let id = e.token.raw
             if id == LISTENER {
@@ -344,13 +387,15 @@ priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.t
                 let raw = std.os.into_raw(move fd)
                 watch(mut p, last, raw)?
                 let _ = conns.insert(last, Conn { raw, since: now, sub: 0, watched: true })
+                // At once: who asks whether we may sleep came behind all that we took before.
+                Desk.open(conns.len())
                 continue
             }
             let .Some(c) = conns.remove(id) else { continue }
             if !c.watched { let _ = conns.insert(id, c); continue }
             std.sys.Poll.deregister(mut p, c.raw)?
             c.watched = false
-            if c.sub == 0 { Desk.give(Turn { conn: id, raw: c.raw }) } else if Streams.leave(c.sub) {
+            if c.sub == 0 { Desk.begins(); Desk.give(Turn { conn: id, raw: c.raw }) } else if Streams.leave(c.sub) {
                 std.sys.Net.close_quiet(std.os.from_raw(c.raw))
                 continue
             }
@@ -361,6 +406,7 @@ priv fn tend(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.t
             let old = [k for k in conns.keys_view() if conns.get_view(k) is .Some(c) && c.watched && c.sub == 0 && now >= c.since + IDLE_SECS]
             for k in old { if conns.remove(k) is .Some(c) { drop_conn(mut p, c) } }
         }
+        Desk.open(conns.len())
     }
 }
 
@@ -375,7 +421,10 @@ pub fn stop_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails {
     std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
 }
 
-/// Serves until SIGTERM or SIGINT, and then removes the socket. The exit code of the program.
+/// How long a stop waits for calls that run.
+priv const FINISH_NS: u64 = 3000000000
+
+/// Serves until SIGTERM or SIGINT, lets the calls that run answer, and then removes the socket. The exit code of the program.
 pub fn serve_until_told(s: Server, bus: Bus, watch: std.sys.SignalWatcher) -> u8
     needs { std.os.Libc, Handler, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
@@ -405,6 +454,10 @@ priv fn until_told(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Cha
             let told: bool = try { std.sys.Signals.wait(watch, .Some(200000000))? is .Some(_) } catch { _ => true }
             if told {
                 std.sys.Stdio.eprintln("${s.service}: stopping")
+                // Who called gets its answer; new ones are still taken. Then the service puts away what it has.
+                let until = std.sys.Clock.now() + FINISH_NS
+                while still_answers(state) > 0 && std.sys.Clock.now() < until && !over.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(2)) }
+                Handler.closing()
                 break
             }
         }
@@ -427,17 +480,17 @@ priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Ch
 {
     let path = s.path.clone()
     std.sys.Fs.make_dir_all(path[0..path.len() - "/rpc_bin.sock".len()])?
-    // A server that was killed leaves its socket. Only one that nobody answers on is removed.
-    if std.sys.Fs.exists(path)? {
-        try { std.sys.Net.close_quiet(provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }) } catch {
-            _ => std.sys.Fs.remove(path)?,
-        }
-    }
-    let listener = provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(path, 1024, 0o660)? }
+    let taken = door_numbers(path)
+    let listener = if taken.len() > 0 { std.os.from_raw(taken[0]) } else { new_listener(path)? }
+    taken = [taken[i] for i in 1..taken.len()]
+    // When hproc takes our place at this name, it is not our socket any more, and it stays.
+    let own = file_at(path)
+    let pid = own_pid()
+    state.with { mut b => b.rest.path = path.clone(); b.rest.pid = pid; b.rest.used_at = std.sys.Clock.now() }
     ready.store(true, .Release)
     defer {
         std.sys.Net.close_quiet(move listener)
-        try { std.sys.Fs.remove(path)? } catch { _ => () }
+        if own == file_at(path) { try { std.sys.Fs.remove(path)? } catch { _ => () } }
     }
     let p = std.sys.Poll.open()?
     defer { std.sys.Poll.close(mut p) ?? () }
@@ -456,30 +509,53 @@ priv fn serve_parts(s: Server, state: std.sync.Mutex<BusState>, due: std.sync.Ch
     defer std.sync.Channel.release(move held)
     let held_long = std.sync.Channel.unbounded<Held>()
     defer std.sync.Channel.release(move held_long)
-    run(s, mut p, listener, known, turns, finished, waker, state, due, waiting, held, held_long)?
+    run(s, mut p, listener, taken, known, turns, finished, waker, state, due, waiting, held, held_long)?
+}
+
+/// The kernel says who is at the other end of a pair: we are. `std.sys.Process` would be a right that no server needs.
+priv fn own_pid() -> u32 needs { std.sys.Net } {
+    provide { std.sys.Unix.Live } {
+        let (a, b) = std.sys.Unix.pair() catch { _ => return 0 }
+        let who = try std.sys.Unix.peer(a)
+        std.sys.Net.close_quiet(move a)
+        std.sys.Net.close_quiet(move b)
+        if who is .Ok(p) { (p.pid() ?? 0).to_u32() } else { 0 }
+    }
+}
+
+priv fn file_at(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)) is .Ok(s) { s.file_id() } else { .None } }
+
+priv fn new_listener(path: str) -> std.os.Fd needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    // A server that was killed leaves its socket. Only one that nobody answers on is removed.
+    if std.sys.Fs.exists(path)? {
+        try { std.sys.Net.close_quiet(provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }) } catch {
+            _ => std.sys.Fs.remove(path)?,
+        }
+    }
+    provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(path, 1024, 0o660)? }
 }
 
 /// A layer can only lend what came in as a param.
 priv fn run(
-    s: Server, mut p: std.sys.Poller, listener: std.os.Fd, known: view std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
+    s: Server, mut p: std.sys.Poller, listener: std.os.Fd, taken: Vec<i32>, known: view std.sync.Mutex<Map<Vec<u8>, Known>>, turns: std.sync.Channel<Turn>,
     finished: std.sync.Channel<Done>, waker: std.sys.Waker, state: view std.sync.Mutex<BusState>, due: std.sync.Channel<u64>,
     waiting: view std.sync.Mutex<Places>, held: std.sync.Channel<Held>, held_long: std.sync.Channel<Held>,
 )
     needs { std.os.Libc, Handler, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
-    provide { Desk.On(s.router, known, turns, finished, waker, waiting, held, held_long, if s.reserve + s.long < s.workers { s.workers - s.reserve - s.long } else { 1 }, s.long), Streams.On(state, due) } {
-        crew(s, mut p, listener)?
+    provide { Desk.On(s.router, known, turns, finished, waker, waiting, held, held_long, if s.reserve + s.long < s.workers { s.workers - s.reserve - s.long } else { 1 }, s.long, state), Streams.On(state, due) } {
+        crew(s, mut p, listener, taken)?
     }
 }
 
-priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd)
+priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, waiting: Vec<i32>)
     needs { std.os.Libc, Handler, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
     let ended: Option<std.sys.IoError> = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         // One loop: with two, the release build of a service with many layers is refused (UseUninit, Blood 0.0.26).
         for n in 0..s.workers + s.pushers { tasks.push_linear(fork { if n < s.workers { work(s) } else { push() } }) }
-        let why = tend_to_end(s, mut p, listener, std.tasks.scope_token())
+        let why = tend_to_end(s, mut p, listener, waiting, std.tasks.scope_token())
         std.tasks.scope_token().cancel()
         for t in move tasks { std.tasks.Task.join_ok(move t) }
         why
@@ -488,8 +564,8 @@ priv fn crew(s: Server, mut p: std.sys.Poller, listener: std.os.Fd)
 }
 
 /// [[tend]], and why it ended: the workers must be stopped first.
-priv fn tend_to_end(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, token: std.tasks.CancelToken) -> Option<std.sys.IoError>
+priv fn tend_to_end(s: Server, mut p: std.sys.Poller, listener: std.os.Fd, waiting: Vec<i32>, token: std.tasks.CancelToken) -> Option<std.sys.IoError>
     needs { std.os.Libc, Desk, Streams, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks }
 {
-    try { tend(s, mut p, listener, token)?; .None } catch { e => .Some(e) }
+    try { tend(s, mut p, listener, waiting, token)?; .None } catch { e => .Some(e) }
 }

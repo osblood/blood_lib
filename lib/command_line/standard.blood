@@ -239,13 +239,17 @@ priv fn stopped(q: Asked) -> u8
     0
 }
 
-priv fn status(q: Asked) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn status(q: Asked) -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let k = find(place(q))
     let state = if k is .Some(k) { k.state.clone() } else { "not known" }
     let by = if k is .Some(k) { k.by.name() } else { "" }
+    // It is there for who calls. Its supervisor says so, as it says of each that it runs.
+    if state == "running" && sleeps(q.name) { state = "asleep" }
     say(if q.json { "{\"name\":\"${q.kept}\",\"state\":\"$state\",\"by\":\"$by\"}" } else { "${q.kept}: $state${if by == "" { "" } else { ", in $by" }}" })
-    if state == "running" { 0 } else { 3 }
+    if state == "running" || state == "asleep" { 0 } else { 3 }
 }
+
+priv fn sleeps(name: str) -> bool needs { std.sys.Net, std.sys.Env } { let a = rpcbin.rest_of(rpcbin.socket_of(name)) catch { _ => return false }; a.state == rpcbin.RestState.Asleep }
 
 /// The service, and the windows for tests that this program was started for.
 priv fn list(a: About, json: bool) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
