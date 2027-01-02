@@ -15,7 +15,7 @@ pub shareable service Shelf {
     /// A number that changes with each staged write, and the last commit. `.None`: there is no such repository.
     fn mark(repo: str) -> Option<str> fails { rpcbin.Fault }
     fn create(repo: str, about: str) fails { rpcbin.Fault }
-    /// Every file below a folder, with its hash.
+    /// Every file below a folder, with its hash. "": the whole repository.
     fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault }
     fn read(repo: str, path: str) -> Vec<u8> fails { rpcbin.Fault }
     /// All of it, or nothing.
@@ -51,7 +51,7 @@ pub layer Shelf.Live(router: rpcbin.Peer, me: str): Shelf needs { std.sys.Net, s
     fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault } {
         let f = open_at(router, me, FOUNDRY)?
         defer { close_at(router, f) }
-        let req = FindFilesInput { repo_name: repo.clone(), pattern: "$folder/*", directory: folder.clone() }
+        let req = FindFilesInput { repo_name: repo.clone(), pattern: if folder.is_empty() { "*" } else { "$folder/*" }, directory: folder.clone() }
         let all = try { with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(f) } { Repo.repo_find_files(req)? } } } catch { std.tasks.Timeout => fail late(FOUNDRY), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
         [(x.path.clone(), x.hash.clone()) for x in all.files]
     }

@@ -152,6 +152,13 @@ priv fn slots() -> Vec<u64> needs { sql.Db } fails { sql.Error, rpcbin.Fault } {
     [slot]
 }
 
+/// For rows that more than one Hero writes: the writer of a new store gets this slot, 1 to 1295, and not the first one.
+/// A store that has its writer already keeps it. So two stores give no two rows one sid.
+pub fn take_slot(slot: u64) needs { sql.Db } fails { sql.Error } {
+    if read_key("osis:_meta:user:default")? is .Some(_) || slot == 0 || slot >= STRIDE { return }
+    write_key("osis:_meta:user:_seq:writer", std.bytes.of_str("${slot - 1}"))?
+}
+
 /// A sid that was never given before. The last one is written down with the row.
 pub fn new_sid(kind: str) -> str needs { sql.Db, Place } fails { sql.Error, rpcbin.Fault } {
     for slot in slots()? {
