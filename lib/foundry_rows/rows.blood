@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS foundry_out (n INTEGER PRIMARY KEY AUTOINCREMENT, key
 CREATE INDEX IF NOT EXISTS foundry_out_key ON foundry_out (key);
 CREATE TABLE IF NOT EXISTS foundry_seen (vid INTEGER NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (vid, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS foundry_quiet (yes INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS foundry_since (one INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 "
 
 priv fn noted(row: str, mine: str) -> str { "substr($row.key, 1, ${mine.len()}) = '$mine' AND NOT EXISTS (SELECT 1 FROM foundry_quiet)" }
@@ -148,6 +149,7 @@ priv fn form_in(n: News) -> Option<store.Form> needs { store.Forms } {
 
 /// Takes what is new in the repository. Gives the domains in which a row changed.
 priv fn take(at: At, all: Map<str, str>) -> Vec<str> needs { sql.Db, store.Place, store.Forms, Shelf, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    if at.linked == 1 && at.mark != "" && Shelf.is_at(at.repo, at.mark)? { return [] }
     let made = Shelf.mark(at.repo)? is .None
     if made { Shelf.create(at.repo, "Rows of the services of this Hero")? }
     let mark = Shelf.mark(at.repo)? ?? ""
@@ -406,6 +408,37 @@ pub fn look() needs { sql.Db, store.Place, store.Forms, Vaults, Turn, std.sys.St
     look_at_all()?
 }
 
+/// Rows that Foundry does not take keep a service up so long, in seconds. Then it sleeps, and tries again each time after the other.
+priv const PATIENCE: i64 = 60
+priv const TRY_AGAIN: i64 = 600
+
+/// Notes since when rows wait, for [[resting]].
+priv fn note_waiting(some: bool) needs { sql.Db } {
+    if some { let _ = sql"INSERT OR IGNORE INTO foundry_since (one, at) VALUES (1, unixepoch())".exec() catch { _ => 0 } }
+    else { let _ = sql"DELETE FROM foundry_since".exec() catch { _ => 0 } }
+}
+
+/// What these rows say of sleep, for the `rest` of a service: it stays up while rows are on their way.
+pub fn resting() -> rpcbin.Resting needs { sql.Db, Main } {
+    if Main.repo() == "" { return rpcbin.Resting {} }
+    try {
+        let n = sql"SELECT count(DISTINCT key) FROM foundry_out".scalar<i64>()?
+        if n == 0 { return rpcbin.Resting {} }
+        let now = sql"SELECT unixepoch()".scalar<i64>()?
+        let since = sql"SELECT at FROM foundry_since".scalar_opt<i64>()? ?? now
+        if now - since < PATIENCE { rpcbin.Resting { busy: ["$n row${if n == 1 { " goes" } else { "s go" }} to Foundry"] } } else { rpcbin.Resting { wake_at: now + TRY_AGAIN } }
+    } catch { _ => rpcbin.Resting { busy: ["its rows cannot be read"] } }
+}
+
+/// Before the first answer: what others wrote while this service slept. It waits half a second at most, and then goes on
+/// with what is here. Call it before the server listens.
+pub fn fresh() needs { sql.Db, store.Place, store.Forms, Shelf, Main, Turn, std.sys.Stdio, std.tasks.Tasks } {
+    if Main.repo() == "" { return () }
+    try {
+        with_timeout(std.time.millis(500)) { for vid in used()? { let _ = round(vid)? } }
+    } catch { std.tasks.Timeout => (), rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("foundry: $text") }
+}
+
 /// Who wants to know that rows changed that no call here wrote: a screen that is open.
 pub service Told { fn changed(vid: u64, domains: Vec<str>) }
 pub layer Told.Nobody: Told { fn changed(vid: u64, domains: Vec<str>) { () } }
@@ -424,9 +457,11 @@ pub fn keep() needs { sql.Db, store.Place, store.Forms, Shelf, Vaults, Main, Tur
             n += 1
             if n == 1 { complain(mut said, 0, try { enter(0, true)? }) }
             if n % LOOK_EVERY == 0 { complain(mut said, ROUTER, try { look()? }) }
-            if n % TAKE_EVERY != 1 && (left() ?? 0) == 0 { continue }
+            let some = (left() ?? 0) > 0
+            if n % TAKE_EVERY != 1 && !some { continue }
             // One vault that cannot be reached does not hold up the others.
             for vid in used() ?? [] { complain(mut said, vid, try { let c = round(vid)?; if c.len() > 0 { Told.changed(vid, c) } }) }
+            if some || n == 1 { note_waiting((left() ?? 0) > 0) }
         }
     }
 }

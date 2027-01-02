@@ -30,6 +30,7 @@ layer Shelf.Fake(all: std.sync.Mutex<Repos>): Shelf {
         if all.with({ mut r => r.down }) { fail late("test") }
         all.with({ mut r => if r.there.contains(repo) { Option.Some("${r.n}") } else { Option<str>.None } })
     }
+    fn is_at(repo: str, mark: str) -> bool fails { rpcbin.Fault } { if all.with({ mut r => r.down }) { fail late("test") }; all.with({ mut r => r.there.contains(repo) && "${r.n}" == mark }) }
     fn create(repo: str, about: str) fails { rpcbin.Fault } { all.with({ mut r => r.there.push(repo.clone()) }) }
     fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault } {
         all.with({ mut r => [(k[repo.len() + 1..k.len()].clone(), rpcbin.hex(std.hash.blake3(v)[..].to_vec())) for (k, v) in r.files.entries() if k.starts_with("$repo|$folder/")] })
@@ -89,7 +90,14 @@ fn go_1(all: std.sync.Mutex<Repos>, names: std.sync.Mutex<Names>) needs { sql.Db
         assert text_at(all, "$MAIN/board/card/$first.otoml").starts_with("O:\ncreated_at = ")
         let second = add("two")?
         assert left()? == 2
-        assert round(0)? == []
+        assert resting().busy == ["2 rows go to Foundry"]
+        // A Foundry that is away for long keeps nobody up.
+        note_waiting(true)
+        let _ = sql"UPDATE foundry_since SET at = at - 61".exec()?
+        assert resting().busy.is_empty() && resting().wake_at > 1700000000
+        note_waiting(false)
+        fresh()
+        assert resting().busy.is_empty() && resting().wake_at == 0
         assert left()? == 0 && names_of(all).contains("$MAIN/board/card/$second.otoml")
         // Our own files are read once, and then left alone.
         assert round(0)? == []

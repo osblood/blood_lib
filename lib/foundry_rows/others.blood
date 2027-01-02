@@ -14,6 +14,9 @@ pub shareable service Vaults { fn find(vid: u64) -> Found fails { rpcbin.Fault }
 pub shareable service Shelf {
     /// A number that changes with each staged write, and the last commit. `.None`: there is no such repository.
     fn mark(repo: str) -> Option<str> fails { rpcbin.Fault }
+    /// Whether the repository is still at this mark. This is no use of Foundry, and does not wake it: while it sleeps, nobody
+    /// wrote there.
+    fn is_at(repo: str, mark: str) -> bool fails { rpcbin.Fault }
     fn create(repo: str, about: str) fails { rpcbin.Fault }
     /// Every file below a folder, with its hash. "": the whole repository.
     fn files(repo: str, folder: str) -> Vec<(str, str)> fails { rpcbin.Fault }
@@ -34,14 +37,21 @@ priv fn late(name: str) -> rpcbin.Fault { rpcbin.Fault { status: 8, code: -32603
 
 priv const NOT_FOUND: i64 = -32002
 
+/// `quiet`: as a question that wakes nobody.
+priv fn mark_of(router: rpcbin.Peer, me: str, repo: str, quiet: bool) -> Option<str> needs { std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let f = open_at(router, me, FOUNDRY)?
+    defer { close_at(router, f) }
+    let peer = if quiet { f.quietly() } else { f.clone() }
+    try { let i = with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(peer) } { Repo.repo_get_info(repo)? } }; .Some("${i.staged_seq} ${i.trunk_tip}") } catch {
+        std.tasks.Timeout => fail late(FOUNDRY),
+        rpcbin.Fault { status, code, text, data } => if code == NOT_FOUND { .None } else { fail rpcbin.Fault { status, code, text, data } },
+    }
+}
+
 pub layer Shelf.Live(router: rpcbin.Peer, me: str): Shelf needs { std.sys.Net, std.tasks.Tasks } {
-    fn mark(repo: str) -> Option<str> fails { rpcbin.Fault } {
-        let f = open_at(router, me, FOUNDRY)?
-        defer { close_at(router, f) }
-        try { let i = with_timeout(std.time.millis(MILLIS)) { provide { Repo.Remote(f) } { Repo.repo_get_info(repo)? } }; .Some("${i.staged_seq} ${i.trunk_tip}") } catch {
-            std.tasks.Timeout => fail late(FOUNDRY),
-            rpcbin.Fault { status, code, text, data } => if code == NOT_FOUND { .None } else { fail rpcbin.Fault { status, code, text, data } },
-        }
+    fn mark(repo: str) -> Option<str> fails { rpcbin.Fault } { mark_of(router, me, repo, false)? }
+    fn is_at(repo: str, mark: str) -> bool fails { rpcbin.Fault } {
+        try { mark_of(router, me, repo, true)? == .Some(mark.clone()) } catch { rpcbin.Fault { status, code, text, data } => if code == rpcbin.ASLEEP { true } else { fail rpcbin.Fault { status, code, text, data } } }
     }
     fn create(repo: str, about: str) fails { rpcbin.Fault } {
         let f = open_at(router, me, FOUNDRY)?

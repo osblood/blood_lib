@@ -46,6 +46,9 @@ pub struct Resting {
     pub wake_at: i64 = 0,
 }
 
+/// It wants to be up at this time too: the first of all times counts. 0 says nothing.
+pub fn Resting.wake_by(mut r: Resting, secs: i64) { if secs > 0 && (r.wake_at == 0 || secs < r.wake_at) { r.wake_at = secs } }
+
 /// What the server counts. It is in the [[Bus]], which every service has.
 pub struct RestBook {
     /// Of this server, once it listens.

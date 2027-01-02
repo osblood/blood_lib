@@ -71,3 +71,9 @@ test "the answer comes over as it was" {
     let b = unpack<RestAnswer>(pack(a))?
     assert b.pid == 7 && b.busy == ["x"] && b.stay_up == "door" && b.sleepy && b.wake_at is .Some(Time { secs: 9 })
 }
+
+test "the first of several times counts" {
+    let r = Resting {}
+    for t in [0i64, 900, 400, 0, 500] { r.wake_by(t) }
+    assert r.wake_at == 400
+}
