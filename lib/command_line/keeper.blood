@@ -28,6 +28,9 @@ pub struct Kept { pub name: str, pub state: str, pub by: Keeper }
 
 pub fn Kept.runs(k: Kept) -> bool { k.state == "running" }
 
+/// Still alive or being retried by its supervisor, so `--stop` has work to do.
+pub fn Kept.active(k: Kept) -> bool { k.runs() || k.state == "starting" || k.state == "retrying" }
+
 pub fn Keeper.name(k: Keeper) -> str { match k { .HeroProc => "hero_proc", .Screen => "screen" } }
 
 /// A name goes in a path, in a command and in a socket.
@@ -127,7 +130,7 @@ priv fn command(w: Work) -> str { std.text.join([quoted(x) for x in w.words], " 
 pub fn stop(name: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
     let ran_there = false
     for k in kept() {
-        if k.name != name || (!k.runs() && k.state != "starting") { continue }
+        if k.name != name || !k.active() { continue }
         ran_there = true
         if k.by == Keeper.HeroProc { let _ = proc(["service", "stop", name.clone()])? }
     }

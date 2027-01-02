@@ -211,6 +211,8 @@ priv fn started(a: About, q: Asked) -> u8
     // Nothing answers, so what is under the old name does not run, or not well.
     let _ = old_one_out(q)?
     let by = if q.screen { Keeper.Screen } else { keeper() }
+    // Starting in screen must not leave hero_proc retrying the same service in the background.
+    if by == Keeper.Screen && find(q.kept) is .Some(k) && k.by == Keeper.HeroProc && k.active() { let _ = stop(q.kept)? }
     start_and_wait(w, by)?
     say("${q.kept} runs, in ${by.name()}")
     0

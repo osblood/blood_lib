@@ -145,3 +145,29 @@ test "start_and_wait reports the real start error when the service is not starti
         assert msg.contains("busy in hero_proc")
     } }
 }
+
+/// hero_proc reports a service in retrying state, and accepts `service stop`.
+priv layer RetryingProc: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "screen" { return std.sys.Output { status: .Code(1), stderr: "", stdout: "" } }
+        if cmd.args.len() >= 2 && cmd.args[0] == "service" && cmd.args[1] == "list" {
+            return std.sys.Output { status: .Code(0), stderr: "", stdout: "[{\"name\":\"notes\",\"state\":\"retrying\"}]" }
+        }
+        if cmd.args.len() >= 3 && cmd.args[0] == "service" && cmd.args[1] == "stop" && cmd.args[2] == "notes" {
+            return std.sys.Output { status: .Code(0), stderr: "", stdout: "" }
+        }
+        std.sys.Output { status: .Code(1), stderr: "unexpected command", stdout: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { () }
+}
+
+test "stop also stops a service in hero_proc retrying state" {
+    provide { std.sys.Host } { provide { RetryingProc } {
+        let stopped = command_line.stop("notes")?
+        assert stopped
+    } }
+}
