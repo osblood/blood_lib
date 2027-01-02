@@ -42,7 +42,7 @@ test "a file is written, read in parts, and replaced only when it is the version
     }
 }
 
-test "what is in a folder, deeper and deeper, without links and without our own files" {
+test "what is in a folder, deeper and deeper, showing links without following them and hiding our own files" {
     provide { std.sim.SimDisk(), std.sys.SimFs } {
         std.sys.Fs.make_dir_all("/d/a/b/c")?
         std.sys.Fs.make_dir_all("/secret")?
@@ -51,14 +51,57 @@ test "what is in a folder, deeper and deeper, without links and without our own 
         std.sys.Fs.write("/d/a/${OURS}9", std.bytes.of_str("half"))?
         std.sys.Fs.symlink("/secret", "/d/a/out")?
         let (l, next) = list(at("a"), "")?
-        assert [i.name.clone() for i in l] == ["b", "z.txt"] && next is .None
-        assert l[0].dir && l[0].etag == ""
+        assert [i.name.clone() for i in l] == ["b", "out", "z.txt"] && next is .None
+        assert l[0].dir && l[0].etag == "" && l[0].link is .None
+        assert !l[1].dir && l[1].link == .Some("/secret")
+        assert !l[2].dir && l[2].link is .None
+        assert item(at("a/out"))?.link == .Some("/secret")
         assert list(at("a/b"), "")?.0[0].name == "c"
-        assert list(at("a"), "b")?.0.len() == 1
+        assert list(at("a"), "b")?.0.len() == 2
         assert why(try list(at("a/out"), "")) == .Some(.NotFound)
         assert why(try item(at("a/out/key"))) == .Some(.NotFound)
         assert why(try put("a/out/new", "x", Check {})) == .Some(.NotFound)
         assert why(try list(at("a/z.txt"), "")) == .Some(.NotFound)
+    }
+}
+
+test "copy preserves modification date, rights format cleanly, and upload temp sits beside target" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/d/photos")?
+        let target = at("photos/day.jpg")
+        let tmp = temp_path(target, "u1")?
+        assert tmp == "/d/photos/${OURS}u1"
+        begin(tmp, target)?
+        write_part(tmp, 0, std.bytes.of_str("pixels"))?
+        // Temp file is hidden from list until finish.
+        assert list(at("photos"), "")?.0.len() == 0
+        let _ = finish(target, tmp, Check { absent: true })?
+        // Set a specific modification timestamp and verify copy preserves it.
+        let want_ts = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+        std.sys.Fs.set_times_nofollow("/d/photos/day.jpg", .Omit, .At { value: want_ts })?
+        let orig = item(target)?
+        assert orig.secs == 1_700_000_000
+        let copied = carry(.Copy, target, at("photos/copy.jpg"), false, Check {}, "c1")?
+        assert copied.secs == 1_700_000_000
+        // Permission string formatting.
+        assert rights_of(493) == "rwxr-xr-x"
+        assert rights_of(420) == "rw-r--r--"
+        assert rights_of(0) == ""
+    }
+}
+
+test "host meta_batch returns real creation date, owner and rights" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/test_drive_meta_6"
+        std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.Fs.make_dir_all(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.write("$dir/note.txt", std.bytes.of_str("hi"))?
+        let m = meta_batch(Spot { root: dir.clone(), path: "" }, ["note.txt"])?
+        let info = m.get("note.txt")?
+        assert info.created_secs > 0
+        assert info.owner != ""
+        assert info.rights.len() == 9
     }
 }
 
